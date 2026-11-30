@@ -68,6 +68,12 @@ private struct TargetSelection {
     let name: String
     private var pinnedPeripheral: UUID?
 
+    init(deviceID: DeviceID, name: String) {
+        self.deviceID = deviceID
+        self.name = name
+        pinnedPeripheral = nil
+    }
+
     mutating func accept(deviceID: DeviceID?, name: String?, peripheral: UUID) -> Bool {
         guard deviceID == self.deviceID, name == self.name,
               pinnedPeripheral == nil || pinnedPeripheral == peripheral else { return false }
