@@ -96,6 +96,7 @@ DEVICE_TOP_LEVEL = {
     "devices/chips/freqchip/fr802x/common/src/timer0.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/radio/records.rs",
     "devices/chips/freqchip/fr802x/fr8029d/Cargo.toml",
+    "devices/chips/freqchip/fr802x/fr8029d/src/boot_watchdog.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/i2c.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/i2c/hardware.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/i2c/tests.rs",

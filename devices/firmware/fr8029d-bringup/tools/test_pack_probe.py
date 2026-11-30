@@ -5,6 +5,7 @@ import unittest
 import zlib
 
 from pack_probe import build_package, validate_image
+from pack_boot_v2 import build_image
 
 
 def make_stock():
@@ -21,17 +22,47 @@ def make_stock():
     return bytes(flash)
 
 
-def make_elf():
+def make_elf(base=0x10002000):
     payload = bytearray(628)
-    reset = 0x10002141
+    reset = base + 0x141
     struct.pack_into("<II", payload, 0, 0x20008000, reset)
     struct.pack_into("<H", payload, 320, 0xB672)
     elf = bytearray(512) + payload
     struct.pack_into("<16sHHIIIIIHHHHHH", elf, 0, b"\x7fELF\x01\x01\x01",
                      2, 40, 1, reset, 52, 0, 0, 52, 32, 1, 0, 0, 0)
-    struct.pack_into("<8I", elf, 52, 1, 512, 0x10002000, 0x10002000, len(payload),
+    struct.pack_into("<8I", elf, 52, 1, 512, base, base, len(payload),
                      len(payload), 5, 512)
     return bytes(elf)
+
+
+class BootV2PackageTests(unittest.TestCase):
+    def test_packages_confirmed_and_trial_images_without_touching_retained_regions(self):
+        backup = bytearray(make_stock())
+        for sector in range(0x3C000, 0x42000, 4096):
+            backup[sector] = 0x34
+        supervisor = make_elf()
+        slot_a = make_elf(0x10006000)
+        slot_b = make_elf(0x10042000)
+        overlay = build_image(backup, supervisor, slot_a, slot_b)
+        for base, image in [(0x2000, supervisor), (0x6000, slot_a), (0x42000, slot_b)]:
+            self.assertEqual(overlay[base:base + 628], image[512:])
+        self.assertEqual(overlay[0x1000:0x2000], backup[0x1000:0x2000])
+        self.assertEqual(overlay[0x3C000:0x42000], backup[0x3C000:0x42000])
+        self.assertEqual(overlay[0x7E000:], backup[0x7E000:])
+        for address, header in [(0x7C000, b"\x01\x00\x00\x00MFB2\x01\x00\x00\x00"),
+                                (0x7D000, b"\x02\x00\x00\x00MFB2\x01\x02\x01\x00")]:
+            body = overlay[address:address + 84]
+            crc = struct.pack("<I", zlib.crc32(body))
+            self.assertEqual(body[:12], header)
+            self.assertEqual(body[16:48], sha256(slot_a[512:]).digest())
+            self.assertEqual(overlay[address + 84:address + 88], crc)
+            self.assertEqual(overlay[address + 256:address + 264], crc + b"MFJC")
+        self.assertEqual(overlay[0x7D000 + 52:0x7D000 + 84], sha256(slot_b[512:]).digest())
+
+    def test_refuses_an_application_linked_for_the_other_slot(self):
+        slot_a = make_elf(0x10006000)
+        with self.assertRaisesRegex(ValueError, "partition"):
+            build_image(make_stock(), make_elf(), slot_a, slot_a)
 
 
 class PackageTests(unittest.TestCase):

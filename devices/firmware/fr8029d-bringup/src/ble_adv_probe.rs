@@ -7,6 +7,9 @@ use core::{
     panic::PanicInfo,
     ptr::{read_volatile, write_volatile},
 };
+#[cfg(not(any(feature = "boot-slot-a", feature = "boot-slot-b")))]
+use fr8029d_bringup::XIP_ENTRY;
+use fr8029d_bringup::advertising::{CLOCK_MASK, status_slot};
 #[cfg(all(feature = "ble-connect-probe", not(feature = "ble-gatt-board")))]
 use fr8029d_bringup::advertising::{CONNECTABLE_ADDRESS, CONNECTABLE_DATA, connectable_control};
 #[cfg(not(feature = "ble-gatt-board"))]
@@ -15,10 +18,16 @@ use fr8029d_bringup::advertising::{
 };
 #[cfg(not(feature = "ble-connect-probe"))]
 use fr8029d_bringup::advertising::{TX_OFFSET, advertising_control, tx_descriptor};
-use fr8029d_bringup::{
-    XIP_ENTRY,
-    advertising::{CLOCK_MASK, status_slot},
-};
+
+#[cfg(feature = "boot-slot-a")]
+const BOARD_XIP_ENTRY: u32 = fr8029d_bringup::boot_policy::Slot::A.xip_address();
+#[cfg(feature = "boot-slot-b")]
+const BOARD_XIP_ENTRY: u32 = fr8029d_bringup::boot_policy::Slot::B.xip_address();
+#[cfg(all(
+    feature = "ble-gatt-board",
+    not(any(feature = "boot-slot-a", feature = "boot-slot-b"))
+))]
+const BOARD_XIP_ENTRY: u32 = XIP_ENTRY;
 
 #[cfg(any(
     all(feature = "ble-connect-probe", not(feature = "ble-gatt-xip")),
@@ -248,11 +257,14 @@ extern "C" fn fr8029d_probe_main(boot_vtor: u32) -> ! {
     diagnostic(0, u32::from_le_bytes(*b"FA1M"));
     #[cfg(feature = "ble-gatt-board")]
     {
-        if boot_vtor != XIP_ENTRY {
+        if boot_vtor != BOARD_XIP_ENTRY {
             diagnostic(2, 2);
             park();
         }
-        #[cfg(feature = "ble-gatt-xip")]
+        #[cfg(all(
+            feature = "ble-gatt-xip",
+            not(any(feature = "boot-slot-a", feature = "boot-slot-b"))
+        ))]
         // SAFETY: Reset_Handler copied the QSPI routine to SRAM and masked
         // interrupts. No task, radio or other Flash owner has started yet.
         if !unsafe { fr8029d_chip::qspi::restore_boot_protection(protection_stall) } {
@@ -310,7 +322,10 @@ fn park() -> ! {
 #[cfg(all(feature = "qspi-config", not(feature = "mic1-config-layout-v1")))]
 pub mod qspi_slots;
 
-#[cfg(feature = "ble-gatt-xip")]
+#[cfg(all(
+    feature = "ble-gatt-xip",
+    not(any(feature = "boot-slot-a", feature = "boot-slot-b"))
+))]
 #[unsafe(link_section = ".ramfunc.protection_stall")]
 extern "C" fn protection_stall() -> ! {
     loop {

@@ -1,8 +1,10 @@
+#[cfg(feature = "ota-v1")]
 use sha2::{Digest, Sha256};
 
 /// Encode the trusted raw application length, IEEE CRC-32 and SHA-256.
 /// Returns None if the length exceeds the protocol field.
 #[must_use]
+#[cfg(feature = "ota-v1")]
 pub fn manifest(raw: &[u8]) -> Option<[u8; 40]> {
     let mut bytes = [0; 40];
     bytes[..4].copy_from_slice(&u32::try_from(raw.len()).ok()?.to_le_bytes());

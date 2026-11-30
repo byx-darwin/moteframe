@@ -537,7 +537,9 @@ cargo build --release --locked --offline --target thumbv8m.main-none-eabi \
   --bin fr8029d-ble-adv --features ble-gatt-ota
 ```
 
-原始应用从向量表开始，包含 SRAM 初始化段。整片备份、ELF 或带启动头的全片刷机文件不能直接作为载荷。FreeRTOS 构建沿用现有 `FREERTOS_KERNEL_DIR`。OTA 维护镜像单独增加 2 KiB 链接预算，标准事件驱动裸机为 70 KiB，FreeRTOS 为 74 KiB。本次写保护实测所用的两份维护镜像，Flash 负载分别为 71,464 / 74,496 B，静态 RAM 分别为 608 / 952 B。FreeRTOS OTA 维护版为 BLE 任务预留 19 KiB 栈。接收缓冲、哈希计算和 Host 的调用栈另行计算。
+原始应用从向量表开始，包含 SRAM 初始化段。整片备份、ELF 或带启动头的全片刷机文件不能直接作为载荷。FreeRTOS 构建沿用现有 `FREERTOS_KERNEL_DIR`。支持续传的标准事件驱动 OTA 镜像链接上限为裸机 70 KiB + 256 B，FreeRTOS 74 KiB。FreeRTOS OTA 维护版为 BLE 任务预留 19 KiB 栈。
+
+用同一份已批准镜像与 `89708b4` 对比，裸机 Flash 载荷从 71,672 B 增至 71,824 B，FreeRTOS 从 74,728 B 增至 74,816 B。静态 RAM 分别维持 608 B 和 952 B，两版总栈预留均为 22,272 B。这组数据来自 ELF 链接结果，运行栈水位仍待实测。
 
 客户端在服务 `2f8029e0-7ff7-48b0-a64e-d6ebc735b251` 的特征值 `2f8029e1-7ff7-48b0-a64e-d6ebc735b251` 上依次使用 ATT **Write Request**，每条等到响应再发下一条。所有整数均为小端。原 SDK OTA 客户端需要适配此协议。
 
@@ -546,10 +548,67 @@ cargo build --release --locked --offline --target thumbv8m.main-none-eabi \
 | BEGIN | `01` + 长度 u32 + CRC-32 u32 | 与预置清单一致，暂存及向上取整的搬运范围均已通过预检，尚未擦写 |
 | DATA | `02` + 载荷相对偏移 u32 + 非空数据 | 已顺序接收；凑满页或到达末字节时编程。默认 MTU 23 每次可送 15 B |
 | FINISH | `03` | 已从 Flash 回读核验载荷及末块填充，安装头回读一致，重新核对暂存和搬运范围，最后写入并回读启动标记 |
+| RESUME | `04` + 原长度 u32 + 原 CRC-32 u32 + 载荷相对偏移 u32 | 同一镜像在新 BLE 连接上恢复，保留偏移以前的完整 4 KiB 扇区 |
 
-错误帧返回 ATT 错误并丢弃本次接收状态。断链后重新 BEGIN 并从偏移 0 下载；下载过程中没有有效的新启动标记。FINISH 成功后由下一次系统复位触发 ROM 安装，已有待安装标记时禁止再次下载覆盖其源。SDK v0.3.6 的次级安装头依据 `examples/common/ota/ota.h` 和 `ota.c::ota_reboot` 编码，48 B 前缀在物理 `0x1000`，最后的 4 B 标记在 `0x1030`。确认发布只表示安装已挂起。
+客户端用最后收到 ATT 成功响应的连续字节数向下取整到 4 KiB，作为重连时的 RESUME 偏移。RESUME 成功后从该偏移重发，接收器在该扇区首个页写前重新擦除扇区。已暂停的传输拒绝 DATA 和 FINISH，错误的 RESUME 保留断点。设备复位后 RAM 断点丢失，客户端收到 RESUME 错误可通过 BEGIN 从偏移 0 下载。旧客户端也可在重连后直接 BEGIN。活动传输遇到错误会返回 ATT 错误并丢弃接收状态。
 
-离线可运行 `cargo test --locked --offline --features ota-v1,qspi-config,ble-gatt-event-driven`。真实 Rust Host 经脚本化无线边界完整接收最大 232 KiB 包。NOR 模型记录超出 1 B 时零擦写、损坏安装头时零有效标记、标记写一半后重试成功。参考搬运模型从持久化头和暂存字节重建计划，在第 1、15、29 个块模拟共五次掉电后，核对整段应用、SDK FlashEnv、配置 A/B 和尾部保留区。模型使用目的块内容识别未完成块，不推定真实 ROM 的进度记录格式。
+下载时安装标记保持无效。FINISH 成功后由下一次系统复位触发 ROM 安装，已有待安装标记时禁止再次下载覆盖其源。SDK v0.3.6 的次级安装头依据 `examples/common/ota/ota.h` 和 `ota.c::ota_reboot` 编码，48 B 前缀在物理 `0x1000`，最后的 4 B 标记在 `0x1030`。确认发布表示安装已挂起。
+
+离线可运行 `cargo test --locked --offline --features boot-supervisor,ota-v1,qspi-config,ble-gatt-event-driven`。Rust Host 经脚本化无线边界接收最大 232 KiB 镜像，中途断连后从 4 KiB 续传，首扇区只擦一次。NOR 模型覆盖超出 1 B 零擦写、安装头损坏时不发布、安装标记写一半后重试。搬运模型以实测每 8 KiB 块的进度标记为依据，在第 1、15、29 块模拟擦除和页写途中共五次中断。恢复后应用逐字节一致，预填非空的 FlashEnv、配置 A/B 和尾部保留区一致。NOR 忙期间的真实断电行为仍待上板验证。
+
+#### 可选 Rust 启动管理器和 A/B 应用布局
+
+`boot-supervisor` 生成独立的 `fr8029d-boot`。ROM 从原应用入口启动它。布局 v2 的应用按槽地址单独链接。
+
+| 物理偏移（结束不含） | 用途 |
+|---|---|
+| `0x02000..0x06000` | 启动管理器，16 KiB |
+| `0x06000..0x3C000` | 应用槽 A，216 KiB |
+| `0x3C000..0x42000` | 原地址的 FlashEnv 和配置 A/B |
+| `0x42000..0x78000` | 应用槽 B，216 KiB |
+| `0x7C000..0x7E000` | 两个独立 4 KiB 启动记录扇区 |
+
+管理器首先检查上一版的向量表和 SHA-256，再校验试启动镜像。它先将“已尝试”写入另一扇区并回读确认，再开启独立看门狗并跳转。当前 BLE 验证应用在本地射频初始化成功后确认，确认记录写入成功后关闭看门狗。下一次复位若仍是“已尝试”，管理器选择上一版。确认后发生的应用故障属于产品运行期恢复。启动记录使用独立提交页，编程和擦除期间采用 SRAM 命令和异常入口。已识别的 NOR 若在复位后空闲但仍保留写使能，管理器清除并回读该锁存位，再恢复写保护。
+
+分别交叉构建管理器和槽 A/B 的 `fr8029d-ble-adv`。FreeRTOS 应用构建再加 `ble-gatt-freertos`。每次构建用独立的 `--target-dir` 保留 ELF。
+
+```sh
+cargo build --locked --offline --release --target thumbv8m.main-none-eabi \
+  --target-dir target/boot-v2 --features boot-supervisor --bin fr8029d-boot
+cargo build --locked --offline --release --target thumbv8m.main-none-eabi \
+  --target-dir target/slot-a --features boot-slot-a --bin fr8029d-ble-adv
+cargo build --locked --offline --release --target thumbv8m.main-none-eabi \
+  --target-dir target/slot-b --features boot-slot-b --bin fr8029d-ble-adv
+python3 tools/pack_boot_v2.py backup.bin \
+  target/boot-v2/thumbv8m.main-none-eabi/release/fr8029d-boot \
+  target/slot-a/thumbv8m.main-none-eabi/release/fr8029d-ble-adv layout-v2.bin \
+  --trial target/slot-b/thumbv8m.main-none-eabi/release/fr8029d-ble-adv
+```
+
+打包工具只生成离线文件，并验证 FlashEnv、配置 A/B 内容与备份逐字节相同。布局 v2 当前通过离线包置入试启动镜像。BLE OTA v1 继续走原 ROM 搬运路径，固件编译时禁止把 v1 接收器与布局 v2 应用混用。首个启动记录提交前中断的布局初始化，需要从外部恢复。
+
+管理器的 Flash 载荷为 10,256 B，静态 RAM 为 1,024 B，MSP 预留 4,096 B。应用接管 SRAM 后复用这些地址。槽 A/B 应用同一运行时的链接占用一致。裸机应用 Flash 载荷 73,080 B、静态 RAM 2,048 B、栈预留 22,272 B。FreeRTOS 应用分别为 76,432 B、2,392 B 和 19,200 B。
+
+#### OTA 续传与 A/B 回退实测（2026-11-28）
+
+同一台 Mac 在裸机和 FreeRTOS 两版 OTA v1 上各主动断连一次。已收到成功响应的 4,500 B 向下取整到 4,096 B 并从该偏移续传，`FINISH` 成功。J-Link 物理回读的暂存区和 ROM 安装后的应用载荷均与 5,120 B 测试镜像逐字节一致。
+
+布局 v2 的裸机槽 A 和 FreeRTOS 槽 B 均写入了第 4 代确认记录，Mac 各完成两轮重连和 20 B Notify 回显。诊断镜像在首次确认返回时记录栈水位，裸机主栈剩 9,080 B，FreeRTOS 主栈剩 1,640 B、BLE 任务栈剩 3,176 B。
+
+初测看门狗启用后实时计数仍为零。改用 PMU 系统时钟后计数开始推进，修正后的启动管理器在两版故意停在确认前时均触发硬件复位并回到上一槽。随后在写确认记录的 4 KiB 扇区擦除和 88 B 页编程中分别记录到 `WIP=1` 并触发系统复位，两版均回到上一槽且只留下已尝试记录。
+
+恢复前回读的 FlashEnv 和配置 A/B 与备份一致。恢复 SDK v0.3.6 并复位后，回读 `SR1=0x7C`、`SR2=0x02`，1 MiB 全片与备份逐字节一致，SHA-256 为 `072524958e690a560a70e50ef64ac6d3992aaa8c908ff240d7042cc0d577b5ed`。
+
+#### NOR 忙时真实断电验收
+
+状态为待实测。按 RST 键和探针触发的系统复位均保持板卡供电，NOR 正在执行的擦写可能继续完成。供电预检关闭串口所在的 USB 端口后，J-Link 仍读到板端 3.325 V。预检后 SDK v0.3.6 的 1 MiB 回读与备份一致，写保护为 `SR1=0x7C`、`SR2=0x02`。
+
+- [ ] 裸机 · 启动确认记录的 4 KiB 扇区擦除期间断电
+- [ ] 裸机 · 启动确认记录的 88 B 页编程期间断电
+- [ ] FreeRTOS · 启动确认记录的 4 KiB 扇区擦除期间断电
+- [ ] FreeRTOS · 启动确认记录的 88 B 页编程期间断电
+
+每轮用可触发的电源开关切断板卡供电，同步记录 `WIP=1` 和 NOR 电源引脚的电压下降。复电后核对启动记录和实际运行槽，验证设备回到上一已确认版本，并逐字节比较 FlashEnv 和配置 A/B。四轮结束后恢复 SDK v0.3.6 和写保护，重新回读并比较 1 MiB 全片。
 
 #### OTA 后自动恢复写保护实测（2026-11-27）
 
@@ -564,8 +623,20 @@ cargo build --release --locked --offline --target thumbv8m.main-none-eabi \
 
 每轮结束后均恢复 SDK v0.3.6，再回读完整 1,048,576 字节，与测试前备份逐字节一致。最终 `SR1=0x7C`、`SR2=0x02`，全片 SHA-256 为 `072524958e690a560a70e50ef64ac6d3992aaa8c908ff240d7042cc0d577b5ed`。
 
-本轮全程保持供电。ROM 搬运中途物理断电、重新上电后的续搬和保留区完整性仍待实机验证。维护服务本身没有实现客户端身份认证，部署时应限制进入维护模式的条件。
+本轮全程保持供电。维护服务本身没有实现客户端身份认证，部署时应限制进入维护模式的条件。
 
+#### OTA 搬运断电实测（2026-11-27）
+
+使用同一块 FR8029D DEV0.2、Mac 和 J-Link，验证两种运行方式各一个搬运中断点。Mac 经 BLE 上传对应应用，J-Link 核对暂存数据和安装头后复位进入 Boot ROM。只有目标 Flash 内容和持久化完成标记都符合预期，才断开板端供电。
+
+| 升级目标 | 载荷 | 断电前的实测状态 |
+|---|---:|---|
+| 裸机 | 65,824 B | 9 块中第 1 个 8 KiB 块已写完并保存完成标记，第 2 块仍为旧内容。断电轮次逐字节复现同一次 Mac 上传后的状态，沿用已核对的原暂存包。 |
+| FreeRTOS | 68,856 B | 第 1 块已写完并保存完成标记。第 2 块擦除后只写完首个 256 B 页，余下 7,936 B 为擦除态，完成标记仍为 `0xFFFFFFFF`，第 3 块保持旧内容。 |
+
+两轮都拔除板端 SWD、串口和供电，确认 D4 完全熄灭至少 10 秒。只接回电源后，Boot ROM 无需重传升级包即完成安装。Mac 对每个新应用各完成两轮连接、20 B 带响应写入和 Notify 原样回显。接回 SWD 后，全片分别与同一软件版本的持续供电对照逐字节一致。FlashEnv 原有数据保持一致，配置 A/B 在这两轮起始均为空白且始终保持空白。
+
+每轮验收后恢复 SDK v0.3.6，1 MiB 全片回读与各轮备份逐字节一致，最终 `SR1=0x7C`、`SR2=0x02`。这两轮均在 NOR 空闲时断电，覆盖块边界和块内的已完成页边界。
 
 ### 双槽配置的 QSPI 后端
 
@@ -810,11 +881,17 @@ TouchKey 固件需要 `ble-gatt-board` 入口。上述 SRAM 配置显式启用�
 
 两组的静态 RAM 和栈预留相同。FreeRTOS SRAM 版的镜像链接空间从 152 B 降到 72 B。两种 FreeRTOS 镜像的 BLE 任务栈余量均通过 512 B 验收门槛。
 
-两版 SRAM 镜像均完成真实空闲采样及校准。J-Link 读回两路映射为 `0x54`，空闲状态 PA5 输出锁存位为 0。同一台 Mac 对两版各验证两轮连接及 20 B Notify 回显。复位后回读 SDK 的 Flash 前 12 KiB 一致。此前的隔离 SRAM 测试镜像注入单键、双键及依次释放样本，两版的按键掩码变化均为 `0 → 1 → 3 → 2 → 0 → 2 → 0`，PA5 输出锁存位按 `0 → 1 → 1 → 1 → 0 → 1 → 0` 变化。手指触摸和红灯目视确认待现场验收。
+两版 SRAM 镜像均完成真实空闲采样及校准。J-Link 读回两路映射为 `0x54`，空闲状态 PA5 输出锁存位为 0。同一台 Mac 对两版各验证两轮连接及 20 B Notify 回显。复位后回读 SDK 的 Flash 前 12 KiB 一致。此前的隔离 SRAM 测试镜像注入单键、双键及依次释放样本，两版的按键掩码变化均为 `0 → 1 → 3 → 2 → 0 → 2 → 0`，PA5 输出锁存位按 `0 → 1 → 1 → 1 → 0 → 1 → 0` 变化。
 
 两版 Flash 镜像各通过两轮 Mac 连接、20 B 带响应写入和 Notify 回显。修复版另用 J-Link 临时设置 TouchKey 下溢阈值。故障期间完成采样计数停止，恢复阈值后两版均继续采样。断样释放、单键独立校准和失效后重新消抖由离线回归覆盖。
 
 四轮 Flash 对照结束后分别恢复 SDK v0.3.6。各轮的 1 MiB 全片回读均与备份逐字节一致，最后回读写保护为 `SR1=0x7C`、`SR2=0x02`。
+
+#### 两颗触摸片和 D7 现场验收
+
+2026-11-27 在丝印为 FR8029D DEV0.2 的板上实触验收。面朝板上丝印时，右下方两颗小圆触摸片左为 TK2、右为 TK6。D7 位于 `AUDIO-PA` 字样右侧，右上红灯为 D4。先独立驱动 PA5，目视确认 D7 能亮灭。
+
+裸机与 FreeRTOS 的 SRAM 版都通过七步实触。依次单按 TK2、松开、单按 TK6、松开、双键同按、先松 TK6、再松 TK2，按键掩码为 `1 → 0 → 2 → 0 → 3 → 1 → 0`，D7 的 PA5 输出回读为 `1 → 0 → 1 → 0 → 1 → 1 → 0`。FreeRTOS 版的 D7 目视反馈与回读一致。两轮结束后均复位回 SDK v0.3.6，Flash 前 12 KiB 回读与试验前一致。
 
 ### M4 I2C0 硬件后端
 

@@ -11,6 +11,7 @@ fr802x-common = { path = "../common" }
 moteframe-i2c = { path = "../../../../../crates/moteframe-i2c", optional = true, features = ["controller"] }
 
 [features]
+boot-watchdog = []
 i2c0 = ["dep:moteframe-i2c"]
 qspi = []
 radio = []

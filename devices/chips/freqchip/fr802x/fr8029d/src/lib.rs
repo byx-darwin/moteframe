@@ -2,6 +2,8 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
+#[cfg(all(feature = "boot-watchdog", any(test, target_arch = "arm")))]
+pub mod boot_watchdog;
 #[cfg(all(feature = "i2c0", any(test, target_arch = "arm")))]
 pub mod i2c;
 #[cfg(feature = "qspi")]

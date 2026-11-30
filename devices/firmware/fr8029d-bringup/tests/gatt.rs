@@ -740,7 +740,7 @@ fn ota_characteristic_rejects_oversize_and_publishes_only_after_finish() {
             if let Some(frame) = frame {
                 rx.receive(frame).is_ok()
             } else {
-                rx.abort();
+                rx.suspend();
                 true
             }
         };
@@ -781,21 +781,45 @@ fn ota_characteristic_rejects_oversize_and_publishes_only_after_finish() {
             &[&write[..], &begin(0x3a000, crc32(&data))].concat(),
             &[0x13],
         );
-        for (i, chunk) in data.chunks(15).enumerate() {
-            radio.exchange(
-                &mut pump,
-                &[
-                    &write[..],
-                    &[2],
-                    &u32::try_from(i * 15).unwrap().to_le_bytes(),
-                    chunk,
-                ]
-                .concat(),
-                &[0x13],
-            );
-        }
+        let send = |pump: &mut _, base: usize, slice: &[u8]| {
+            for (i, chunk) in slice.chunks(15).enumerate() {
+                radio.exchange(
+                    pump,
+                    &[
+                        &write[..],
+                        &[2],
+                        &u32::try_from(base + i * 15).unwrap().to_le_bytes(),
+                        chunk,
+                    ]
+                    .concat(),
+                    &[0x13],
+                );
+            }
+        };
+        send(&mut pump, 0, &data[..4500]);
+        radio.event(LinkEvent::Disconnected(0x13));
+        pump_until(&mut pump, || {
+            radio.0.borrow().advertising && !connected.get()
+        });
+        radio.event(LinkEvent::Connected(
+            Peer::new([7; 6], true),
+            ConnectionParameters::new(24, 0, 72).unwrap(),
+        ));
+        pump_until(&mut pump, || connected.get());
+        let mut resume = begin(0x3a000, crc32(&data));
+        resume[0] = 4;
+        resume.extend(4096_u32.to_le_bytes());
+        radio.exchange(&mut pump, &[&write[..], &resume].concat(), &[0x13]);
+        send(&mut pump, 4096, &data[4096..]);
         radio.exchange(&mut pump, &[0x12, 21, 0, 3], &[0x13]);
     }
     assert_eq!(nor.word(MARKER), MAGIC);
+    assert_eq!(
+        nor.erased
+            .iter()
+            .filter(|&&address| address == 0x42000)
+            .count(),
+        1
+    );
     nor.check_neighbors();
 }

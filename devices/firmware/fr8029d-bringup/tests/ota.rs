@@ -14,6 +14,86 @@ use sha2::{Digest, Sha256};
 mod ota_medium;
 use ota_medium::{Nor, begin, crc32, image};
 
+fn data_frame(offset: usize, data: &[u8]) -> Vec<u8> {
+    [
+        &[2][..],
+        &u32::try_from(offset).unwrap().to_le_bytes(),
+        data,
+    ]
+    .concat()
+}
+
+fn resume_frame(data: &[u8], offset: u32) -> Vec<u8> {
+    let mut frame = begin(u32::try_from(data.len()).unwrap(), crc32(data));
+    frame[0] = 4;
+    frame.extend(offset.to_le_bytes());
+    frame
+}
+
+#[test]
+fn reconnect_can_replay_only_the_unconfirmed_sector() {
+    let mut nor = Nor::new();
+    let data = image(4403);
+    let trusted = fr8029d_bringup::ota::manifest(&data).unwrap();
+    {
+        let mut rx = Receiver::new(&mut nor, trusted);
+        rx.receive(&begin(4403, crc32(&data))).unwrap();
+        rx.receive(&data_frame(0, &data[..4370])).unwrap();
+        rx.suspend();
+        assert_eq!(
+            rx.receive(&data_frame(4370, &data[4370..])),
+            Err(Error::Invalid)
+        );
+        assert_eq!(rx.receive(&[3]), Err(Error::Invalid));
+        assert_eq!(rx.receive(&resume_frame(&data, 4097)), Err(Error::Invalid));
+        assert_eq!(rx.receive(&resume_frame(&data, 8192)), Err(Error::Invalid));
+        let mut wrong_manifest = resume_frame(&data, 4096);
+        wrong_manifest[5] ^= 1;
+        assert_eq!(rx.receive(&wrong_manifest), Err(Error::Invalid));
+        rx.receive(&resume_frame(&data, 4096)).unwrap();
+        for (index, bytes) in data[4096..].chunks(15).enumerate() {
+            rx.receive(&data_frame(4096 + index * 15, bytes)).unwrap();
+        }
+        rx.receive(&[3]).unwrap();
+    }
+    assert_eq!(nor.word(MARKER), MAGIC);
+    assert_eq!(
+        nor.erased.iter().filter(|&&a| a == STAGING.start).count(),
+        1
+    );
+    assert_eq!(
+        nor.erased
+            .iter()
+            .filter(|&&a| a == STAGING.start + 4096)
+            .count(),
+        2
+    );
+    let start = STAGING.start as usize;
+    assert_eq!(nor.bytes[start..start + data.len()], data);
+    nor.check_neighbors();
+}
+
+#[test]
+fn old_begin_restarts_and_a_reboot_has_no_resume_checkpoint() {
+    let mut nor = Nor::new();
+    let data = image(257);
+    let trusted = fr8029d_bringup::ota::manifest(&data).unwrap();
+    let start = begin(257, crc32(&data));
+    {
+        let mut rx = Receiver::new(&mut nor, trusted);
+        rx.receive(&start).unwrap();
+        rx.receive(&data_frame(0, &data[..256])).unwrap();
+        rx.suspend();
+        rx.receive(&start).unwrap();
+        rx.receive(&data_frame(0, &data[..256])).unwrap();
+    }
+    let mutations = nor.mutations;
+    let mut rx = Receiver::new(&mut nor, trusted);
+    assert_eq!(rx.receive(&resume_frame(&data, 0)), Err(Error::Invalid));
+    assert_eq!(nor.mutations, mutations);
+    assert_ne!(nor.word(MARKER), MAGIC);
+}
+
 fn download(nor: &mut Nor, payload: &[u8], digest: [u8; 32]) -> Result<(), Error> {
     let mut trusted = fr8029d_bringup::ota::manifest(payload).unwrap();
     trusted[8..].copy_from_slice(&digest);
@@ -78,9 +158,15 @@ fn rejects_before_first_mutation_and_never_publishes_bad_readback() {
     nor.check_neighbors();
 }
 
-// A model boot starts from persisted header and staged data every time. Infer the
-// first incomplete block from physical bytes, without assuming a ROM flag format.
-fn model_boot(nor: &mut Nor, cut: Option<(usize, usize)>) -> bool {
+#[derive(Clone, Copy)]
+enum Cut {
+    Erase(usize),
+    Program(usize),
+}
+
+// Model the observed progress marker. A missing marker causes a full block
+// erase and copy, even if some bytes or the whole block already match.
+fn model_boot(nor: &mut Nor, cut: Option<(usize, Cut)>) -> bool {
     assert_eq!(nor.word(MARKER), MAGIC);
     assert_eq!(
         crc32(&nor.bytes[INFO as usize..INFO as usize + 44]),
@@ -103,17 +189,31 @@ fn model_boot(nor: &mut Nor, cut: Option<(usize, usize)>) -> bool {
     for (block, offset) in (0..plan.destination().len()).step_by(unit).enumerate() {
         let src = plan.staging().start as usize + offset;
         let dst = plan.destination().start as usize + offset;
-        if nor.bytes[dst..dst + unit] == nor.bytes[src..src + unit] {
+        let progress = INFO + 0x100 + u32::try_from(block).unwrap() * 8;
+        if nor.word(progress) == 0x5555_aaaa {
+            assert_eq!(nor.bytes[dst..dst + unit], nor.bytes[src..src + unit]);
             continue;
         }
+        if let Some((index, Cut::Erase(count))) = cut
+            && block == index
+        {
+            nor.bytes[dst..dst + count].fill(0xff);
+            nor.bytes[dst + count] |= 0x80;
+            return false;
+        }
         nor.bytes[dst..dst + unit].fill(0xff);
-        if let Some((index, count)) = cut
+        if let Some((index, Cut::Program(count))) = cut
             && block == index
         {
             nor.bytes.copy_within(src..src + count, dst);
+            // Program only some of the intended zero bits in the next byte.
+            nor.bytes[dst + count] = nor.bytes[src + count] | 0x80;
             return false;
         }
         nor.bytes.copy_within(src..src + unit, dst);
+        assert_eq!(nor.bytes[dst..dst + unit], nor.bytes[src..src + unit]);
+        nor.bytes[progress as usize..progress as usize + 4]
+            .copy_from_slice(&0x5555_aaaa_u32.to_le_bytes());
     }
     true
 }
@@ -123,7 +223,13 @@ fn maximum_image_survives_repeated_cuts_during_first_middle_and_last_copy() {
     let data = image(APP.len());
     let mut nor = Nor::new();
     download(&mut nor, &data, Sha256::digest(&data).into()).unwrap();
-    for cut in [(0, 0), (0, 256), (14, 4096), (28, 0), (28, 8191)] {
+    for cut in [
+        (0, Cut::Erase(73)),
+        (0, Cut::Program(263)),
+        (14, Cut::Program(4099)),
+        (28, Cut::Erase(21)),
+        (28, Cut::Program(8191)),
+    ] {
         assert!(!model_boot(&mut nor, Some(cut)));
         nor.check_neighbors();
     }

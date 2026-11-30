@@ -1,6 +1,13 @@
 //! Select the FR8029D memory layout and build the opt-in `FreeRTOS` kernel.
 #[cfg(all(feature = "mic1-acquisition", feature = "ble-gatt-ota"))]
 compile_error!("Select either mic1-acquisition or ble-gatt-ota");
+#[cfg(all(feature = "boot-slot-a", feature = "boot-slot-b"))]
+compile_error!("Select one layout-v2 application slot per build");
+#[cfg(all(
+    any(feature = "boot-slot-a", feature = "boot-slot-b"),
+    any(feature = "ble-gatt-ota", feature = "mic1-config-layout-v1")
+))]
+compile_error!("Layout-v1 OTA and configuration firmware require the v1 application entry");
 
 use std::{
     env,
@@ -12,17 +19,22 @@ use std::{
 const FREERTOS_REVISION: &str = "0adc196d4bd52a2d91102b525b0aafc1e14a2386";
 
 fn main() -> Result<(), Box<dyn Error>> {
+    let target = env::var("TARGET")?;
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
+    if cfg!(feature = "boot-supervisor") && target == "thumbv8m.main-none-eabi" {
+        println!("cargo:rerun-if-changed=boot-link.x");
+        link_probe("fr8029d-boot", &manifest_dir.join("boot-link.x"), false);
+    }
     let startup_probe = env::var_os("CARGO_FEATURE_PROBE").is_some();
     let advertising_probe = env::var_os("CARGO_FEATURE_BLE_ADV_PROBE").is_some();
     if !startup_probe && !advertising_probe {
         return Ok(());
     }
-    if env::var("TARGET")? != "thumbv8m.main-none-eabi" {
+    if target != "thumbv8m.main-none-eabi" {
         return Err("the probe requires --target thumbv8m.main-none-eabi".into());
     }
     validate_touch_profile()?;
 
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
     #[cfg(feature = "ble-gatt-ota")]
     pin_ota_image()?;
     let script = manifest_dir.join("link.x");
@@ -35,6 +47,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
     }
     if advertising_probe {
+        if cfg!(any(feature = "boot-slot-a", feature = "boot-slot-b")) {
+            let (start, end) = if cfg!(feature = "boot-slot-a") {
+                ("0x10006000", "0x1003c000")
+            } else {
+                ("0x10042000", "0x10078000")
+            };
+            println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__boot_slot_start={start}");
+            println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__boot_slot_end={end}");
+        }
         let connect_probe = env::var_os("CARGO_FEATURE_BLE_CONNECT_PROBE").is_some();
         let gatt_board = env::var_os("CARGO_FEATURE_BLE_GATT_BOARD").is_some();
         let gatt_xip = env::var_os("CARGO_FEATURE_BLE_GATT_XIP").is_some();

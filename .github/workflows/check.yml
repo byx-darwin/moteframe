@@ -58,7 +58,7 @@ jobs:
       - name: Test OTA and build both receivers with a matching target image
         working-directory: devices/firmware/fr8029d-bringup
         run: |
-          cargo test --locked --features ota-v1,qspi-config,ble-gatt-event-driven
+          cargo test --locked --features boot-supervisor,ota-v1,qspi-config,ble-gatt-event-driven
           for runtime in bare freertos; do
             extra=""
             if [ "$runtime" = freertos ]; then extra=",ble-gatt-freertos"; fi
@@ -73,6 +73,15 @@ jobs:
           Path(sys.argv[2]).write_bytes(b"".join(data for _, data in image.loads))
           PYTHON
             cargo build --locked --release --target "$target" --bin fr8029d-ble-adv --features "ble-gatt-ota$extra"
+          done
+      - name: Build the optional FR8029D boot supervisor and A/B applications
+        working-directory: devices/firmware/fr8029d-bringup
+        run: |
+          target=thumbv8m.main-none-eabi
+          cargo build --locked --release --target "$target" --bin fr8029d-boot --features boot-supervisor
+          for slot in boot-slot-a boot-slot-b; do
+            cargo build --locked --release --target "$target" --bin fr8029d-ble-adv --features "$slot"
+            cargo build --locked --release --target "$target" --bin fr8029d-ble-adv --features "$slot,ble-gatt-freertos"
           done
       - name: Validate event-driven SRAM images and interrupt vectors
         working-directory: devices/firmware/fr8029d-bringup

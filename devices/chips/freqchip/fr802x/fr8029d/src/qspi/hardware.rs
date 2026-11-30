@@ -33,7 +33,7 @@ fn span_in_flash(address: u32, len: usize) -> bool {
 /// handler and immutable exception paths must tolerate XIP unavailability.
 pub unsafe fn restore_boot_protection(stall: extern "C" fn() -> !) -> bool {
     (SRAM_START..SRAM_END).contains(&(stall as usize))
-        && boot_protection::ensure(|command, value| {
+        && boot_protection::ensure::<false>(|command, value| {
             // SAFETY: The startup caller owns the device and supplied the SRAM fault handler.
             unsafe { fr29_slot_command(command, 0, value as usize, stall) }
         })
@@ -60,6 +60,33 @@ impl QspiFlash {
     ///
     /// Rejects a mismatched controller, device or protection profile.
     pub unsafe fn claim(stall: extern "C" fn() -> !) -> Result<Self, Error> {
+        let mut device = Self::checked_controller(stall)?;
+        if device.cmd(0x9fa0_0000, 0, 0) & 0xff_ffff != 0x0014_6085 {
+            return Err(Error::Profile);
+        }
+        device.ready()?;
+        Ok(device)
+    }
+
+    /// Claim the journal device at startup, restoring the idle protection state.
+    ///
+    /// # Safety
+    /// Follow the exclusive hardware requirements of [`Self::claim`].
+    /// Use only during boot, when no other operation can own the WEL latch.
+    ///
+    /// # Errors
+    /// Refuses an unsupported controller, NOR or unrecoverable status.
+    #[cfg(feature = "boot-watchdog")]
+    pub unsafe fn claim_boot_journal(stall: extern "C" fn() -> !) -> Result<Self, Error> {
+        let mut device = Self::checked_controller(stall)?;
+        if !boot_protection::ensure::<true>(|command, value| device.cmd(command, 0, value as usize))
+        {
+            return Err(Error::Protection);
+        }
+        Ok(device)
+    }
+
+    fn checked_controller(stall: extern "C" fn() -> !) -> Result<Self, Error> {
         if !(SRAM_START..SRAM_END).contains(&(stall as usize)) {
             return Err(Error::Profile);
         }
@@ -81,12 +108,7 @@ impl QspiFlash {
         {
             return Err(Error::Profile);
         }
-        let mut device = Self { stall };
-        if device.cmd(0x9fa0_0000, 0, 0) & 0xff_ffff != 0x0014_6085 {
-            return Err(Error::Profile);
-        }
-        device.ready()?;
-        Ok(device)
+        Ok(Self { stall })
     }
 
     /// Check the locked and idle protection baseline.

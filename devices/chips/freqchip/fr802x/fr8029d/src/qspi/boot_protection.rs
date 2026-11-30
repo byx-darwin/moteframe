@@ -1,5 +1,5 @@
 //! Restore the P25Q80 volatile protection baseline after ROM installation.
-pub(super) fn ensure(mut command: impl FnMut(u32, u32) -> u32) -> bool {
+pub(super) fn ensure<const RECOVER_WEL: bool>(mut command: impl FnMut(u32, u32) -> u32) -> bool {
     const SR1: u32 = 0x0580_0000;
     const SR2: u32 = 0x3580_0000;
     const LOCKED: u32 = 0x7c;
@@ -7,7 +7,17 @@ pub(super) fn ensure(mut command: impl FnMut(u32, u32) -> u32) -> bool {
     if command(0x9fa0_0000, 0) & 0xff_ffff != 0x14_6085 || command(SR2, 0) & 255 != 2 {
         return false;
     }
-    match command(SR1, 0) & 255 {
+    let mut status = command(SR1, 0) & 255;
+    if RECOVER_WEL && status == 2 {
+        // A powered reset between WREN and a journal write leaves the
+        // unlocked NOR idle with WEL set. Clear and verify that latch first.
+        command(0x0400_0000, 0);
+        status = command(SR1, 0) & 255;
+        if status != 0 {
+            return false;
+        }
+    }
+    match status {
         LOCKED => true,
         0 => {
             // Volatile status-write enable followed by a single SR1 byte. Preserve QE in SR2.
@@ -22,15 +32,19 @@ pub(super) fn ensure(mut command: impl FnMut(u32, u32) -> u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::ensure;
-    fn run(script: &[(u32, u32, u32)], expected: bool) {
+    fn check<const RECOVER_WEL: bool>(script: &[(u32, u32, u32)], expected: bool) {
         let mut steps = script.iter().copied();
-        let ok = ensure(|op, data| {
+        let ok = ensure::<RECOVER_WEL>(|op, data| {
             let (want_op, want_data, reply) = steps.next().unwrap();
             assert_eq!((op, data), (want_op, want_data));
             reply
         });
         assert_eq!(ok, expected);
         assert_eq!(steps.next(), None);
+    }
+
+    fn run(script: &[(u32, u32, u32)], expected: bool) {
+        check::<false>(script, expected);
     }
 
     const ID: (u32, u32, u32) = (0x9fa0_0000, 0, 0x146085);
@@ -59,5 +73,15 @@ mod tests {
         for bits in [1, 2, 4, 0x80] {
             run(&[ID, QE, (OPEN.0, 0, bits)], false);
         }
+    }
+
+    #[test]
+    fn journal_startup_clears_idle_wel_and_refuses_a_failed_clear() {
+        let wel = (OPEN.0, 0, 2);
+        let wrdi = (0x0400_0000, 0, 0);
+        check::<true>(&[ID, QE, wel, wrdi, OPEN, ARM, LOCK, LOCKED, QE], true);
+        check::<true>(&[ID, QE, wel, wrdi, wel], false);
+        check::<true>(&[ID, QE, (OPEN.0, 0, 3)], false);
+        check::<true>(&[ID, (QE.0, 0, 0)], false);
     }
 }

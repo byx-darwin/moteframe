@@ -1,7 +1,10 @@
 //! FR8029D bring-up contracts and an optional upstream GATT profile.
 #![no_std]
 #![cfg_attr(
-    not(all(feature = "mic1-acquisition", target_arch = "arm")),
+    not(all(
+        any(feature = "mic1-acquisition", feature = "boot-supervisor"),
+        target_arch = "arm"
+    )),
     forbid(unsafe_code)
 )]
 #![deny(unsafe_code)]
@@ -10,6 +13,13 @@
 extern crate self as fr8029d_bringup;
 
 pub mod advertising;
+#[cfg(all(feature = "boot-supervisor", target_arch = "arm"))]
+#[allow(unsafe_code)]
+pub mod boot_hardware;
+#[cfg(feature = "boot-supervisor")]
+pub mod boot_journal;
+#[cfg(feature = "boot-supervisor")]
+pub mod boot_policy;
 pub mod connection;
 pub mod flash_layout;
 #[cfg(feature = "ble-gatt-probe")]
@@ -24,6 +34,8 @@ mod mic_config;
 pub mod mic_session;
 #[cfg(feature = "ota-v1")]
 pub mod ota;
+#[cfg(any(feature = "ota-v1", feature = "boot-supervisor"))]
+mod ota_policy;
 pub mod phy;
 pub use fr8029d_chip::radio::trim as radio_trim;
 #[cfg(feature = "ble-gatt-probe")]

@@ -1365,6 +1365,12 @@ impl LinkBackend for Radio {
         self.stop()?;
         if !self.initialized {
             initialize()?;
+            #[cfg(any(feature = "boot-slot-a", feature = "boot-slot-b"))]
+            // SAFETY: The radio was initialized with no scheduled RF activity.
+            // This runner owns the board's flash and PMU startup window.
+            if !unsafe { fr8029d_bringup::boot_hardware::confirm_running() } {
+                return Err(0x4254);
+            }
             self.initialized = true;
         }
         Ok(())

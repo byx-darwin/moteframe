@@ -5,6 +5,7 @@ use fr8029d_bringup::{
 pub(super) struct Nor {
     pub(super) bytes: Vec<u8>,
     pub(super) mutations: usize,
+    pub(super) erased: Vec<u32>,
     pub(super) corrupt_header: bool,
     pub(super) fail_marker: bool,
 }
@@ -18,6 +19,7 @@ impl Nor {
         Self {
             bytes,
             mutations: 0,
+            erased: Vec::new(),
             corrupt_header: false,
             fail_marker: false,
         }
@@ -51,6 +53,7 @@ impl Medium for &mut Nor {
         assert!(offset == INFO || STAGING.contains(&offset));
         assert!(offset.is_multiple_of(4096));
         self.mutations += 1;
+        self.erased.push(offset);
         self.bytes[offset as usize..offset as usize + 4096].fill(0xff);
         Ok(())
     }

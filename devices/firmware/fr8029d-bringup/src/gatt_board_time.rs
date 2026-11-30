@@ -405,7 +405,7 @@ mod arm {
                 if let Some(frame) = frame {
                     ota.receive(frame).is_ok()
                 } else {
-                    ota.abort();
+                    ota.suspend();
                     true
                 }
             };
