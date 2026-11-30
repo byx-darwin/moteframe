@@ -1,6 +1,9 @@
 #include "moteframe_freertos.h"
 
-#if defined(FR29_OTA_XIP)
+#if defined(FR29_OTA_AB_XIP)
+/* Allow the pending ATT frame, slot verification and boot journal to coexist. */
+#define FR29_BLE_STACK_BYTES 21504U
+#elif defined(FR29_OTA_XIP)
 #define FR29_BLE_STACK_BYTES 19456U
 #elif defined(FR29_DLE_SRAM)
 #define FR29_BLE_STACK_BYTES 13312U

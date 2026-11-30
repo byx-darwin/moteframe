@@ -34,6 +34,9 @@ mod mic_config;
 pub mod mic_session;
 #[cfg(feature = "ota-v1")]
 pub mod ota;
+#[cfg(all(feature = "ble-gatt-ota-ab", target_arch = "arm"))]
+#[allow(unsafe_code)]
+pub mod ota_ab_flash;
 #[cfg(any(feature = "ota-v1", feature = "boot-supervisor"))]
 mod ota_policy;
 pub mod phy;

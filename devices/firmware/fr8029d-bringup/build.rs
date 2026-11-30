@@ -1,6 +1,14 @@
 //! Select the FR8029D memory layout and build the opt-in `FreeRTOS` kernel.
-#[cfg(all(feature = "mic1-acquisition", feature = "ble-gatt-ota"))]
+#[cfg(all(
+    feature = "mic1-acquisition",
+    any(feature = "ble-gatt-ota", feature = "ble-gatt-ota-ab")
+))]
 compile_error!("Select either mic1-acquisition or ble-gatt-ota");
+#[cfg(all(
+    feature = "ble-gatt-ota-ab",
+    not(any(feature = "boot-slot-a", feature = "boot-slot-b"))
+))]
+compile_error!("Select boot-slot-a or boot-slot-b with ble-gatt-ota-ab");
 #[cfg(all(feature = "boot-slot-a", feature = "boot-slot-b"))]
 compile_error!("Select one layout-v2 application slot per build");
 #[cfg(all(
@@ -37,6 +45,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     #[cfg(feature = "ble-gatt-ota")]
     pin_ota_image()?;
+    #[cfg(feature = "ble-gatt-ota-ab")]
+    pin_ab_image(&manifest_dir)?;
     let script = manifest_dir.join("link.x");
     println!("cargo:rerun-if-changed=link.x");
     if startup_probe {
@@ -91,7 +101,7 @@ fn validate_touch_profile() -> Result<(), &'static str> {
     if !cfg!(feature = "ble-gatt-board") {
         return Err("touchkey-feedback requires the ble-gatt-board firmware entry");
     }
-    if cfg!(feature = "ble-gatt-ota") {
+    if cfg!(any(feature = "ble-gatt-ota", feature = "ble-gatt-ota-ab")) {
         return Err("touchkey-feedback and ble-gatt-ota require separate firmware images");
     }
     if cfg!(feature = "mic1-acquisition")
@@ -156,7 +166,9 @@ fn build_freertos(manifest_dir: &Path) -> Result<(), Box<dyn Error>> {
             )
             .with_extension("o");
         let mut command = Command::new(&clang);
-        if cfg!(feature = "ble-gatt-ota") {
+        if cfg!(feature = "ble-gatt-ota-ab") {
+            command.arg("-DFR29_OTA_AB_XIP=1");
+        } else if cfg!(feature = "ble-gatt-ota") {
             command.arg("-DFR29_OTA_XIP=1");
         }
         if event_driven {
@@ -237,7 +249,7 @@ fn freertos_kernel(manifest_dir: &Path) -> Result<PathBuf, Box<dyn Error>> {
     Ok(kernel.canonicalize()?)
 }
 
-#[cfg(feature = "ble-gatt-ota")]
+#[cfg(any(feature = "ble-gatt-ota", feature = "ble-gatt-ota-ab"))]
 #[path = "src/ota_policy.rs"]
 mod ota_policy;
 
@@ -249,8 +261,42 @@ fn pin_ota_image() -> Result<(), Box<dyn Error>> {
     if !(36..=232 * 1024).contains(&std::fs::metadata(&path)?.len()) {
         return Err("FR29_OTA_IMAGE must be a layout-v1 raw application".into());
     }
-    let data = std::fs::read(path)?;
-    let policy = ota_policy::manifest(&data).ok_or("unrepresentable image length")?;
+    pin_manifest(&std::fs::read(path)?)
+}
+
+#[cfg(feature = "ble-gatt-ota-ab")]
+fn pin_ab_image(manifest_dir: &Path) -> Result<(), Box<dyn Error>> {
+    println!("cargo:rerun-if-env-changed=FR29_OTA_AB_ELF");
+    let path = std::fs::canonicalize(env::var("FR29_OTA_AB_ELF")?)?;
+    println!("cargo:rerun-if-changed={}", path.display());
+    for name in ["pack_boot_v2.py", "pack_probe.py", "gatt_notify_memory.py"] {
+        println!("cargo:rerun-if-changed=tools/{name}");
+    }
+    let target = if cfg!(feature = "boot-slot-a") {
+        "b"
+    } else {
+        "a"
+    };
+    let output = Command::new("python3")
+        .arg("-B")
+        .arg(manifest_dir.join("tools/pack_boot_v2.py"))
+        .args(["ota-payload", target])
+        .arg(path)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "expected an ELF linked for OTA target slot {target}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into());
+    }
+    println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__gatt_ota_ab=1");
+    pin_manifest(&output.stdout)
+}
+
+#[cfg(any(feature = "ble-gatt-ota", feature = "ble-gatt-ota-ab"))]
+fn pin_manifest(data: &[u8]) -> Result<(), Box<dyn Error>> {
+    let policy = ota_policy::manifest(data).ok_or("unrepresentable image length")?;
     std::fs::write(
         PathBuf::from(env::var("OUT_DIR")?).join("ota-manifest.bin"),
         policy,

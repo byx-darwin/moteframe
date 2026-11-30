@@ -83,6 +83,7 @@ mod arm {
         feature = "ble-gatt-event-driven",
         not(any(
             feature = "ble-gatt-ota",
+            feature = "ble-gatt-ota-ab",
             feature = "mic1-acquisition",
             feature = "touchkey-feedback"
         ))
@@ -400,6 +401,23 @@ mod arm {
                     spin_loop();
                 }
             };
+            #[cfg(feature = "ble-gatt-ota-ab")]
+            let mut ota = {
+                use fr8029d_bringup::{boot_policy::Slot, ota::Receiver, ota_ab_flash::SlotFlash};
+                let running = if cfg!(feature = "boot-slot-a") {
+                    Slot::A
+                } else {
+                    Slot::B
+                };
+                // SAFETY: Startup checked the linked entry. The BLE foreground
+                // is the sole writer and confirms its slot before any request.
+                let flash = unsafe { SlotFlash::new(running) };
+                Receiver::new_ab(
+                    flash,
+                    running,
+                    *include_bytes!(concat!(env!("OUT_DIR"), "/ota-manifest.bin")),
+                )
+            };
             #[cfg(feature = "ble-gatt-ota")]
             let mut receive = |frame: Option<&[u8]>| {
                 if let Some(frame) = frame {
@@ -407,6 +425,15 @@ mod arm {
                 } else {
                     ota.suspend();
                     true
+                }
+            };
+            #[cfg(feature = "ble-gatt-ota-ab")]
+            let mut receive = |frame: Option<&[u8]>| {
+                if let Some(frame) = frame {
+                    ota.poll_receive(frame).map(|result| result.is_ok())
+                } else {
+                    ota.suspend();
+                    Poll::Ready(true)
                 }
             };
             #[cfg(feature = "ble-gatt-ota")]
@@ -417,8 +444,17 @@ mod arm {
                 |event| report.record(event),
                 &mut receive
             ));
+            #[cfg(feature = "ble-gatt-ota-ab")]
+            let mut app = pin!(fr8029d_bringup::gatt_runner::run_event_driven_ab_ota(
+                backend,
+                &mut resources,
+                identity,
+                |event| report.record(event),
+                &mut receive
+            ));
             #[cfg(not(any(
                 feature = "ble-gatt-ota",
+                feature = "ble-gatt-ota-ab",
                 feature = "mic1-acquisition",
                 feature = "touchkey-feedback"
             )))]
@@ -427,7 +463,11 @@ mod arm {
             }));
             #[cfg(all(
                 feature = "touchkey-feedback",
-                not(any(feature = "ble-gatt-ota", feature = "mic1-acquisition"))
+                not(any(
+                    feature = "ble-gatt-ota",
+                    feature = "ble-gatt-ota-ab",
+                    feature = "mic1-acquisition"
+                ))
             ))]
             let mut app = pin!(
                 fr8029d_bringup::gatt_runner::run_event_driven_with_application(

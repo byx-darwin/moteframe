@@ -58,7 +58,7 @@ jobs:
       - name: Test OTA and build both receivers with a matching target image
         working-directory: devices/firmware/fr8029d-bringup
         run: |
-          cargo test --locked --features boot-supervisor,ota-v1,qspi-config,ble-gatt-event-driven
+          cargo test --locked --features ota-ab,qspi-config,ble-gatt-event-driven
           for runtime in bare freertos; do
             extra=""
             if [ "$runtime" = freertos ]; then extra=",ble-gatt-freertos"; fi
@@ -74,15 +74,32 @@ jobs:
           PYTHON
             cargo build --locked --release --target "$target" --bin fr8029d-ble-adv --features "ble-gatt-ota$extra"
           done
-      - name: Build the optional FR8029D boot supervisor and A/B applications
+      - name: Verify BLE OTA into both layout-v2 slots
         working-directory: devices/firmware/fr8029d-bringup
         run: |
           target=thumbv8m.main-none-eabi
           cargo build --locked --release --target "$target" --bin fr8029d-boot --features boot-supervisor
-          for slot in boot-slot-a boot-slot-b; do
-            cargo build --locked --release --target "$target" --bin fr8029d-ble-adv --features "$slot"
-            cargo build --locked --release --target "$target" --bin fr8029d-ble-adv --features "$slot,ble-gatt-freertos"
+          images="$RUNNER_TEMP/fr29-ota-ab"
+          mkdir -p "$images"
+          elf="${CARGO_TARGET_DIR:-target}/$target/release/fr8029d-ble-adv"
+          for runtime in bare freertos; do
+            extra=""
+            if [ "$runtime" = freertos ]; then extra=",ble-gatt-freertos"; fi
+            for slot in a b; do
+              cargo build --locked --release --target "$target" --bin fr8029d-ble-adv --features "boot-slot-$slot$extra"
+              cp "$elf" "$images/$runtime-$slot.elf"
+              python3 tools/pack_boot_v2.py ota-payload "$slot" "$elf" > "$images/$runtime-$slot.bin"
+            done
+            for slot in a b; do
+              other=a
+              if [ "$slot" = a ]; then other=b; fi
+              FR29_OTA_AB_ELF="$images/$runtime-$other.elf" \
+                cargo build --locked --release --target "$target" --bin fr8029d-ble-adv --features "ble-gatt-ota-ab,boot-slot-$slot$extra"
+              cp "$elf" "$images/$runtime-$slot-ota.elf"
+              python3 tools/pack_boot_v2.py ota-payload "$slot" "$elf" > "$images/$runtime-$slot-ota.bin"
+            done
           done
+          FR29_AB_TEST_IMAGES="$images" cargo test --locked --features ota-ab --test ota_ab -- --ignored
       - name: Validate event-driven SRAM images and interrupt vectors
         working-directory: devices/firmware/fr8029d-bringup
         run: |

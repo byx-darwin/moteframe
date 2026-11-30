@@ -20,7 +20,7 @@ struct FaultVectors([u32; 80]);
 static mut FLASH_VECTORS: FaultVectors = FaultVectors([0; 80]);
 
 #[unsafe(link_section = ".ramfunc.boot_stall")]
-extern "C" fn stall() -> ! {
+pub(crate) extern "C" fn stall() -> ! {
     loop {
         core::hint::spin_loop();
     }
@@ -28,7 +28,7 @@ extern "C" fn stall() -> ! {
 
 /// Flash offset guard for boot records.
 #[derive(Debug)]
-pub struct JournalFlash(QspiFlash);
+pub struct JournalFlash<'a>(pub(crate) &'a mut QspiFlash);
 
 fn journal_span(offset: u32, count: usize) -> bool {
     [BOOT_STATE_A, BOOT_STATE_B].into_iter().any(|range| {
@@ -37,7 +37,7 @@ fn journal_span(offset: u32, count: usize) -> bool {
     })
 }
 
-impl Medium for JournalFlash {
+impl Medium for JournalFlash<'_> {
     type Error = Error;
 
     fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Error> {
@@ -68,7 +68,22 @@ impl Medium for JournalFlash {
 /// Run in privileged Thread mode before radio, DMA or other Flash users start.
 /// The startup code must have initialized SRAM. Keep debugger bus accesses
 /// disabled during Flash commands. The callback must return without unwinding.
-pub unsafe fn with_journal<T>(use_journal: impl FnOnce(&mut JournalFlash) -> T) -> Option<T> {
+pub unsafe fn with_journal<T>(use_journal: impl FnOnce(&mut JournalFlash<'_>) -> T) -> Option<T> {
+    // SAFETY: The boot caller owns both Flash and the exception-vector window.
+    unsafe {
+        with_flash_vectors(|| {
+            QspiFlash::claim_boot_journal(stall)
+                .ok()
+                .map(|mut flash| use_journal(&mut JournalFlash(&mut flash)))
+        })
+    }
+}
+
+/// Run a bounded Flash operation with SRAM fault vectors and masked IRQs.
+///
+/// The caller owns the Flash and vector window. The operation must restore
+/// XIP before returning and must not unwind.
+pub(crate) unsafe fn with_flash_vectors<T>(operation: impl FnOnce() -> T) -> T {
     // SAFETY: The caller owns the vector and Flash access windows. All
     // maskable exceptions stay disabled across the entire callback.
     let (previous_mask, previous_vtor) = unsafe {
@@ -84,10 +99,7 @@ pub unsafe fn with_journal<T>(use_journal: impl FnOnce(&mut JournalFlash) -> T) 
         asm!("dsb sy", "isb sy", options(nostack));
         (mask, old)
     };
-    // SAFETY: The SRAM exception path and masked IRQs are installed above.
-    let result = unsafe { QspiFlash::claim_boot_journal(stall) }
-        .ok()
-        .map(|flash| use_journal(&mut JournalFlash(flash)));
+    let result = operation();
     // SAFETY: Every command returned with the controller available for XIP.
     unsafe {
         write_volatile(VTOR, previous_vtor);

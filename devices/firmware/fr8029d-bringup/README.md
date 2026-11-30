@@ -537,7 +537,7 @@ cargo build --release --locked --offline --target thumbv8m.main-none-eabi \
   --bin fr8029d-ble-adv --features ble-gatt-ota
 ```
 
-原始应用从向量表开始，包含 SRAM 初始化段。整片备份、ELF 或带启动头的全片刷机文件不能直接作为载荷。FreeRTOS 构建沿用现有 `FREERTOS_KERNEL_DIR`。支持续传的标准事件驱动 OTA 镜像链接上限为裸机 70 KiB + 256 B，FreeRTOS 74 KiB。FreeRTOS OTA 维护版为 BLE 任务预留 19 KiB 栈。
+原始应用从向量表开始，包含 SRAM 初始化段。整片备份、ELF 或带启动头的全片刷机文件不能直接作为载荷。FreeRTOS 构建沿用现有 `FREERTOS_KERNEL_DIR`。支持续传的标准事件驱动 OTA 镜像链接上限为裸机 70 KiB + 320 B，FreeRTOS 74 KiB。FreeRTOS OTA 维护版为 BLE 任务预留 19 KiB 栈。
 
 用同一份已批准镜像与 `89708b4` 对比，裸机 Flash 载荷从 71,672 B 增至 71,824 B，FreeRTOS 从 74,728 B 增至 74,816 B。静态 RAM 分别维持 608 B 和 952 B，两版总栈预留均为 22,272 B。这组数据来自 ELF 链接结果，运行栈水位仍待实测。
 
@@ -585,9 +585,37 @@ python3 tools/pack_boot_v2.py backup.bin \
   --trial target/slot-b/thumbv8m.main-none-eabi/release/fr8029d-ble-adv
 ```
 
-打包工具只生成离线文件，并验证 FlashEnv、配置 A/B 内容与备份逐字节相同。布局 v2 当前通过离线包置入试启动镜像。BLE OTA v1 继续走原 ROM 搬运路径，固件编译时禁止把 v1 接收器与布局 v2 应用混用。首个启动记录提交前中断的布局初始化，需要从外部恢复。
+打包工具生成离线文件，并验证 FlashEnv、配置 A/B 内容与备份逐字节相同。首次设置布局 v2 使用离线包，也可在包中预置试启动镜像。BLE OTA v1 继续走原 ROM 搬运路径，固件编译时禁止把 v1 接收器与布局 v2 应用混用。首个启动记录提交前中断的布局初始化，需要从外部恢复。
 
 管理器的 Flash 载荷为 10,256 B，静态 RAM 为 1,024 B，MSP 预留 4,096 B。应用接管 SRAM 后复用这些地址。槽 A/B 应用同一运行时的链接占用一致。裸机应用 Flash 载荷 73,080 B、静态 RAM 2,048 B、栈预留 22,272 B。FreeRTOS 应用分别为 76,432 B、2,392 B 和 19,200 B。
+
+#### 通过 BLE 更新 v2 备用槽
+
+为当前槽的固件启用 `ble-gatt-ota-ab`，并设置 `FR29_OTA_AB_ELF` 指向为另一槽链接的已批准应用 ELF。构建会校验目标槽地址并固定载荷长度、CRC-32 和 SHA-256。备用槽上限为 216 KiB。客户端沿用同一个 OTA 服务和 `BEGIN`、`DATA`、`RESUME`、`FINISH` 帧。接收器以启动记录中已确认的当前槽为准，按镜像相对偏移写入另一槽。
+
+以下为当前 A 升级到 B 的裸机示例，沿用上方构建的槽 B ELF。反向时交换槽名。FreeRTOS 的两个应用均追加 `ble-gatt-freertos`。
+
+```sh
+next="$PWD/target/slot-b/thumbv8m.main-none-eabi/release/fr8029d-ble-adv"
+FR29_OTA_AB_ELF="$next" cargo build --locked --offline --release \
+  --target thumbv8m.main-none-eabi --target-dir target/slot-a-ota \
+  --features boot-slot-a,ble-gatt-ota-ab --bin fr8029d-ble-adv
+python3 tools/pack_boot_v2.py ota-payload b "$next" > slot-b-ota.bin
+```
+
+断连后按已应答字节数向下取整到 4 KiB，重新连接并发送 `RESUME`。设备复位会丢失 RAM 中的续传进度。收到全部数据后，`FINISH` 每批最多回读 2 KiB，批次之间处理 BLE 收发，完整校验通过后写入待试启动记录，再回复成功。若 `FINISH` 的响应丢失，仍在当前槽且待试记录匹配时可重发，设备重新校验后确认已发布。
+
+v2 维护镜像采用由运行时、当前槽和批准镜像摘要共同确定的静态随机蓝牙地址。每份镜像的地址在断连续传时保持稳定，Mac 按新地址发现包含 Service Changed 特征的 GATT 表。客户端用服务和特征值 UUID 查找 OTA 入口。FreeRTOS v2 为 BLE 任务预留 21 KiB 栈，容纳待回复的 ATT 请求、分批校验状态和启动记录提交路径。
+
+复位后由 v2 启动管理器试启动新版，启动失败后选择原槽。若待试镜像后来校验失败，原槽可在下次 `BEGIN` 时清除该待试记录，再重新下载。下一版也可启用 OTA 维护入口，并在其构建时指定下一份已批准的对槽 ELF。
+
+离线验证覆盖两种运行时的 A→B、B→A，分别验证确认新版和模拟复位回退。GATT 脚本覆盖服务发现、断线续传和分批校验，NOR 模型用非空 FlashEnv、配置 A、配置 B 做整片逐字节比对。设备 CI 通过构建产物运行同一组模型。v1 入口继续保留。
+
+**FreeRTOS v2 实机复测（2026-11-30）。** 同一台 Mac 通过 BLE 连续完成 A→B→A。两份载荷均为 82,152 B。各轮在收到 4,500 B 的成功应答后主动断连，重连并重新发现 OTA 特征值，从 4,096 B 续传。两次 `FINISH` 分别在约 1.11 和 1.14 秒后收到成功响应。J-Link 回读目标镜像完整，启动记录确认槽依次切换到 B、A。每次新槽启动后，Mac 均通过两轮重连、20 B 写入和 Notify 原样回显。两个方向在 `FINISH` 后的 BLE 任务栈余量均为 1,656 B。
+
+同一轮再向槽 B 传入 5,120 B 故障镜像，同样经过断连续传和 `FINISH`。J-Link 在槽 B 观测到启动入口标记。镜像故意不确认，看门狗复位后设备回到已确认的槽 A，Mac 再次通过重连和 20 B Notify。三次升级的 FlashEnv 和配置 A/B 回读均与测试前一致。
+
+测完恢复 SDK v0.3.6。独立回读的 1 MiB Flash 与测试前备份逐字节一致，SHA-256 为 `072524958e690a560a70e50ef64ac6d3992aaa8c908ff240d7042cc0d577b5ed`，写保护回读为 `SR1=0x7C`、`SR2=0x02`。
 
 #### OTA 续传与 A/B 回退实测（2026-11-28）
 

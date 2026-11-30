@@ -20,7 +20,8 @@ __image_origin = __gatt_sram ? (__rtos ? (__gatt_event ? __rtos_event_image : 0x
     (DEFINED(__probe_in_sram) ? 0x20003000 :
         (DEFINED(__boot_slot_start) ? __boot_slot_start : 0x10002000));
 __gatt_flash_budget = (__boot_slots ? 4K : 0) +
-    (DEFINED(__gatt_ota) ? 2K + (__rtos ? 0 : 256) : 0) +
+    (DEFINED(__gatt_ota) ? 2K + (__rtos ? 0 : (DEFINED(__gatt_ota_ab) ? 256 : 320)) : 0) +
+    (DEFINED(__gatt_ota_ab) ? 3K + (__rtos ? 0 : 256) : 0) +
     (DEFINED(__gatt_mic1) ? 2K : 0) +
     (__rtos ? 72K : (__gatt_event ? 68K : 64K)) + (DEFINED(__gatt_dle) ? 8K : 0);
 __image_length = __gatt_sram ? 0x20018000 - __image_origin :
@@ -36,7 +37,7 @@ __boot_runtime_space = __rtos && __boot_slots ? 0x600 : 0;
 __ram_limit = (__rtos ? (__event_rtos_sram ? 0x20003300 : 0x20003400) :
     (__bare_gatt_sram ? 0x20003a00 : (DEFINED(__gatt_board_probe) ? 0x20004000 : 0x20006f00))) - __sram_shift + __pool_space;
 /* The XIP OTA receiver needs additional BLE task stack for image verification. */
-__ota_task_space = __rtos && DEFINED(__gatt_ota) ? 3K : 0;
+__ota_task_space = __rtos && DEFINED(__gatt_ota) ? (DEFINED(__gatt_ota_ab) ? 5K : 3K) : 0;
 __diag_origin = __gatt_sram ? __image_origin - 0x100 : (__rtos ? 0x20007f00 + __ota_task_space + __boot_runtime_space :
     (DEFINED(__gatt_board_probe) ? 0x20009700 : 0x20006f00)) + __pool_space;
 __stack_bottom = (__rtos ? (__event_rtos_sram ? __rtos_event_image - 0x300 : 0x20007800 + __ota_task_space + __boot_runtime_space) :

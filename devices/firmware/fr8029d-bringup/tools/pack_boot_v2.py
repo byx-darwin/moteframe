@@ -4,6 +4,7 @@ import argparse
 from hashlib import sha256
 from pathlib import Path
 import struct
+import sys
 from zlib import crc32
 
 from gatt_notify_memory import ELF_HEADER, PROGRAM, elf_rows
@@ -84,6 +85,18 @@ def build_image(stock, supervisor_elf, confirmed_elf, trial_elf=None):
 
 
 def main():
+    if sys.argv[1:2] == ["ota-payload"]:
+        parser = argparse.ArgumentParser(description="Extract raw OTA bytes for one linked v2 slot.")
+        parser.add_argument("slot", choices=("a", "b"))
+        parser.add_argument("elf", type=Path)
+        args = parser.parse_args(sys.argv[2:])
+        slot = SLOT_A if args.slot == "a" else SLOT_B
+        try:
+            sys.stdout.buffer.write(linked_payload(args.elf.read_bytes(), slot))
+        except (OSError, ValueError) as error:
+            parser.exit(2, f"{error}\n")
+        return
+
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("backup", "supervisor", "confirmed", "output"):
         parser.add_argument(name, type=Path)

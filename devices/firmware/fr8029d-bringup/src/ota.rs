@@ -1,5 +1,6 @@
-//! Layout-v1 OTA receiver. The GATT client never supplies a physical write address.
+//! Resumable OTA receiver for the ROM or A/B installation path. The GATT client never supplies a physical write address.
 use crate::flash_layout::{APP, COPY_UNIT, STAGING, UpgradePlan};
+use core::task::Poll;
 use sha2::{Digest, Sha256};
 
 /// SDK secondary boot-information sector.
@@ -47,22 +48,28 @@ fn word(bytes: &[u8]) -> u32 {
 
 use crate::ota_policy::crc_update;
 pub use crate::ota_policy::manifest;
+#[cfg(feature = "ota-ab")]
+mod ab;
+#[cfg(feature = "ota-ab")]
+pub use ab::AbInstall;
 
 #[derive(Debug)]
 struct Transfer {
+    start: u32,
     received: u32,
     page: [u8; PAGE as usize],
     suspended: bool,
 }
 
 /// Transfer state retained in RAM across BLE connections and an approved image digest.
-pub struct Receiver<M> {
+pub struct Receiver<M, I = RomInstall> {
     medium: M,
+    install: I,
     trusted: [u8; 40],
     transfer: Option<Transfer>,
 }
 
-impl<M> core::fmt::Debug for Receiver<M> {
+impl<M, I> core::fmt::Debug for Receiver<M, I> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Receiver")
             .field("active", &self.transfer.is_some())
@@ -75,18 +82,50 @@ impl<M: Medium> Receiver<M> {
     pub const fn new(medium: M, trusted: [u8; 40]) -> Self {
         Self {
             medium,
+            install: RomInstall,
             trusted,
             transfer: None,
         }
     }
+}
 
+/// Storage policy used by the shared OTA frame receiver.
+#[doc(hidden)]
+pub trait Install<M> {
+    /// Check the target and return its physical start for this download.
+    fn begin(&mut self, medium: &mut M, trusted: &[u8; 40]) -> Result<u32, Error>;
+
+    /// Validate the first buffered page before its sector is erased.
+    fn first_page(&self, _trusted: &[u8; 40], _page: &[u8; PAGE as usize]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// Verify the completed download and publish its install record.
+    fn poll_finish(
+        &mut self,
+        medium: &mut M,
+        trusted: &[u8; 40],
+        transfer: Option<(u32, &mut [u8; PAGE as usize])>,
+    ) -> Poll<Result<(), Error>>;
+
+    /// Discard progress from a FINISH that stopped being polled.
+    fn cancel_finish(&mut self) {}
+}
+
+/// Installs through the ROM's layout-v1 staging and copy path.
+#[derive(Debug)]
+pub struct RomInstall;
+
+impl<M: Medium, I: Install<M>> Receiver<M, I> {
     /// Discard uncommitted state.
     pub fn abort(&mut self) {
+        self.install.cancel_finish();
         self.transfer = None;
     }
 
     /// Require a new BEGIN or RESUME before accepting data from a new connection.
     pub fn suspend(&mut self) {
+        self.install.cancel_finish();
         if let Some(transfer) = &mut self.transfer {
             transfer.suspended = true;
         }
@@ -104,29 +143,46 @@ impl<M: Medium> Receiver<M> {
     /// An active transfer is abandoned on error. A rejected connection or
     /// resume frame leaves a suspended transfer available for a retry.
     pub fn receive(&mut self, frame: &[u8]) -> Result<(), Error> {
+        loop {
+            if let Poll::Ready(result) = self.poll_receive(frame) {
+                return result;
+            }
+        }
+    }
+
+    /// Process a write in bounded steps, retaining its verification cursor.
+    /// Poll with the same frame until it completes. A different frame or
+    /// suspension cancels a partially verified FINISH.
+    pub fn poll_receive(&mut self, frame: &[u8]) -> Poll<Result<(), Error>> {
+        if frame == [3] {
+            let transfer = self
+                .transfer
+                .as_mut()
+                .filter(|t| !t.suspended)
+                .map(|t| (t.received, &mut t.page));
+            let had_transfer = transfer.is_some();
+            let result = self
+                .install
+                .poll_finish(&mut self.medium, &self.trusted, transfer);
+            if result.is_ready() && had_transfer {
+                self.abort();
+            }
+            return result;
+        }
+        self.install.cancel_finish();
         let result = self.dispatch(frame);
         if result.is_err() && self.active() {
             self.abort();
         }
-        result
+        Poll::Ready(result)
     }
 
     fn dispatch(&mut self, frame: &[u8]) -> Result<(), Error> {
         match frame.split_first() {
             Some((&1, data)) if data == &self.trusted[..8] && !self.active() => {
-                let size = word(&self.trusted);
-                if size < 36
-                    || UpgradePlan::check(size, size as usize, STAGING.start, APP.start, COPY_UNIT)
-                        .is_none()
-                {
-                    return Err(Error::Invalid);
-                }
-                let mut marker = [0; 4];
-                self.medium.read(MARKER, &mut marker)?;
-                if word(&marker) == MAGIC {
-                    return Err(Error::Pending);
-                }
+                let start = self.install.begin(&mut self.medium, &self.trusted)?;
                 self.transfer = Some(Transfer {
+                    start,
                     received: 0,
                     page: [0xff; PAGE as usize],
                     suspended: false,
@@ -144,7 +200,10 @@ impl<M: Medium> Receiver<M> {
                     t.page[(t.received % PAGE) as usize] = byte;
                     t.received += 1;
                     if t.received.is_multiple_of(PAGE) || t.received == size {
-                        let address = STAGING.start + (t.received - 1) / PAGE * PAGE;
+                        let address = t.start + (t.received - 1) / PAGE * PAGE;
+                        if address == t.start {
+                            self.install.first_page(&self.trusted, &t.page)?;
+                        }
                         if address.is_multiple_of(SECTOR) {
                             self.medium.erase(address)?;
                         }
@@ -154,7 +213,6 @@ impl<M: Medium> Receiver<M> {
                 }
                 Ok(())
             }
-            Some((&3, [])) if self.active() => self.finish(),
             Some((&4, data)) => self.resume(data),
             _ => Err(Error::Invalid),
         }
@@ -179,86 +237,114 @@ impl<M: Medium> Receiver<M> {
         t.suspended = false;
         Ok(())
     }
+}
 
-    #[inline(never)]
-    fn finish(&mut self) -> Result<(), Error> {
-        let mut t = self.transfer.take().ok_or(Error::Invalid)?;
-        let size = word(&self.trusted);
-        let expected_crc = word(&self.trusted[4..]);
-        let plan = UpgradePlan::check(
-            size,
-            t.received as usize,
-            STAGING.start,
-            APP.start,
-            COPY_UNIT,
-        )
-        .ok_or(Error::Invalid)?;
-        for address in (STAGING.start + size.next_multiple_of(SECTOR)..plan.staging().end)
-            .step_by(SECTOR as usize)
+impl<M: Medium> Install<M> for RomInstall {
+    fn begin(&mut self, medium: &mut M, trusted: &[u8; 40]) -> Result<u32, Error> {
+        let size = word(trusted);
+        if size < 36
+            || UpgradePlan::check(size, size as usize, STAGING.start, APP.start, COPY_UNIT)
+                .is_none()
         {
-            self.medium.erase(address)?;
-        }
-        let mut hash = Sha256::new();
-        let mut crc = u32::MAX;
-        let mut version = 0;
-        for address in plan.staging().step_by(PAGE as usize) {
-            let offset = (address - STAGING.start) as usize;
-            let len = (size as usize).saturating_sub(offset).min(PAGE as usize);
-            self.medium.read(address, &mut t.page)?;
-            if offset == 0 {
-                let sp = word(&t.page);
-                let pc = word(&t.page[4..]);
-                if !sp.is_multiple_of(8)
-                    || !(0x2000_0008..=0x2001_8000).contains(&sp)
-                    || pc & 1 == 0
-                    || !(0x1000_2000..0x1000_2000 + size).contains(&(pc & !1))
-                {
-                    return Err(Error::Invalid);
-                }
-                version = word(&t.page[32..]);
-            }
-            hash.update(&t.page[..len]);
-            crc = crc_update(crc, &t.page[..len]);
-            if t.page[len..].iter().any(|&b| b != 0xff) {
-                return Err(Error::Media);
-            }
-        }
-        if !crc != expected_crc || hash.finalize()[..] != self.trusted[8..] {
             return Err(Error::Invalid);
         }
-        // SDK v0.3.6 examples/common/ota/ota.h: 12 words preceding ota_magic.
-        let mut prefix = [0u8; 48];
-        for (out, value) in prefix.chunks_exact_mut(4).zip([
-            version,
-            STAGING.start,
-            size,
-            APP.start,
-            COPY_UNIT,
-            8,
-            expected_crc,
-            MAGIC,
-            0,
-            0x00d0_2e83,
-            0,
-        ]) {
-            out.copy_from_slice(&value.to_le_bytes());
+        let mut marker = [0; 4];
+        medium.read(MARKER, &mut marker)?;
+        if word(&marker) == MAGIC {
+            return Err(Error::Pending);
         }
-        let info_crc = !crc_update(u32::MAX, &prefix[..44]);
-        prefix[44..].copy_from_slice(&info_crc.to_le_bytes());
-        self.medium.erase(INFO)?;
-        self.medium.program(INFO, &prefix)?;
-        let mut actual = [0; 52];
-        self.medium.read(INFO, &mut actual)?;
-        if actual[..48] != prefix || word(&actual[48..]) != u32::MAX {
-            return Err(Error::Media);
-        }
-        // The matching prefix retains exactly the source, destination and
-        // lengths already validated by the checked copy plan above.
-        self.medium.program(MARKER, &MAGIC.to_le_bytes())?;
-        self.medium.read(MARKER, &mut actual[..4])?;
-        if word(&actual) != MAGIC {
-            return Err(Error::Media);
-        }
-        Ok(())
+        Ok(STAGING.start)
     }
+
+    fn poll_finish(
+        &mut self,
+        medium: &mut M,
+        trusted: &[u8; 40],
+        transfer: Option<(u32, &mut [u8; PAGE as usize])>,
+    ) -> Poll<Result<(), Error>> {
+        Poll::Ready(match transfer {
+            Some((received, page)) => finish_rom(medium, trusted, received, page),
+            None => Err(Error::Invalid),
+        })
+    }
+}
+
+#[inline(never)]
+fn finish_rom(
+    medium: &mut impl Medium,
+    trusted: &[u8; 40],
+    received: u32,
+    page: &mut [u8; PAGE as usize],
+) -> Result<(), Error> {
+    let size = word(trusted);
+    let expected_crc = word(&trusted[4..]);
+    let plan = UpgradePlan::check(size, received as usize, STAGING.start, APP.start, COPY_UNIT)
+        .ok_or(Error::Invalid)?;
+    for address in
+        (STAGING.start + size.next_multiple_of(SECTOR)..plan.staging().end).step_by(SECTOR as usize)
+    {
+        medium.erase(address)?;
+    }
+    let mut hash = Sha256::new();
+    let mut crc = u32::MAX;
+    let mut version = 0;
+    for address in plan.staging().step_by(PAGE as usize) {
+        let offset = (address - STAGING.start) as usize;
+        let len = (size as usize).saturating_sub(offset).min(PAGE as usize);
+        medium.read(address, page)?;
+        if offset == 0 {
+            let sp = word(page);
+            let pc = word(&page[4..]);
+            if !sp.is_multiple_of(8)
+                || !(0x2000_0008..=0x2001_8000).contains(&sp)
+                || pc & 1 == 0
+                || !(0x1000_2000..0x1000_2000 + size).contains(&(pc & !1))
+            {
+                return Err(Error::Invalid);
+            }
+            version = word(&page[32..]);
+        }
+        hash.update(&page[..len]);
+        crc = crc_update(crc, &page[..len]);
+        if page[len..].iter().any(|&b| b != 0xff) {
+            return Err(Error::Media);
+        }
+    }
+    if !crc != expected_crc || hash.finalize()[..] != trusted[8..] {
+        return Err(Error::Invalid);
+    }
+    // SDK v0.3.6 examples/common/ota/ota.h: 12 words preceding ota_magic.
+    let mut prefix = [0u8; 48];
+    for (out, value) in prefix.chunks_exact_mut(4).zip([
+        version,
+        STAGING.start,
+        size,
+        APP.start,
+        COPY_UNIT,
+        8,
+        expected_crc,
+        MAGIC,
+        0,
+        0x00d0_2e83,
+        0,
+    ]) {
+        out.copy_from_slice(&value.to_le_bytes());
+    }
+    let info_crc = !crc_update(u32::MAX, &prefix[..44]);
+    prefix[44..].copy_from_slice(&info_crc.to_le_bytes());
+    medium.erase(INFO)?;
+    medium.program(INFO, &prefix)?;
+    let mut actual = [0; 52];
+    medium.read(INFO, &mut actual)?;
+    if actual[..48] != prefix || word(&actual[48..]) != u32::MAX {
+        return Err(Error::Media);
+    }
+    // The matching prefix retains exactly the source, destination and
+    // lengths already validated by the checked copy plan above.
+    medium.program(MARKER, &MAGIC.to_le_bytes())?;
+    medium.read(MARKER, &mut actual[..4])?;
+    if word(&actual) != MAGIC {
+        return Err(Error::Media);
+    }
+    Ok(())
 }

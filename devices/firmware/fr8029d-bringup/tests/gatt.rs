@@ -720,98 +720,152 @@ fn check_advertisement(radio: &ScriptedRadio) {
 mod ota_medium;
 
 #[cfg(all(feature = "ota-v1", feature = "ble-gatt-event-driven"))]
-#[test]
-fn ota_characteristic_rejects_oversize_and_publishes_only_after_finish() {
-    use fr8029d_bringup::{
-        gatt_runner::run_event_driven_ota,
-        ota::{MAGIC, MARKER, Receiver},
-    };
-    use ota_medium::{Nor, begin, crc32, image};
+fn ota_over_gatt(
+    data: &[u8],
+    ab: bool,
+    receive: &mut impl FnMut(Option<&[u8]>) -> std::task::Poll<bool>,
+) {
+    #[cfg(feature = "ota-ab")]
+    use fr8029d_bringup::gatt_runner::run_event_driven_ab_ota;
+    use fr8029d_bringup::gatt_runner::run_event_driven_ota;
+    use ota_medium::{begin, crc32};
 
     let _fixture = HOST_FIXTURE.lock().unwrap();
     let radio = ScriptedRadio::default();
     let mut resources = Resources::new();
     let connected = Cell::new(false);
-    let data = image(0x3a000);
-    let mut nor = Nor::new();
-    {
-        let mut rx = Receiver::new(&mut nor, fr8029d_bringup::ota::manifest(&data).unwrap());
-        let mut receive = |frame: Option<&[u8]>| {
-            if let Some(frame) = frame {
-                rx.receive(frame).is_ok()
-            } else {
-                rx.suspend();
-                true
-            }
-        };
-        let identity = GattIdentity {
-            address: RandomAddress::new([1, 2, 3, 4, 5, 0xc0]).unwrap(),
-            version: Version::new(8, 0xffff, 1),
-            name: "FR29-OTA",
-            advertising_data: &[2, 1, 6],
-        };
-        let mut app = pin!(run_event_driven_ota(
+    let size = u32::try_from(data.len()).unwrap();
+    let identity = GattIdentity {
+        address: RandomAddress::new([1, 2, 3, 4, 5, 0xc0]).unwrap(),
+        version: Version::new(8, 0xffff, 1),
+        name: "FR29-OTA",
+        advertising_data: &[2, 1, 6],
+    };
+    let mut app = pin!(async {
+        let report = |event| connected.set(event == GattReport::Connected);
+        #[cfg(feature = "ota-ab")]
+        if ab {
+            return run_event_driven_ab_ota(
+                radio.clone(),
+                &mut resources,
+                identity,
+                report,
+                receive,
+            )
+            .await;
+        }
+        let mut immediate = |frame: Option<&[u8]>| receive(frame) == std::task::Poll::Ready(true);
+        run_event_driven_ota(
             radio.clone(),
             &mut resources,
             identity,
-            |event| connected.set(event == GattReport::Connected),
-            &mut receive
-        ));
-        let mut pump = fixture_pump(app.as_mut(), &radio, false);
-        pump_until(&mut pump, || radio.0.borrow().advertising);
-        radio.event(LinkEvent::Connected(
-            Peer::new([7; 6], true),
-            ConnectionParameters::new(24, 0, 72).unwrap(),
-        ));
-        pump_until(&mut pump, || connected.get());
-        let uuid = 0x2f8029e0_7ff7_48b0_a64e_d6ebc735b251_u128.to_le_bytes();
+            report,
+            &mut immediate,
+        )
+        .await
+    });
+    let mut pump = fixture_pump(app.as_mut(), &radio, true);
+    pump_until(&mut pump, || radio.0.borrow().advertising);
+    radio.event(LinkEvent::Connected(
+        Peer::new([7; 6], true),
+        ConnectionParameters::new(24, 0, 72).unwrap(),
+    ));
+    pump_until(&mut pump, || connected.get());
+    let service = if ab {
         radio.exchange(
             &mut pump,
-            &[0x10, 19, 0, 0xff, 0xff, 0, 0x28],
-            &[&[0x11, 20, 19, 0, 0xff, 0xff][..], &uuid].concat(),
+            &[0x08, 6, 0, 9, 0, 0x03, 0x28],
+            &[0x09, 7, 7, 0, 0x20, 8, 0, 0x05, 0x2a],
         );
-        let write = [0x12, 21, 0];
+        22
+    } else {
+        19
+    };
+    let uuid = 0x2f8029e0_7ff7_48b0_a64e_d6ebc735b251_u128.to_le_bytes();
+    radio.exchange(
+        &mut pump,
+        &[0x10, service, 0, 0xff, 0xff, 0, 0x28],
+        &[&[0x11, 20, service, 0, 0xff, 0xff][..], &uuid].concat(),
+    );
+    let value_handle = service + 2;
+    let discover_ota = |pump: &mut _| {
+        let uuid = 0x2f8029e1_7ff7_48b0_a64e_d6ebc735b251_u128.to_le_bytes();
         radio.exchange(
-            &mut pump,
-            &[&write[..], &begin(0x3a001, 0)].concat(),
-            &[1, 0x12, 21, 0, 0x13],
+            pump,
+            &[0x08, service, 0, 0xff, 0xff, 0x03, 0x28],
+            &[
+                &[0x09, 21, service + 1, 0, 0x08, value_handle, 0][..],
+                &uuid,
+            ]
+            .concat(),
         );
-        radio.exchange(
-            &mut pump,
-            &[&write[..], &begin(0x3a000, crc32(&data))].concat(),
-            &[0x13],
-        );
-        let send = |pump: &mut _, base: usize, slice: &[u8]| {
-            for (i, chunk) in slice.chunks(15).enumerate() {
-                radio.exchange(
-                    pump,
-                    &[
-                        &write[..],
-                        &[2],
-                        &u32::try_from(base + i * 15).unwrap().to_le_bytes(),
-                        chunk,
-                    ]
-                    .concat(),
-                    &[0x13],
-                );
-            }
-        };
-        send(&mut pump, 0, &data[..4500]);
-        radio.event(LinkEvent::Disconnected(0x13));
-        pump_until(&mut pump, || {
-            radio.0.borrow().advertising && !connected.get()
+    };
+    discover_ota(&mut pump);
+    let write = [0x12, value_handle, 0];
+    radio.exchange(
+        &mut pump,
+        &[&write[..], &begin(0x3a001, 0)].concat(),
+        &[1, 0x12, value_handle, 0, 0x13],
+    );
+    radio.exchange(
+        &mut pump,
+        &[&write[..], &begin(size, crc32(data))].concat(),
+        &[0x13],
+    );
+    let send = |pump: &mut _, base: usize, slice: &[u8]| {
+        for (i, chunk) in slice.chunks(15).enumerate() {
+            radio.exchange(
+                pump,
+                &[
+                    &write[..],
+                    &[2],
+                    &u32::try_from(base + i * 15).unwrap().to_le_bytes(),
+                    chunk,
+                ]
+                .concat(),
+                &[0x13],
+            );
+        }
+    };
+    send(&mut pump, 0, &data[..4500]);
+    radio.event(LinkEvent::Disconnected(0x13));
+    pump_until(&mut pump, || {
+        radio.0.borrow().advertising && !connected.get()
+    });
+    radio.event(LinkEvent::Connected(
+        Peer::new([7; 6], true),
+        ConnectionParameters::new(24, 0, 72).unwrap(),
+    ));
+    pump_until(&mut pump, || connected.get());
+    discover_ota(&mut pump);
+    let mut resume = begin(size, crc32(data));
+    resume[0] = 4;
+    resume.extend(4096_u32.to_le_bytes());
+    radio.exchange(&mut pump, &[&write[..], &resume].concat(), &[0x13]);
+    send(&mut pump, 4096, &data[4096..]);
+    radio.exchange(&mut pump, &[0x12, value_handle, 0, 3], &[0x13]);
+}
+
+#[cfg(all(feature = "ota-v1", feature = "ble-gatt-event-driven"))]
+#[test]
+fn ota_characteristic_rejects_oversize_and_publishes_only_after_finish() {
+    use fr8029d_bringup::ota::{MAGIC, MARKER, Receiver, manifest};
+    use ota_medium::{Nor, image};
+
+    let data = image(0x3a000);
+    let mut nor = Nor::new();
+    {
+        let mut rx = Receiver::new(&mut nor, manifest(&data).unwrap());
+        ota_over_gatt(&data, false, &mut |frame| {
+            std::task::Poll::Ready({
+                if let Some(frame) = frame {
+                    rx.receive(frame).is_ok()
+                } else {
+                    rx.suspend();
+                    true
+                }
+            })
         });
-        radio.event(LinkEvent::Connected(
-            Peer::new([7; 6], true),
-            ConnectionParameters::new(24, 0, 72).unwrap(),
-        ));
-        pump_until(&mut pump, || connected.get());
-        let mut resume = begin(0x3a000, crc32(&data));
-        resume[0] = 4;
-        resume.extend(4096_u32.to_le_bytes());
-        radio.exchange(&mut pump, &[&write[..], &resume].concat(), &[0x13]);
-        send(&mut pump, 4096, &data[4096..]);
-        radio.exchange(&mut pump, &[0x12, 21, 0, 3], &[0x13]);
     }
     assert_eq!(nor.word(MARKER), MAGIC);
     assert_eq!(
@@ -822,4 +876,61 @@ fn ota_characteristic_rejects_oversize_and_publishes_only_after_finish() {
         1
     );
     nor.check_neighbors();
+}
+
+#[cfg(all(feature = "ota-ab", feature = "ble-gatt-event-driven"))]
+#[path = "common/ota_ab_medium.rs"]
+mod ota_ab_medium;
+
+#[cfg(all(feature = "ota-ab", feature = "ble-gatt-event-driven"))]
+#[test]
+fn ota_characteristic_resumes_into_the_inactive_ab_slot() {
+    use fr8029d_bringup::{
+        boot_journal::load,
+        boot_policy::{BootAction, Slot},
+        ota::{Receiver, manifest},
+    };
+    use ota_ab_medium::{Nor, descriptor, image, journal_span};
+
+    for (running, target) in [(Slot::A, Slot::B), (Slot::B, Slot::A)] {
+        let old = image(running, 0x21, 5120);
+        let data = image(target, 0x72, 5503);
+        let mut nor = Nor::new(running, target, &old);
+        let before = nor.bytes.clone();
+        {
+            let mut rx = Receiver::new_ab(&mut nor, running, manifest(&data).unwrap());
+            let mut yields = 0;
+            ota_over_gatt(&data, true, &mut |frame| {
+                if let Some(frame) = frame {
+                    let step = rx.poll_receive(frame);
+                    yields += usize::from(step.is_pending());
+                    step.map(|result| result.is_ok())
+                } else {
+                    rx.suspend();
+                    std::task::Poll::Ready(true)
+                }
+            });
+            assert!(
+                yields >= 2,
+                "FINISH must yield through the board's wake path"
+            );
+        }
+        let pending = load(&mut &mut nor).unwrap().unwrap();
+        let BootAction::PersistAttempt {
+            trial, fallback, ..
+        } = pending.state.boot_action()
+        else {
+            panic!("the fresh GATT download must publish a trial");
+        };
+        assert_eq!(trial, descriptor(target, &data));
+        assert_eq!(fallback, descriptor(running, &old));
+        let base = target.physical_range().start as usize;
+        assert_eq!(nor.bytes[base..base + data.len()], data);
+        for (address, (&old, &new)) in before.iter().zip(&nor.bytes).enumerate() {
+            let address = u32::try_from(address).unwrap();
+            if !target.physical_range().contains(&address) && !journal_span(address, 1) {
+                assert_eq!(old, new, "unexpected write at {address:#x}");
+            }
+        }
+    }
 }

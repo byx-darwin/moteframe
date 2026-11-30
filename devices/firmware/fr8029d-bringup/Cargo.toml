@@ -32,7 +32,9 @@ embassy-time = { version = "=0.5.1", default-features = false, features = ["std"
 
 [features]
 ota-v1 = ["dep:sha2"]
+ota-ab = ["ota-v1", "boot-supervisor"]
 ble-gatt-ota = ["ota-v1", "qspi-config", "ble-gatt-xip-compact", "ble-gatt-event-driven"]
+ble-gatt-ota-ab = ["ota-ab", "ble-gatt-xip-compact", "ble-gatt-event-driven"]
 boot-supervisor = ["dep:sha2", "fr8029d-chip/boot-watchdog", "fr8029d-chip/qspi"]
 boot-slot-a = ["boot-supervisor", "ble-gatt-xip", "ble-gatt-event-driven"]
 boot-slot-b = ["boot-supervisor", "ble-gatt-xip", "ble-gatt-event-driven"]

@@ -87,7 +87,17 @@ const NOTIFY_ACK_LOW: usize = 34;
 const NOTIFY_ACK_HIGH: usize = 35;
 // Maintenance and ordinary applications expose different GATT databases.
 // Keep their probe identities distinct so centrals rediscover the OTA characteristic.
-const ADDRESS_SUFFIX: u8 = if cfg!(feature = "ble-gatt-ota") {
+const ADDRESS_SUFFIX: u8 = if cfg!(feature = "ble-gatt-ota-ab") {
+    match (
+        cfg!(feature = "ble-gatt-freertos"),
+        cfg!(feature = "boot-slot-b"),
+    ) {
+        (false, false) => 0xd0,
+        (false, true) => 0xd1,
+        (true, false) => 0xd2,
+        (true, true) => 0xd3,
+    }
+} else if cfg!(feature = "ble-gatt-ota") {
     if cfg!(feature = "ble-gatt-freertos") {
         0xc6
     } else {
@@ -100,7 +110,22 @@ const ADDRESS_SUFFIX: u8 = if cfg!(feature = "ble-gatt-ota") {
 } else {
     0xc0
 };
+#[cfg(not(feature = "ble-gatt-ota-ab"))]
 pub(super) const GATT_ADDRESS: [u8; 6] = [ADDRESS_SUFFIX, 0x80, 0x29, 0x01, 0x25, 0xc3];
+#[cfg(feature = "ble-gatt-ota-ab")]
+pub(super) const GATT_ADDRESS: [u8; 6] = {
+    // Cache entries from another slot or maintenance artifact must not be
+    // inherited, while a reconnect to the same artifact keeps its identity.
+    let approved = include_bytes!(concat!(env!("OUT_DIR"), "/ota-manifest.bin"));
+    [
+        ADDRESS_SUFFIX,
+        approved[8],
+        approved[9],
+        approved[10],
+        approved[11],
+        0xc3,
+    ]
+};
 
 const RX_FRAMES: usize = 48;
 const TX_COMMITS: usize = 49;

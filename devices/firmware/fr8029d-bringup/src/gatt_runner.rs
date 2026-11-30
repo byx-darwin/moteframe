@@ -26,8 +26,10 @@ use core::{
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use moteframe_ble::WriteBufferError;
 
-const ATTRIBUTES: usize =
-    GAP_SERVICE_ATTRIBUTE_COUNT + ATTRIBUTE_COUNT + if cfg!(feature = "ota-v1") { 3 } else { 0 };
+const ATTRIBUTES: usize = GAP_SERVICE_ATTRIBUTE_COUNT
+    + ATTRIBUTE_COUNT
+    + if cfg!(feature = "ota-v1") { 3 } else { 0 }
+    + if cfg!(feature = "ota-ab") { 3 } else { 0 };
 
 /// Static identity and legacy advertising payload assigned by the board.
 #[derive(Clone, Copy)]
@@ -206,7 +208,7 @@ pub fn run_event_driven_with_application<
     resources: &mut Resources,
     identity: GattIdentity,
     report: F,
-    ota: OtaCallback<'_>,
+    ota: Option<ImmediateOta<'_>>,
     application: A,
 ) -> impl Future<Output = GattRunError<B::Error>> {
     // Construct the controller before pinning the Host future. Initializing its
@@ -218,7 +220,7 @@ pub fn run_event_driven_with_application<
             resources,
             identity,
             report,
-            ota,
+            ota.map(OtaCallback::Immediate),
             &application,
             || hci.service(),
         )
@@ -226,8 +228,8 @@ pub fn run_event_driven_with_application<
     }
 }
 
-/// Run the event-driven Host with the layout-v1 OTA write service. A `None`
-/// frame signals a new connection and clears any abandoned session.
+/// Run the event-driven Host with the resumable OTA write service. A `None`
+/// frame signals a new connection so the receiver can suspend its session.
 #[cfg(all(feature = "ble-gatt-event-driven", feature = "ota-v1"))]
 pub async fn run_event_driven_ota<B: LinkBackend, F: FnMut(GattReport)>(
     backend: B,
@@ -236,10 +238,53 @@ pub async fn run_event_driven_ota<B: LinkBackend, F: FnMut(GattReport)>(
     report: F,
     receive: &mut dyn FnMut(Option<&[u8]>) -> bool,
 ) -> GattRunError<B::Error> {
-    run_events(backend, resources, identity, report, Some(receive)).await
+    run_events(
+        backend,
+        resources,
+        identity,
+        report,
+        Some(OtaCallback::Immediate(receive)),
+    )
+    .await
 }
 
-type OtaCallback<'a> = Option<&'a mut dyn FnMut(Option<&[u8]>) -> bool>;
+/// Run the same GATT OTA service with cooperatively polled write handling.
+/// Pending steps must accept the same frame on the next foreground poll.
+#[cfg(all(feature = "ble-gatt-event-driven", feature = "ota-ab"))]
+pub async fn run_event_driven_ab_ota<B: LinkBackend, F: FnMut(GattReport)>(
+    backend: B,
+    resources: &mut Resources,
+    identity: GattIdentity,
+    report: F,
+    receive: &mut dyn FnMut(Option<&[u8]>) -> Poll<bool>,
+) -> GattRunError<B::Error> {
+    run_events(
+        backend,
+        resources,
+        identity,
+        report,
+        Some(OtaCallback::Stepped(receive)),
+    )
+    .await
+}
+
+type ImmediateOta<'a> = &'a mut dyn FnMut(Option<&[u8]>) -> bool;
+
+enum OtaCallback<'a> {
+    Immediate(ImmediateOta<'a>),
+    #[cfg(feature = "ota-ab")]
+    Stepped(&'a mut dyn FnMut(Option<&[u8]>) -> Poll<bool>),
+}
+
+impl OtaCallback<'_> {
+    fn poll(&mut self, frame: Option<&[u8]>) -> Poll<bool> {
+        match self {
+            Self::Immediate(receive) => Poll::Ready(receive(frame)),
+            #[cfg(feature = "ota-ab")]
+            Self::Stepped(receive) => receive(frame),
+        }
+    }
+}
 
 #[cfg(all(
     feature = "ble-gatt-event-driven",
@@ -250,7 +295,7 @@ async fn run_events<B: LinkBackend, F: FnMut(GattReport)>(
     resources: &mut Resources,
     identity: GattIdentity,
     report: F,
-    ota: OtaCallback<'_>,
+    ota: Option<OtaCallback<'_>>,
 ) -> GattRunError<B::Error> {
     let hci = HciController::new_with_external_wake(Controller::new(backend, identity.version));
     run_hci::<true, _, _, _>(
@@ -270,7 +315,7 @@ async fn run_hci<const EXTERNAL: bool, C, E, F>(
     resources: &mut Resources,
     identity: GattIdentity,
     report: F,
-    ota: OtaCallback<'_>,
+    ota: Option<OtaCallback<'_>>,
     application: &impl GattApplication,
     mut service: impl FnMut() -> Result<(), HciError<E>>,
 ) -> GattRunError<E>
@@ -360,11 +405,45 @@ fn add_ota_service(table: &mut AttributeTable<'_, NoopRawMutex, ATTRIBUTES>) -> 
     handle
 }
 
+fn build_gap<'d>(
+    table: &mut AttributeTable<'d, NoopRawMutex, ATTRIBUTES>,
+    name: &'d str,
+    ota: Option<&OtaCallback<'_>>,
+) -> Result<(), &'static str> {
+    #[cfg(not(feature = "ota-ab"))]
+    let _ = ota;
+    #[cfg(feature = "ota-ab")]
+    if matches!(ota, Some(OtaCallback::Stepped(_))) {
+        use ble_host_trouble::host::prelude::{
+            CharacteristicProp, Service, appearance, characteristic, service,
+        };
+        if name.len() > 22 {
+            return Err("Device name is too long. Max length is 22 bytes");
+        }
+        let mut gap = table.add_service(Service::new(service::GAP));
+        gap.add_characteristic_ro(characteristic::DEVICE_NAME, name);
+        gap.add_characteristic_ro(characteristic::APPEARANCE, &appearance::UNKNOWN);
+        gap.build();
+
+        // Give cache-aware clients a real Generic Attribute service to probe.
+        // The database stays fixed for the lifetime of this BLE identity.
+        let mut gatt = table.add_service(Service::new(service::GATT));
+        gatt.add_characteristic_small(
+            characteristic::SERVICE_CHANGED,
+            [CharacteristicProp::Indicate],
+            [0_u8; 4],
+        );
+        gatt.build();
+        return Ok(());
+    }
+    GapConfig::default(name).build(table)
+}
+
 async fn serve<C, E, F, A: GattApplication>(
     stack: &Stack<'_, C, DefaultPacketPool>,
     identity: GattIdentity,
     mut report: F,
-    mut ota: OtaCallback<'_>,
+    mut ota: Option<OtaCallback<'_>>,
     application: &A,
 ) -> Result<Infallible, GattRunError<E>>
 where
@@ -374,9 +453,7 @@ where
 {
     let mut storage = [0; VALUE_LEN];
     let mut table = AttributeTable::<NoopRawMutex, ATTRIBUTES>::new();
-    GapConfig::default(identity.name)
-        .build(&mut table)
-        .map_err(GattRunError::Gap)?;
+    build_gap(&mut table, identity.name, ota.as_ref()).map_err(GattRunError::Gap)?;
     let profile = GattProfile::add(&mut table, &mut storage).map_err(|_| GattRunError::Profile)?;
     #[cfg(feature = "ota-v1")]
     let ota_handle = ota.as_ref().map(|_| add_ota_service(&mut table));
@@ -414,10 +491,8 @@ where
             .await
             .and_then(|connection| connection.with_attribute_server(&server))
             .map_err(|error| GattRunError::Host(BleHostError::BleHost(error)))?;
-        if cfg!(feature = "ota-v1")
-            && let Some(receive) = ota.as_mut()
-        {
-            receive(None);
+        if let Some(receive) = ota.as_mut() {
+            let _ = receive.poll(None);
         }
         report(GattReport::Connected);
         let mut writes = CommittedWrites::new();
@@ -429,7 +504,10 @@ where
                     connection.next().await,
                     &mut writes,
                     ota_handle,
-                    &mut |frame| ota.as_mut().is_some_and(|f| f(frame)),
+                    &mut |frame| {
+                        ota.as_mut()
+                            .map_or(Poll::Ready(false), |f| f.poll(Some(frame)))
+                    },
                 )
                 .await
             {

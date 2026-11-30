@@ -7,6 +7,9 @@ use ble_host_trouble::host::{
         GattConnectionEvent, GattEvent, PacketPool, PermissionLevel, Service,
     },
 };
+#[cfg(feature = "ota-ab")]
+use core::future::poll_fn;
+use core::task::Poll;
 use embassy_sync::blocking_mutex::raw::RawMutex;
 use moteframe_ble::{WriteBufferError, WriteSlot};
 
@@ -159,7 +162,7 @@ impl GattProfile {
         event: GattConnectionEvent<'_, '_, P>,
         writes: &mut CommittedWrites,
     ) -> Result<GattProgress, GattError> {
-        self.handle_with_ota(event, writes, None, &mut |_| false)
+        self.handle_with_ota(event, writes, None, &mut |_| Poll::Ready(false))
             .await
     }
 
@@ -168,7 +171,7 @@ impl GattProfile {
         event: GattConnectionEvent<'_, '_, P>,
         writes: &mut CommittedWrites,
         ota_handle: Option<u16>,
-        dispatch: &mut impl FnMut(Option<&[u8]>) -> bool,
+        dispatch: &mut impl FnMut(&[u8]) -> Poll<bool>,
     ) -> Result<GattProgress, GattError> {
         let event = match event {
             GattConnectionEvent::Gatt { event } => event,
@@ -185,7 +188,20 @@ impl GattProfile {
                     return Ok(GattProgress::Continue);
                 };
                 if cfg!(feature = "ota-v1") && Some(handle) == ota_handle {
-                    let reply = if dispatch(Some(data)) {
+                    #[cfg(feature = "ota-ab")]
+                    let accepted = poll_fn(|cx| {
+                        let step = dispatch(data);
+                        if step.is_pending() {
+                            // Return to the board executor so it can poll the
+                            // Controller and Host before the next Flash batch.
+                            cx.waker().wake_by_ref();
+                        }
+                        step
+                    })
+                    .await;
+                    #[cfg(not(feature = "ota-ab"))]
+                    let accepted = dispatch(data) == Poll::Ready(true);
+                    let reply = if accepted {
                         write.accept_unprocessed()
                     } else {
                         write.reject(AttErrorCode::VALUE_NOT_ALLOWED)
