@@ -1,5 +1,6 @@
 //! Foreground peripheral application over an independently supplied radio backend.
 
+pub use crate::gatt::OtaReply;
 use crate::gatt::{
     ATTRIBUTE_COUNT, CommittedWrites, GattError, GattProfile, GattProgress, Notification, VALUE_LEN,
 };
@@ -8,6 +9,8 @@ use ble_controller::{
     RandomAddress, Version,
 };
 pub use ble_host_trouble::Resources;
+#[cfg(feature = "ota-ab")]
+use ble_host_trouble::host::prelude::{Connection, RequestedConnParams};
 use ble_host_trouble::{
     HostPacketPool as DefaultPacketPool, build,
     host::prelude::{
@@ -16,12 +19,13 @@ use ble_host_trouble::{
     },
     poll_host_runners,
 };
+use bt_hci::{cmd::le::LeReadLocalSupportedFeatures, controller::ControllerCmdSync};
 use core::{
     convert::Infallible,
     fmt,
     future::{Future, poll_fn},
     pin::{Pin, pin},
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
 };
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use moteframe_ble::WriteBufferError;
@@ -161,6 +165,8 @@ pub fn run<B: LinkBackend, F: FnMut(GattReport)>(
                 None,
                 &(),
                 || Ok(()),
+                #[cfg(feature = "ota-ab")]
+                None,
             )
             .await
         }
@@ -168,7 +174,17 @@ pub fn run<B: LinkBackend, F: FnMut(GattReport)>(
     #[cfg(not(feature = "ble-gatt-dle"))]
     {
         let hci = HciController::new(Controller::new(backend, identity.version));
-        run_hci::<false, _, _, _>(hci, resources, identity, report, None, &(), || Ok(()))
+        run_hci::<false, _, _, _>(
+            hci,
+            resources,
+            identity,
+            report,
+            None,
+            &(),
+            || Ok(()),
+            #[cfg(feature = "ota-ab")]
+            None,
+        )
     }
 }
 
@@ -211,6 +227,25 @@ pub fn run_event_driven_with_application<
     ota: Option<ImmediateOta<'_>>,
     application: A,
 ) -> impl Future<Output = GattRunError<B::Error>> {
+    run_event_driven_with_callback(
+        backend,
+        resources,
+        identity,
+        report,
+        ota.map(OtaCallback::Immediate),
+        application,
+    )
+}
+
+#[cfg(feature = "ble-gatt-event-driven")]
+fn run_event_driven_with_callback<B: LinkBackend, F: FnMut(GattReport), A: GattApplication>(
+    backend: B,
+    resources: &mut Resources,
+    identity: GattIdentity,
+    report: F,
+    ota: Option<OtaCallback<'_>>,
+    application: A,
+) -> impl Future<Output = GattRunError<B::Error>> {
     // Construct the controller before pinning the Host future. Initializing its
     // long-packet queues inside the nested poll frame exceeds the SRAM task stack.
     let hci = HciController::new_with_external_wake(Controller::new(backend, identity.version));
@@ -220,9 +255,11 @@ pub fn run_event_driven_with_application<
             resources,
             identity,
             report,
-            ota.map(OtaCallback::Immediate),
+            ota,
             &application,
             || hci.service(),
+            #[cfg(feature = "ota-ab")]
+            Some(&|| hci.has_active_connection()),
         )
         .await
     }
@@ -249,39 +286,50 @@ pub async fn run_event_driven_ota<B: LinkBackend, F: FnMut(GattReport)>(
 }
 
 /// Run the same GATT OTA service with cooperatively polled write handling.
-/// Pending steps must accept the same frame on the next foreground poll.
+/// Pending steps must arrange a wake and accept the same frame on the next
+/// poll. A `None` frame signals that the connection ended.
 #[cfg(all(feature = "ble-gatt-event-driven", feature = "ota-ab"))]
-pub async fn run_event_driven_ab_ota<B: LinkBackend, F: FnMut(GattReport)>(
+pub fn run_event_driven_ab_ota<B: LinkBackend, F: FnMut(GattReport)>(
     backend: B,
     resources: &mut Resources,
     identity: GattIdentity,
     report: F,
-    receive: &mut dyn FnMut(Option<&[u8]>) -> Poll<bool>,
-) -> GattRunError<B::Error> {
-    run_events(
+    receive: SteppedOta<'_>,
+) -> impl Future<Output = GattRunError<B::Error>> {
+    run_event_driven_with_callback(
         backend,
         resources,
         identity,
         report,
         Some(OtaCallback::Stepped(receive)),
+        (),
     )
-    .await
 }
 
 type ImmediateOta<'a> = &'a mut dyn FnMut(Option<&[u8]>) -> bool;
+#[cfg(feature = "ota-ab")]
+type SteppedOta<'a> = &'a mut dyn FnMut(Option<(&[u8], &Waker)>) -> Poll<OtaReply>;
 
 enum OtaCallback<'a> {
+    #[cfg_attr(
+        not(feature = "ble-gatt-event-driven"),
+        allow(dead_code, reason = "Only the event-driven runner enables OTA")
+    )]
     Immediate(ImmediateOta<'a>),
     #[cfg(feature = "ota-ab")]
-    Stepped(&'a mut dyn FnMut(Option<&[u8]>) -> Poll<bool>),
+    Stepped(SteppedOta<'a>),
 }
 
 impl OtaCallback<'_> {
-    fn poll(&mut self, frame: Option<&[u8]>) -> Poll<bool> {
+    fn poll(&mut self, request: Option<(&[u8], &Waker)>) -> Poll<OtaReply> {
         match self {
-            Self::Immediate(receive) => Poll::Ready(receive(frame)),
+            Self::Immediate(receive) => Poll::Ready(if receive(request.map(|(frame, _)| frame)) {
+                OtaReply::Accepted
+            } else {
+                OtaReply::Rejected
+            }),
             #[cfg(feature = "ota-ab")]
-            Self::Stepped(receive) => receive(frame),
+            Self::Stepped(receive) => receive(request),
         }
     }
 }
@@ -306,10 +354,19 @@ async fn run_events<B: LinkBackend, F: FnMut(GattReport)>(
         ota,
         &(),
         || hci.service(),
+        #[cfg(feature = "ota-ab")]
+        None,
     )
     .await
 }
 
+#[cfg_attr(
+    feature = "ota-ab",
+    allow(
+        clippy::too_many_arguments,
+        reason = "Inject the board transport and its link state"
+    )
+)]
 async fn run_hci<const EXTERNAL: bool, C, E, F>(
     hci: C,
     resources: &mut Resources,
@@ -318,9 +375,11 @@ async fn run_hci<const EXTERNAL: bool, C, E, F>(
     ota: Option<OtaCallback<'_>>,
     application: &impl GattApplication,
     mut service: impl FnMut() -> Result<(), HciError<E>>,
+    #[cfg(feature = "ota-ab")] radio_has_link: Option<&dyn Fn() -> bool>,
 ) -> GattRunError<E>
 where
-    C: ble_host_trouble::host::Controller<Error = HciError<E>>,
+    C: ble_host_trouble::host::Controller<Error = HciError<E>>
+        + ControllerCmdSync<LeReadLocalSupportedFeatures>,
     E: fmt::Debug,
     F: FnMut(GattReport),
 {
@@ -348,7 +407,15 @@ where
         }
     });
     let mut control = pin!(control.run());
-    let mut app = pin!(serve(&stack, identity, report, ota, application));
+    let mut app = pin!(serve(
+        &stack,
+        identity,
+        report,
+        ota,
+        application,
+        #[cfg(feature = "ota-ab")]
+        radio_has_link,
+    ));
     poll_fn(|cx| {
         if let Err(error) = service() {
             return Poll::Ready(GattRunError::Host(BleHostError::Controller(error)));
@@ -439,15 +506,47 @@ fn build_gap<'d>(
     GapConfig::default(name).build(table)
 }
 
+#[cfg(feature = "ota-ab")]
+async fn request_ota_interval<C>(
+    stack: &Stack<'_, C, DefaultPacketPool>,
+    link: &Connection<'_, DefaultPacketPool>,
+) where
+    C: ble_host_trouble::host::Controller + ControllerCmdSync<LeReadLocalSupportedFeatures>,
+{
+    use embassy_time::Duration;
+
+    if link.params().conn_interval < Duration::from_millis(55) {
+        // Ask once. The central decides whether to change its timing.
+        // The board still checks each actual radio deadline.
+        let _ = link
+            .update_connection_params(
+                stack,
+                &RequestedConnParams {
+                    min_connection_interval: Duration::from_millis(60),
+                    max_connection_interval: Duration::from_millis(75),
+                    supervision_timeout: Duration::from_secs(2),
+                    ..Default::default()
+                },
+            )
+            .await;
+    }
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep the single-connection GATT and reply state in one future"
+)]
 async fn serve<C, E, F, A: GattApplication>(
     stack: &Stack<'_, C, DefaultPacketPool>,
     identity: GattIdentity,
     mut report: F,
     mut ota: Option<OtaCallback<'_>>,
     application: &A,
+    #[cfg(feature = "ota-ab")] radio_has_link: Option<&dyn Fn() -> bool>,
 ) -> Result<Infallible, GattRunError<E>>
 where
-    C: ble_host_trouble::host::Controller<Error = HciError<E>>,
+    C: ble_host_trouble::host::Controller<Error = HciError<E>>
+        + ControllerCmdSync<LeReadLocalSupportedFeatures>,
     E: fmt::Debug,
     F: FnMut(GattReport),
 {
@@ -491,12 +590,28 @@ where
             .await
             .and_then(|connection| connection.with_attribute_server(&server))
             .map_err(|error| GattRunError::Host(BleHostError::BleHost(error)))?;
-        if let Some(receive) = ota.as_mut() {
+        #[cfg(feature = "ota-ab")]
+        let stepped = matches!(ota.as_ref(), Some(OtaCallback::Stepped(_)));
+        #[cfg(feature = "ota-ab")]
+        if stepped {
+            request_ota_interval(stack, connection.raw()).await;
+        }
+        if let Some(receive @ OtaCallback::Immediate(_)) = ota.as_mut() {
             let _ = receive.poll(None);
         }
         report(GattReport::Connected);
+        let is_connected = || {
+            #[cfg(feature = "ota-ab")]
+            if stepped {
+                return connection.raw().is_connected();
+            }
+            true
+        };
         let mut writes = CommittedWrites::new();
         let out_of_memory = loop {
+            if !is_connected() {
+                break false;
+            }
             let mut bytes = [0; VALUE_LEN];
             let mut response = A::Response::default();
             let notification = match profile
@@ -504,10 +619,13 @@ where
                     connection.next().await,
                     &mut writes,
                     ota_handle,
-                    &mut |frame| {
-                        ota.as_mut()
-                            .map_or(Poll::Ready(false), |f| f.poll(Some(frame)))
+                    &mut |frame, waker| {
+                        ota.as_mut().map_or(Poll::Ready(OtaReply::Rejected), |f| {
+                            f.poll(Some((frame, waker)))
+                        })
                     },
+                    #[cfg(feature = "ota-ab")]
+                    &is_connected,
                 )
                 .await
             {
@@ -539,11 +657,27 @@ where
                 Ok(()) => {}
             }
         };
-        if out_of_memory {
+        if out_of_memory && is_connected() {
             // A write may already have been accepted. Do not replay it.
             let link = connection.raw();
             link.disconnect();
             while !matches!(link.next().await, ConnectionEvent::Disconnected { .. }) {}
+        }
+        #[cfg(feature = "ota-ab")]
+        if let Some(receive @ OtaCallback::Stepped(_)) = ota.as_mut() {
+            let _ = receive.poll(None);
+            if let Some(radio_has_link) = radio_has_link {
+                // TrouBLE stops reporting Connected when it requests a local
+                // disconnect. Keep servicing the radio until termination.
+                poll_fn(|_| {
+                    if radio_has_link() {
+                        Poll::Pending
+                    } else {
+                        Poll::Ready(())
+                    }
+                })
+                .await;
+            }
         }
         report(GattReport::Disconnected);
         application.on_disconnect();

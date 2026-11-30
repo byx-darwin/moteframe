@@ -21,7 +21,8 @@ __image_origin = __gatt_sram ? (__rtos ? (__gatt_event ? __rtos_event_image : 0x
         (DEFINED(__boot_slot_start) ? __boot_slot_start : 0x10002000));
 __gatt_flash_budget = (__boot_slots ? 4K : 0) +
     (DEFINED(__gatt_ota) ? 2K + (__rtos ? 0 : (DEFINED(__gatt_ota_ab) ? 256 : 320)) : 0) +
-    (DEFINED(__gatt_ota_ab) ? 3K + (__rtos ? 0 : 256) : 0) +
+    /* v2 includes interval negotiation and separately budgeted Flash steps. */
+    (DEFINED(__gatt_ota_ab) ? 6K + (__rtos ? 0 : 768) : 0) +
     (DEFINED(__gatt_mic1) ? 2K : 0) +
     (__rtos ? 72K : (__gatt_event ? 68K : 64K)) + (DEFINED(__gatt_dle) ? 8K : 0);
 __image_length = __gatt_sram ? 0x20018000 - __image_origin :

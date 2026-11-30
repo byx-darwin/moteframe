@@ -59,6 +59,7 @@ jobs:
         working-directory: devices/firmware/fr8029d-bringup
         run: |
           cargo test --locked --features ota-ab,qspi-config,ble-gatt-event-driven
+          cargo test --locked --features ota-ab,ble-gatt-event-driven,ble-gatt-dle --test gatt --test ota_ab
           for runtime in bare freertos; do
             extra=""
             if [ "$runtime" = freertos ]; then extra=",ble-gatt-freertos"; fi
@@ -76,6 +77,8 @@ jobs:
           done
       - name: Verify BLE OTA into both layout-v2 slots
         working-directory: devices/firmware/fr8029d-bringup
+        env:
+          FR29_OTA_DEVICE_ID: "0123456789abcdef"
         run: |
           target=thumbv8m.main-none-eabi
           cargo build --locked --release --target "$target" --bin fr8029d-boot --features boot-supervisor
@@ -93,10 +96,15 @@ jobs:
             for slot in a b; do
               other=a
               if [ "$slot" = a ]; then other=b; fi
-              FR29_OTA_AB_ELF="$images/$runtime-$other.elf" \
-                cargo build --locked --release --target "$target" --bin fr8029d-ble-adv --features "ble-gatt-ota-ab,boot-slot-$slot$extra"
-              cp "$elf" "$images/$runtime-$slot-ota.elf"
-              python3 tools/pack_boot_v2.py ota-payload "$slot" "$elf" > "$images/$runtime-$slot-ota.bin"
+              for packet in short long; do
+                dle=""
+                suffix=""
+                if [ "$packet" = long ]; then dle=",ble-gatt-dle"; suffix="-dle"; fi
+                FR29_OTA_AB_ELF="$images/$runtime-$other.elf" \
+                  cargo build --locked --release --target "$target" --bin fr8029d-ble-adv --features "ble-gatt-ota-ab,boot-slot-$slot$extra$dle"
+                cp "$elf" "$images/$runtime-$slot-ota$suffix.elf"
+                python3 tools/pack_boot_v2.py ota-payload "$slot" "$elf" > "$images/$runtime-$slot-ota$suffix.bin"
+              done
             done
           done
           FR29_AB_TEST_IMAGES="$images" cargo test --locked --features ota-ab --test ota_ab -- --ignored
@@ -157,4 +165,6 @@ jobs:
         run: |
           swift -D BLE_CONNECT_TESTS devices/scripts/ble_connect.swift
           swift -D BLE_SDK_COMPAT_TESTS devices/scripts/ble_sdk_compat.swift
+          swift -D BLE_OTA_TESTS devices/scripts/ble_ota.swift
+          swiftc -typecheck devices/scripts/ble_ota.swift
           swiftc devices/scripts/ble_mic1.swift -o "$RUNNER_TEMP/ble_mic1"

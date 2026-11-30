@@ -229,6 +229,17 @@ impl<B: LinkBackend> HciController<B> {
     pub const fn borrowed(&self) -> HciControllerRef<'_, B> {
         HciControllerRef(self)
     }
+
+    /// A live controller link still owns the radio, even after the Host has
+    /// requested its termination.
+    #[cfg(feature = "external-wake")]
+    #[must_use]
+    pub fn has_active_connection(&self) -> bool {
+        self.state
+            .try_borrow()
+            .map_or(true, |state| state.core.connection().is_some())
+    }
+
     /// Executes one serialized raw standard command, returning bytes without status.
     /// # Errors
     /// Returns genuine HCI validation/unsupported errors or backend/access errors.

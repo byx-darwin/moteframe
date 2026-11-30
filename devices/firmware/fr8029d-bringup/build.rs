@@ -249,6 +249,9 @@ fn freertos_kernel(manifest_dir: &Path) -> Result<PathBuf, Box<dyn Error>> {
     Ok(kernel.canonicalize()?)
 }
 
+#[cfg(feature = "ble-gatt-ota-ab")]
+#[path = "build/ota_identity.rs"]
+mod ota_identity;
 #[cfg(any(feature = "ble-gatt-ota", feature = "ble-gatt-ota-ab"))]
 #[path = "src/ota_policy.rs"]
 mod ota_policy;
@@ -261,12 +264,18 @@ fn pin_ota_image() -> Result<(), Box<dyn Error>> {
     if !(36..=232 * 1024).contains(&std::fs::metadata(&path)?.len()) {
         return Err("FR29_OTA_IMAGE must be a layout-v1 raw application".into());
     }
-    pin_manifest(&std::fs::read(path)?)
+    pin_manifest(&std::fs::read(path)?)?;
+    Ok(())
 }
 
 #[cfg(feature = "ble-gatt-ota-ab")]
 fn pin_ab_image(manifest_dir: &Path) -> Result<(), Box<dyn Error>> {
+    println!("cargo:rerun-if-env-changed=FR29_OTA_DEVICE_ID");
     println!("cargo:rerun-if-env-changed=FR29_OTA_AB_ELF");
+    let device_id = env::var("FR29_OTA_DEVICE_ID")
+        .ok()
+        .and_then(|text| ota_identity::device_id(&text))
+        .ok_or("FR29_OTA_DEVICE_ID requires 16 hex digits assigned to this board, excluding all zeros and all FF")?;
     let path = std::fs::canonicalize(env::var("FR29_OTA_AB_ELF")?)?;
     println!("cargo:rerun-if-changed={}", path.display());
     for name in ["pack_boot_v2.py", "pack_probe.py", "gatt_notify_memory.py"] {
@@ -291,16 +300,33 @@ fn pin_ab_image(manifest_dir: &Path) -> Result<(), Box<dyn Error>> {
         .into());
     }
     println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__gatt_ota_ab=1");
-    pin_manifest(&output.stdout)
+    let manifest = pin_manifest(&output.stdout)?;
+    let out_dir = PathBuf::from(env::var("OUT_DIR")?);
+    let freertos = cfg!(feature = "ble-gatt-freertos");
+    let profile = [
+        u8::from(cfg!(feature = "boot-slot-b")),
+        u8::from(freertos),
+        u8::from(cfg!(feature = "ble-gatt-dle")),
+        u8::from(cfg!(feature = "ble-gatt-1m-only")),
+    ];
+    std::fs::write(
+        out_dir.join("ota-address.bin"),
+        ota_identity::random_address(device_id, &manifest, profile),
+    )?;
+    std::fs::write(
+        out_dir.join("ota-advertising.bin"),
+        ota_identity::advertisement(device_id, freertos),
+    )?;
+    Ok(())
 }
 
 #[cfg(any(feature = "ble-gatt-ota", feature = "ble-gatt-ota-ab"))]
-fn pin_manifest(data: &[u8]) -> Result<(), Box<dyn Error>> {
+fn pin_manifest(data: &[u8]) -> Result<[u8; 40], Box<dyn Error>> {
     let policy = ota_policy::manifest(data).ok_or("unrepresentable image length")?;
     std::fs::write(
         PathBuf::from(env::var("OUT_DIR")?).join("ota-manifest.bin"),
         policy,
     )?;
     println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__gatt_ota=1");
-    Ok(())
+    Ok(policy)
 }

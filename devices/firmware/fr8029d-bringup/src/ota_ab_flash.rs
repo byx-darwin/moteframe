@@ -23,6 +23,7 @@ impl SlotFlash {
     /// when the receiver is invoked. The board must finish startup confirmation
     /// before handling OTA frames and exclude DMA, debugger and other access to
     /// XIP during Flash operations. Startup must copy SRAM commands.
+    #[must_use]
     pub const unsafe fn new(running: Slot) -> Self {
         Self {
             target: match running {

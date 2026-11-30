@@ -107,6 +107,17 @@ pub fn next_delay_us(
         .map(|us| u32::try_from(us).unwrap_or(u32::MAX))
 }
 
+/// Check that no radio slot is in flight and that work can finish before the
+/// next connection slot must be submitted.
+#[must_use]
+pub fn connection_work_fits(now: PacketTime, radio: Option<RadioDeadline>, budget_us: u32) -> bool {
+    let Some(deadline @ RadioDeadline::Connection { .. }) = radio else {
+        return false;
+    };
+    u64::from(deadline.remaining_ticks(now.coarse)) * 625
+        >= 2 * u64::from(budget_us) + u64::from(now.elapsed_half_us())
+}
+
 /// Coalesces wakeups between foreground passes. The source retains the work.
 #[derive(Debug, Default)]
 pub struct WakeSignal(AtomicBool);

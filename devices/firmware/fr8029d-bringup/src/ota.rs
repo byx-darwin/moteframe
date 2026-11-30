@@ -1,6 +1,6 @@
 //! Resumable OTA receiver for the ROM or A/B installation path. The GATT client never supplies a physical write address.
 use crate::flash_layout::{APP, COPY_UNIT, STAGING, UpgradePlan};
-use core::task::Poll;
+use core::task::{Poll, ready};
 use sha2::{Digest, Sha256};
 
 /// SDK secondary boot-information sector.
@@ -93,7 +93,23 @@ impl<M: Medium> Receiver<M> {
 #[doc(hidden)]
 pub trait Install<M> {
     /// Check the target and return its physical start for this download.
-    fn begin(&mut self, medium: &mut M, trusted: &[u8; 40]) -> Result<u32, Error>;
+    fn poll_begin(
+        &mut self,
+        medium: &mut M,
+        trusted: &[u8; 40],
+        permit_work: &mut impl FnMut(u32) -> bool,
+    ) -> Poll<Result<u32, Error>>;
+
+    /// Check that all flash writes caused by the DATA frame can finish.
+    fn data_fits(
+        &self,
+        _received: u32,
+        _end: u32,
+        _size: u32,
+        _permit_work: &mut impl FnMut(u32) -> bool,
+    ) -> bool {
+        true
+    }
 
     /// Validate the first buffered page before its sector is erased.
     fn first_page(&self, _trusted: &[u8; 40], _page: &[u8; PAGE as usize]) -> Result<(), Error> {
@@ -106,10 +122,11 @@ pub trait Install<M> {
         medium: &mut M,
         trusted: &[u8; 40],
         transfer: Option<(u32, &mut [u8; PAGE as usize])>,
+        permit_work: &mut impl FnMut(u32) -> bool,
     ) -> Poll<Result<(), Error>>;
 
-    /// Discard progress from a FINISH that stopped being polled.
-    fn cancel_finish(&mut self) {}
+    /// Discard progress from a verification that stopped being polled.
+    fn cancel_verification(&mut self) {}
 }
 
 /// Installs through the ROM's layout-v1 staging and copy path.
@@ -119,13 +136,13 @@ pub struct RomInstall;
 impl<M: Medium, I: Install<M>> Receiver<M, I> {
     /// Discard uncommitted state.
     pub fn abort(&mut self) {
-        self.install.cancel_finish();
+        self.install.cancel_verification();
         self.transfer = None;
     }
 
     /// Require a new BEGIN or RESUME before accepting data from a new connection.
     pub fn suspend(&mut self) {
-        self.install.cancel_finish();
+        self.install.cancel_verification();
         if let Some(transfer) = &mut self.transfer {
             transfer.suspended = true;
         }
@@ -152,8 +169,37 @@ impl<M: Medium, I: Install<M>> Receiver<M, I> {
 
     /// Process a write in bounded steps, retaining its verification cursor.
     /// Poll with the same frame until it completes. A different frame or
-    /// suspension cancels a partially verified FINISH.
+    /// suspension cancels a partially verified BEGIN or FINISH.
     pub fn poll_receive(&mut self, frame: &[u8]) -> Poll<Result<(), Error>> {
+        self.poll_receive_with_budget(frame, |_| true)
+    }
+
+    /// Process a write, asking for the time in microseconds required by each
+    /// A/B flash step. A denied step returns `Pending` without performing that
+    /// work. The caller must poll the same frame when a new window is available.
+    /// The ROM installer handles writes synchronously and does not use the gate.
+    pub fn poll_receive_with_budget(
+        &mut self,
+        frame: &[u8],
+        mut permit_work: impl FnMut(u32) -> bool,
+    ) -> Poll<Result<(), Error>> {
+        if let Some((&1, data)) = frame.split_first()
+            && data == &self.trusted[..8]
+            && !self.active()
+        {
+            let start = ready!(self.install.poll_begin(
+                &mut self.medium,
+                &self.trusted,
+                &mut permit_work
+            ))?;
+            self.transfer = Some(Transfer {
+                start,
+                received: 0,
+                page: [0xff; PAGE as usize],
+                suspended: false,
+            });
+            return Poll::Ready(Ok(()));
+        }
         if frame == [3] {
             let transfer = self
                 .transfer
@@ -161,40 +207,44 @@ impl<M: Medium, I: Install<M>> Receiver<M, I> {
                 .filter(|t| !t.suspended)
                 .map(|t| (t.received, &mut t.page));
             let had_transfer = transfer.is_some();
-            let result = self
-                .install
-                .poll_finish(&mut self.medium, &self.trusted, transfer);
+            let result = self.install.poll_finish(
+                &mut self.medium,
+                &self.trusted,
+                transfer,
+                &mut permit_work,
+            );
             if result.is_ready() && had_transfer {
                 self.abort();
             }
             return result;
         }
-        self.install.cancel_finish();
-        let result = self.dispatch(frame);
-        if result.is_err() && self.active() {
+        self.install.cancel_verification();
+        let result = self.dispatch(frame, &mut permit_work);
+        if matches!(result, Poll::Ready(Err(_))) && self.active() {
             self.abort();
         }
-        Poll::Ready(result)
+        result
     }
 
-    fn dispatch(&mut self, frame: &[u8]) -> Result<(), Error> {
-        match frame.split_first() {
-            Some((&1, data)) if data == &self.trusted[..8] && !self.active() => {
-                let start = self.install.begin(&mut self.medium, &self.trusted)?;
-                self.transfer = Some(Transfer {
-                    start,
-                    received: 0,
-                    page: [0xff; PAGE as usize],
-                    suspended: false,
-                });
-                Ok(())
-            }
+    fn dispatch(
+        &mut self,
+        frame: &[u8],
+        permit_work: &mut impl FnMut(u32) -> bool,
+    ) -> Poll<Result<(), Error>> {
+        Poll::Ready(match frame.split_first() {
             Some((&2, data)) if data.len() > 4 && self.active() => {
                 let t = self.transfer.as_mut().ok_or(Error::Invalid)?;
                 let payload = &data[4..];
                 let size = word(&self.trusted);
-                if word(data) != t.received || payload.len() > (size - t.received) as usize {
-                    return Err(Error::Invalid);
+                let count = u32::try_from(payload.len()).map_err(|_| Error::Invalid)?;
+                if word(data) != t.received || count > size - t.received {
+                    return Poll::Ready(Err(Error::Invalid));
+                }
+                if !self
+                    .install
+                    .data_fits(t.received, t.received + count, size, permit_work)
+                {
+                    return Poll::Pending;
                 }
                 for &byte in payload {
                     t.page[(t.received % PAGE) as usize] = byte;
@@ -215,7 +265,7 @@ impl<M: Medium, I: Install<M>> Receiver<M, I> {
             }
             Some((&4, data)) => self.resume(data),
             _ => Err(Error::Invalid),
-        }
+        })
     }
 
     #[inline(never)]
@@ -240,20 +290,25 @@ impl<M: Medium, I: Install<M>> Receiver<M, I> {
 }
 
 impl<M: Medium> Install<M> for RomInstall {
-    fn begin(&mut self, medium: &mut M, trusted: &[u8; 40]) -> Result<u32, Error> {
+    fn poll_begin(
+        &mut self,
+        medium: &mut M,
+        trusted: &[u8; 40],
+        _permit_work: &mut impl FnMut(u32) -> bool,
+    ) -> Poll<Result<u32, Error>> {
         let size = word(trusted);
         if size < 36
             || UpgradePlan::check(size, size as usize, STAGING.start, APP.start, COPY_UNIT)
                 .is_none()
         {
-            return Err(Error::Invalid);
+            return Poll::Ready(Err(Error::Invalid));
         }
         let mut marker = [0; 4];
         medium.read(MARKER, &mut marker)?;
         if word(&marker) == MAGIC {
-            return Err(Error::Pending);
+            return Poll::Ready(Err(Error::Pending));
         }
-        Ok(STAGING.start)
+        Poll::Ready(Ok(STAGING.start))
     }
 
     fn poll_finish(
@@ -261,6 +316,7 @@ impl<M: Medium> Install<M> for RomInstall {
         medium: &mut M,
         trusted: &[u8; 40],
         transfer: Option<(u32, &mut [u8; PAGE as usize])>,
+        _permit_work: &mut impl FnMut(u32) -> bool,
     ) -> Poll<Result<(), Error>> {
         Poll::Ready(match transfer {
             Some((received, page)) => finish_rom(medium, trusted, received, page),

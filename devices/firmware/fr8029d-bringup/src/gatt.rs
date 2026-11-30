@@ -9,7 +9,7 @@ use ble_host_trouble::host::{
 };
 #[cfg(feature = "ota-ab")]
 use core::future::poll_fn;
-use core::task::Poll;
+use core::task::{Poll, Waker};
 use embassy_sync::blocking_mutex::raw::RawMutex;
 use moteframe_ble::{WriteBufferError, WriteSlot};
 
@@ -49,6 +49,18 @@ pub enum GattProgress {
     SdkSubscribed,
     /// The Host reported a disconnection.
     Disconnected,
+}
+
+/// Application decision for one OTA Write Request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OtaReply {
+    /// The current step completed successfully.
+    Accepted,
+    /// The request could not be accepted.
+    Rejected,
+    /// The receiver retained its checkpoint after the Flash window timed out.
+    #[cfg(feature = "ota-ab")]
+    Retry,
 }
 
 pub(crate) enum Notification<'a> {
@@ -162,8 +174,15 @@ impl GattProfile {
         event: GattConnectionEvent<'_, '_, P>,
         writes: &mut CommittedWrites,
     ) -> Result<GattProgress, GattError> {
-        self.handle_with_ota(event, writes, None, &mut |_| Poll::Ready(false))
-            .await
+        self.handle_with_ota(
+            event,
+            writes,
+            None,
+            &mut |_, _| Poll::Ready(OtaReply::Rejected),
+            #[cfg(feature = "ota-ab")]
+            &|| true,
+        )
+        .await
     }
 
     pub(crate) async fn handle_with_ota<P: PacketPool>(
@@ -171,7 +190,8 @@ impl GattProfile {
         event: GattConnectionEvent<'_, '_, P>,
         writes: &mut CommittedWrites,
         ota_handle: Option<u16>,
-        dispatch: &mut impl FnMut(&[u8]) -> Poll<bool>,
+        dispatch: &mut impl FnMut(&[u8], &Waker) -> Poll<OtaReply>,
+        #[cfg(feature = "ota-ab")] is_connected: &impl Fn() -> bool,
     ) -> Result<GattProgress, GattError> {
         let event = match event {
             GattConnectionEvent::Gatt { event } => event,
@@ -189,22 +209,33 @@ impl GattProfile {
                 };
                 if cfg!(feature = "ota-v1") && Some(handle) == ota_handle {
                     #[cfg(feature = "ota-ab")]
-                    let accepted = poll_fn(|cx| {
-                        let step = dispatch(data);
-                        if step.is_pending() {
-                            // Return to the board executor so it can poll the
-                            // Controller and Host before the next Flash batch.
-                            cx.waker().wake_by_ref();
-                        }
-                        step
-                    })
-                    .await;
+                    let decision = {
+                        let result = poll_fn(|cx| {
+                            // Check the link even if its disconnect event was
+                            // lost while this application held an ATT write.
+                            if is_connected() {
+                                dispatch(data, cx.waker()).map(Some)
+                            } else {
+                                Poll::Ready(None)
+                            }
+                        })
+                        .await;
+                        let Some(decision) = result else {
+                            drop(write.into_payload());
+                            return Ok(GattProgress::Disconnected);
+                        };
+                        decision
+                    };
                     #[cfg(not(feature = "ota-ab"))]
-                    let accepted = dispatch(data) == Poll::Ready(true);
-                    let reply = if accepted {
-                        write.accept_unprocessed()
-                    } else {
-                        write.reject(AttErrorCode::VALUE_NOT_ALLOWED)
+                    let decision = match dispatch(data, Waker::noop()) {
+                        Poll::Ready(decision) => decision,
+                        Poll::Pending => OtaReply::Rejected,
+                    };
+                    let reply = match decision {
+                        OtaReply::Accepted => write.accept_unprocessed(),
+                        OtaReply::Rejected => write.reject(AttErrorCode::VALUE_NOT_ALLOWED),
+                        #[cfg(feature = "ota-ab")]
+                        OtaReply::Retry => write.reject(AttErrorCode::INSUFFICIENT_RESOURCES),
                     };
                     reply.map_err(GattError::Host)?.send().await;
                     return Ok(GattProgress::Continue);

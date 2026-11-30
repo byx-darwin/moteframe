@@ -15,6 +15,7 @@ pub(super) struct Nor {
     pub(super) erases: Vec<u32>,
     pub(super) writes: usize,
     pub(super) fail_journal_marker: bool,
+    pub(super) fail_slot_read: Option<u32>,
 }
 
 impl Nor {
@@ -34,6 +35,7 @@ impl Nor {
             erases: Vec::new(),
             writes: 0,
             fail_journal_marker: false,
+            fail_slot_read: None,
         };
         append(
             &mut &mut nor,
@@ -55,7 +57,7 @@ impl Nor {
         self.erases.push(offset);
     }
 
-    fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Error> {
+    fn program(&mut self, offset: u32, bytes: &[u8]) {
         assert!((offset as usize % 256) + bytes.len() <= 256);
         self.writes += 1;
         let start = offset as usize;
@@ -63,13 +65,15 @@ impl Nor {
             assert_eq!(*cell & value, value);
             *cell &= value;
         }
-        Ok(())
     }
 }
 
 impl ota::Medium for &mut Nor {
     fn read(&mut self, offset: u32, out: &mut [u8]) -> Result<(), Error> {
         assert!(within(self.allowed.physical_range(), offset, out.len()));
+        if self.fail_slot_read == Some(offset) {
+            return Err(Error::Invalid);
+        }
         Nor::read(self, offset, out);
         Ok(())
     }
@@ -82,7 +86,8 @@ impl ota::Medium for &mut Nor {
 
     fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Error> {
         assert!(within(self.allowed.physical_range(), offset, bytes.len()));
-        Nor::program(self, offset, bytes)
+        Nor::program(self, offset, bytes);
+        Ok(())
     }
 }
 
@@ -106,7 +111,8 @@ impl boot_journal::Medium for &mut Nor {
         if self.fail_journal_marker && offset % 4096 == 256 {
             return Err(Error::Media);
         }
-        Nor::program(self, offset, bytes)
+        Nor::program(self, offset, bytes);
+        Ok(())
     }
 }
 
