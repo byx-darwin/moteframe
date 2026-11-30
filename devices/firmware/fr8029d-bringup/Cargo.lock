@@ -228,6 +228,7 @@ version = "0.1.0"
 dependencies = [
  "ble-controller",
  "ble-host-trouble",
+ "bt-hci",
  "critical-section",
  "embassy-sync",
  "embassy-time",

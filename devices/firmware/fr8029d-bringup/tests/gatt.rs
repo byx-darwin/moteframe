@@ -32,6 +32,10 @@ struct RadioState {
     advertisement: Option<ble_controller::Advertisement>,
     incoming: VecDeque<LinkEvent>,
     replies: VecDeque<Vec<u8>>,
+    #[cfg(feature = "ota-v1")]
+    signals: VecDeque<Vec<u8>>,
+    #[cfg(feature = "ble-gatt-dle")]
+    lengths: Option<ble_controller::DataLength>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -41,8 +45,33 @@ impl LinkBackend for ScriptedRadio {
     type Error = ();
 
     fn reset(&mut self) -> Result<(), ()> {
-        *self.0.borrow_mut() = RadioState::default();
+        let mut state = self.0.borrow_mut();
+        *state = RadioState {
+            #[cfg(feature = "ble-gatt-dle")]
+            lengths: state.lengths.map(|_| ble_controller::DataLength::LEGACY),
+            ..RadioState::default()
+        };
         Ok(())
+    }
+
+    #[cfg(feature = "ble-gatt-dle")]
+    fn supports_data_length(&self) -> bool {
+        self.0.borrow().lengths.is_some()
+    }
+
+    #[cfg(feature = "ble-gatt-dle")]
+    fn data_length_clock(&self) -> Option<u32> {
+        self.supports_data_length().then_some(0)
+    }
+
+    #[cfg(feature = "ble-gatt-dle")]
+    fn data_length_updated(&mut self, limits: ble_controller::DataLength) {
+        self.0.borrow_mut().lengths = Some(limits);
+    }
+
+    #[cfg(feature = "ble-gatt-dle")]
+    fn max_acl_fragment_len(&self) -> u8 {
+        if self.supports_data_length() { 251 } else { 27 }
     }
 
     fn advertise(&mut self, advertisement: &ble_controller::Advertisement) -> Result<(), ()> {
@@ -66,7 +95,20 @@ impl LinkBackend for ScriptedRadio {
         if frame.kind() == FrameKind::Start && frame.payload()[2..4] == [4, 0] {
             state.replies.push_back(frame.payload()[4..].to_vec());
         }
+        #[cfg(feature = "ota-v1")]
+        if frame.kind() == FrameKind::Start && frame.payload()[2..4] == [5, 0] {
+            state.signals.push_back(frame.payload()[4..].to_vec());
+        }
         state.incoming.push_back(LinkEvent::Acknowledged(token));
+        #[cfg(feature = "ble-gatt-dle")]
+        if state.lengths.is_some()
+            && frame.kind() == FrameKind::Control
+            && frame.payload()[0] == 0x14
+        {
+            let response =
+                LinkFrame::new(FrameKind::Control, &[0x15, 251, 0, 72, 8, 251, 0, 72, 8]).unwrap();
+            state.incoming.push_back(LinkEvent::Received(response));
+        }
         Ok(TxAdmission::Committed)
     }
 
@@ -720,6 +762,139 @@ fn check_advertisement(radio: &ScriptedRadio) {
 mod ota_medium;
 
 #[cfg(all(feature = "ota-v1", feature = "ble-gatt-event-driven"))]
+fn discover_ota(radio: &ScriptedRadio, pump: &mut impl FnMut(), ab: bool) -> u8 {
+    let service = if ab {
+        radio.exchange(
+            pump,
+            &[0x08, 6, 0, 9, 0, 0x03, 0x28],
+            &[0x09, 7, 7, 0, 0x20, 8, 0, 0x05, 0x2a],
+        );
+        22
+    } else {
+        19
+    };
+    let uuid = 0x2f8029e0_7ff7_48b0_a64e_d6ebc735b251_u128.to_le_bytes();
+    radio.exchange(
+        pump,
+        &[0x10, service, 0, 0xff, 0xff, 0, 0x28],
+        &[&[0x11, 20, service, 0, 0xff, 0xff][..], &uuid].concat(),
+    );
+    let value_handle = service + 2;
+    let uuid = 0x2f8029e1_7ff7_48b0_a64e_d6ebc735b251_u128.to_le_bytes();
+    radio.exchange(
+        pump,
+        &[0x08, service, 0, 0xff, 0xff, 0x03, 0x28],
+        &[
+            &[0x09, 21, service + 1, 0, 0x08, value_handle, 0][..],
+            &uuid,
+        ]
+        .concat(),
+    );
+    value_handle
+}
+
+#[cfg(all(feature = "ota-ab", feature = "ble-gatt-event-driven"))]
+use fr8029d_bringup::gatt_runner::OtaReply;
+
+#[cfg(all(feature = "ota-ab", feature = "ble-gatt-event-driven"))]
+fn wake_pending_ota(
+    receive: &mut impl FnMut(Option<&[u8]>) -> std::task::Poll<bool>,
+    request: Option<(&[u8], &std::task::Waker)>,
+) -> std::task::Poll<OtaReply> {
+    let step = receive(request.map(|(frame, _)| frame));
+    if let Some((_, waker)) = request
+        && step.is_pending()
+    {
+        waker.wake_by_ref();
+    }
+    step.map(|accepted| {
+        if accepted {
+            OtaReply::Accepted
+        } else {
+            OtaReply::Rejected
+        }
+    })
+}
+
+#[cfg(all(feature = "ota-ab", feature = "ble-gatt-event-driven"))]
+#[test]
+fn pending_ota_re_advertises_when_connection_events_fill_the_queue() {
+    use fr8029d_bringup::gatt_runner::run_event_driven_ab_ota;
+    use std::task::Poll;
+
+    let _fixture = HOST_FIXTURE.lock().unwrap();
+    let radio = ScriptedRadio::default();
+    let mut resources = Resources::new();
+    let reports = RefCell::new(Vec::new());
+    let entered = Cell::new(false);
+    let suspended = Cell::new(false);
+    let identity = GattIdentity {
+        address: RandomAddress::new([1, 2, 3, 4, 5, 0xc0]).unwrap(),
+        version: Version::new(8, 0xffff, 1),
+        name: "FR29-OTA",
+        advertising_data: &[2, 1, 6],
+    };
+    let mut receive = |request: Option<(&[u8], &Waker)>| match request {
+        Some(([3], _)) => {
+            entered.set(true);
+            Poll::Pending
+        }
+        Some(([5], _)) => Poll::Ready(OtaReply::Retry),
+        Some(_) => Poll::Ready(OtaReply::Accepted),
+        None => {
+            suspended.set(entered.get());
+            Poll::Ready(OtaReply::Accepted)
+        }
+    };
+    let mut app = pin!(run_event_driven_ab_ota(
+        radio.clone(),
+        &mut resources,
+        identity,
+        |event| reports.borrow_mut().push(event),
+        &mut receive,
+    ));
+    let mut pump = fixture_pump(app.as_mut(), &radio, true);
+    let connect = || {
+        radio.event(LinkEvent::Connected(
+            Peer::new([7; 6], true),
+            ConnectionParameters::new(24, 0, 72).unwrap(),
+        ));
+    };
+    pump_until(&mut pump, || radio.0.borrow().advertising);
+    connect();
+    pump_until(&mut pump, || reports.borrow().len() == 2);
+    let handle = discover_ota(&radio, &mut pump, true);
+    radio.exchange(
+        &mut pump,
+        &[0x12, handle, 0, 5],
+        &[0x01, 0x12, handle, 0, 0x11],
+    );
+    radio.inject_att(&[0x12, handle, 0, 3]);
+    pump_until(&mut pump, || entered.get());
+    for interval in 25..29 {
+        radio.event(LinkEvent::ParametersUpdated(
+            ConnectionParameters::new(interval, 0, 72).unwrap(),
+        ));
+        pump_until(&mut pump, || radio.0.borrow().incoming.is_empty());
+    }
+    radio.event(LinkEvent::Disconnected(0x13));
+    pump_until(&mut pump, || reports.borrow().len() == 4);
+    assert_eq!(
+        reports.borrow()[2..],
+        [GattReport::Disconnected, GattReport::Advertising]
+    );
+    assert!(suspended.get());
+    assert!(radio.0.borrow().replies.is_empty());
+    connect();
+    pump_until(&mut pump, || reports.borrow().len() == 5);
+    radio.exchange(&mut pump, &[0x12, handle, 0, 4], &[0x13]);
+}
+
+#[cfg(all(feature = "ota-v1", feature = "ble-gatt-event-driven"))]
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep the OTA request sequence and its reconnect in one fixture"
+)]
 fn ota_over_gatt(
     data: &[u8],
     ab: bool,
@@ -732,6 +907,15 @@ fn ota_over_gatt(
 
     let _fixture = HOST_FIXTURE.lock().unwrap();
     let radio = ScriptedRadio::default();
+    let chunk_size = if ab && cfg!(feature = "ble-gatt-dle") {
+        239
+    } else {
+        15
+    };
+    #[cfg(feature = "ble-gatt-dle")]
+    if ab {
+        radio.0.borrow_mut().lengths = Some(ble_controller::DataLength::LEGACY);
+    }
     let mut resources = Resources::new();
     let connected = Cell::new(false);
     let size = u32::try_from(data.len()).unwrap();
@@ -750,7 +934,7 @@ fn ota_over_gatt(
                 &mut resources,
                 identity,
                 report,
-                receive,
+                &mut |request| wake_pending_ota(receive, request),
             )
             .await;
         }
@@ -766,41 +950,34 @@ fn ota_over_gatt(
     });
     let mut pump = fixture_pump(app.as_mut(), &radio, true);
     pump_until(&mut pump, || radio.0.borrow().advertising);
-    radio.event(LinkEvent::Connected(
-        Peer::new([7; 6], true),
-        ConnectionParameters::new(24, 0, 72).unwrap(),
-    ));
-    pump_until(&mut pump, || connected.get());
-    let service = if ab {
-        radio.exchange(
-            &mut pump,
-            &[0x08, 6, 0, 9, 0, 0x03, 0x28],
-            &[0x09, 7, 7, 0, 0x20, 8, 0, 0x05, 0x2a],
-        );
-        22
-    } else {
-        19
+    let connect = |pump: &mut _, interval| {
+        radio.event(LinkEvent::Connected(
+            Peer::new([7; 6], true),
+            ConnectionParameters::new(interval, 0, 72).unwrap(),
+        ));
+        pump_until(pump, || connected.get());
+        #[cfg(feature = "ble-gatt-dle")]
+        if ab {
+            pump_until(pump, || {
+                radio.0.borrow().lengths == Some(ble_controller::DataLength::MAX)
+            });
+            radio.exchange(pump, &[0x02, 247, 0], &[0x03, 247, 0]);
+        }
     };
-    let uuid = 0x2f8029e0_7ff7_48b0_a64e_d6ebc735b251_u128.to_le_bytes();
-    radio.exchange(
-        &mut pump,
-        &[0x10, service, 0, 0xff, 0xff, 0, 0x28],
-        &[&[0x11, 20, service, 0, 0xff, 0xff][..], &uuid].concat(),
-    );
-    let value_handle = service + 2;
-    let discover_ota = |pump: &mut _| {
-        let uuid = 0x2f8029e1_7ff7_48b0_a64e_d6ebc735b251_u128.to_le_bytes();
-        radio.exchange(
-            pump,
-            &[0x08, service, 0, 0xff, 0xff, 0x03, 0x28],
-            &[
-                &[0x09, 21, service + 1, 0, 0x08, value_handle, 0][..],
-                &uuid,
-            ]
-            .concat(),
-        );
+    let reconnect = |pump: &mut _| {
+        radio.event(LinkEvent::Disconnected(0x13));
+        pump_until(pump, || radio.0.borrow().advertising && !connected.get());
+        connect(pump, 44);
     };
-    discover_ota(&mut pump);
+    connect(&mut pump, 24);
+    let value_handle = discover_ota(&radio, &mut pump, ab);
+    if ab {
+        let signal = radio.0.borrow_mut().signals.pop_front().unwrap();
+        assert!(matches!(
+            signal.as_slice(),
+            [0x12, 1..=255, 8, 0, 48, 0, 60, 0, 0, 0, 200, 0]
+        ));
+    }
     let write = [0x12, value_handle, 0];
     radio.exchange(
         &mut pump,
@@ -813,13 +990,13 @@ fn ota_over_gatt(
         &[0x13],
     );
     let send = |pump: &mut _, base: usize, slice: &[u8]| {
-        for (i, chunk) in slice.chunks(15).enumerate() {
+        for (i, chunk) in slice.chunks(chunk_size).enumerate() {
             radio.exchange(
                 pump,
                 &[
                     &write[..],
                     &[2],
-                    &u32::try_from(base + i * 15).unwrap().to_le_bytes(),
+                    &u32::try_from(base + i * chunk_size).unwrap().to_le_bytes(),
                     chunk,
                 ]
                 .concat(),
@@ -828,22 +1005,25 @@ fn ota_over_gatt(
         }
     };
     send(&mut pump, 0, &data[..4500]);
-    radio.event(LinkEvent::Disconnected(0x13));
-    pump_until(&mut pump, || {
-        radio.0.borrow().advertising && !connected.get()
-    });
-    radio.event(LinkEvent::Connected(
-        Peer::new([7; 6], true),
-        ConnectionParameters::new(24, 0, 72).unwrap(),
-    ));
-    pump_until(&mut pump, || connected.get());
-    discover_ota(&mut pump);
+    reconnect(&mut pump);
+    assert_eq!(discover_ota(&radio, &mut pump, ab), value_handle);
     let mut resume = begin(size, crc32(data));
     resume[0] = 4;
     resume.extend(4096_u32.to_le_bytes());
     radio.exchange(&mut pump, &[&write[..], &resume].concat(), &[0x13]);
     send(&mut pump, 4096, &data[4096..]);
     radio.exchange(&mut pump, &[0x12, value_handle, 0, 3], &[0x13]);
+    if ab {
+        reconnect(&mut pump);
+        assert_eq!(discover_ota(&radio, &mut pump, ab), value_handle);
+        radio.exchange(
+            &mut pump,
+            &[&write[..], &begin(size, crc32(data))].concat(),
+            &[0x01, 0x12, value_handle, 0, 0x13],
+        );
+        radio.exchange(&mut pump, &[0x0a, 12, 0], &[0x0b, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+    assert!(radio.0.borrow().signals.is_empty());
 }
 
 #[cfg(all(feature = "ota-v1", feature = "ble-gatt-event-driven"))]
@@ -899,21 +1079,25 @@ fn ota_characteristic_resumes_into_the_inactive_ab_slot() {
         let before = nor.bytes.clone();
         {
             let mut rx = Receiver::new_ab(&mut nor, running, manifest(&data).unwrap());
-            let mut yields = 0;
+            let mut begin_yields = 0;
+            let mut finish_yields = 0;
             ota_over_gatt(&data, true, &mut |frame| {
                 if let Some(frame) = frame {
                     let step = rx.poll_receive(frame);
-                    yields += usize::from(step.is_pending());
+                    if step.is_pending() {
+                        match frame.first() {
+                            Some(1) => begin_yields += 1,
+                            Some(3) => finish_yields += 1,
+                            _ => panic!("only image verification may yield"),
+                        }
+                    }
                     step.map(|result| result.is_ok())
                 } else {
                     rx.suspend();
                     std::task::Poll::Ready(true)
                 }
             });
-            assert!(
-                yields >= 2,
-                "FINISH must yield through the board's wake path"
-            );
+            assert!(begin_yields >= 2 && finish_yields >= 2);
         }
         let pending = load(&mut &mut nor).unwrap().unwrap();
         let BootAction::PersistAttempt {

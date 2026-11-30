@@ -593,23 +593,44 @@ python3 tools/pack_boot_v2.py backup.bin \
 
 为当前槽的固件启用 `ble-gatt-ota-ab`，并设置 `FR29_OTA_AB_ELF` 指向为另一槽链接的已批准应用 ELF。构建会校验目标槽地址并固定载荷长度、CRC-32 和 SHA-256。备用槽上限为 216 KiB。客户端沿用同一个 OTA 服务和 `BEGIN`、`DATA`、`RESUME`、`FINISH` 帧。接收器以启动记录中已确认的当前槽为准，按镜像相对偏移写入另一槽。
 
+首次为开发板制作 v2 维护镜像时，用 `openssl rand -hex 8` 生成 16 位十六进制板号，记在该板的标签或台账，并通过 `FR29_OTA_DEVICE_ID` 配入镜像。同一块板的 A/B 槽维护镜像都用同一个板号，每块板单独生成板号和维护镜像。Mac 工具在首次写入和重连前都核对广播中的板号。
+
+已装旧版 v2 维护镜像的开发板，先通过现有的离线布局 v2 安装流程写入该板的新版维护镜像，再使用此处的 Mac 工具。旧版广播缺少板号，工具会跳过它。
+
 以下为当前 A 升级到 B 的裸机示例，沿用上方构建的槽 B ELF。反向时交换槽名。FreeRTOS 的两个应用均追加 `ble-gatt-freertos`。
 
 ```sh
 next="$PWD/target/slot-b/thumbv8m.main-none-eabi/release/fr8029d-ble-adv"
+export FR29_OTA_DEVICE_ID='<此板标签上的 16 位十六进制编号>'
 FR29_OTA_AB_ELF="$next" cargo build --locked --offline --release \
   --target thumbv8m.main-none-eabi --target-dir target/slot-a-ota \
   --features boot-slot-a,ble-gatt-ota-ab --bin fr8029d-ble-adv
 python3 tools/pack_boot_v2.py ota-payload b "$next" > slot-b-ota.bin
 ```
 
-断连后按已应答字节数向下取整到 4 KiB，重新连接并发送 `RESUME`。设备复位会丢失 RAM 中的续传进度。收到全部数据后，`FINISH` 每批最多回读 2 KiB，批次之间处理 BLE 收发，完整校验通过后写入待试启动记录，再回复成功。若 `FINISH` 的响应丢失，仍在当前槽且待试记录匹配时可重发，设备重新校验后确认已发布。
+从仓库根目录运行以下命令。先以 `--list` 查看附近开发板广播的编号，并与板上标签核对。裸机版使用 `FR29-XN01`，FreeRTOS 版使用 `FR29-RTOS`。
 
-v2 维护镜像采用由运行时、当前槽和批准镜像摘要共同确定的静态随机蓝牙地址。每份镜像的地址在断连续传时保持稳定，Mac 按新地址发现包含 Service Changed 特征的 GATT 表。客户端用服务和特征值 UUID 查找 OTA 入口。FreeRTOS v2 为 BLE 任务预留 21 KiB 栈，容纳待回复的 ATT 请求、分批校验状态和启动记录提交路径。
+```sh
+swift devices/scripts/ble_ota.swift --list
+swift devices/scripts/ble_ota.swift FR29-XN01 \
+  devices/firmware/fr8029d-bringup/slot-b-ota.bin --device-id "$FR29_OTA_DEVICE_ID"
+```
 
-复位后由 v2 启动管理器试启动新版，启动失败后选择原槽。若待试镜像后来校验失败，原槽可在下次 `BEGIN` 时清除该待试记录，再重新下载。下一版也可启用 OTA 维护入口，并在其构建时指定下一份已批准的对槽 ELF。
+Mac 按每次连接实际协商的单次写入上限切包，扣除 5 B OTA 帧头，最多发送 239 B 固件数据。两版可追加 `ble-gatt-dle` 构建长包固件。工具用 `--disconnect-after <字节数>` 验证续传，用 `--max-data 15` 对照客户端短包，并分别记录上传和 `FINISH` 的耗时。
+
+连接间隔小于 55 ms 时，维护固件会向中心设备请求 60～75 ms。实际间隔仍由中心设备决定。首次 `BEGIN` 核对启动记录时用 5 ms 窗口。镜像回读、校验按每批最多 512 B 预留 12 ms，写启动记录单独预留 45 ms。写入 `DATA` 时也按需为扇区擦除和页编程预留时间。固件逐步检查实际射频截止时间，等待超过 24 秒仍没有足够窗口时保留已接收状态，返回 ATT `0x11`。
+
+`DATA` 断连或收到 `0x11` 后，Mac 重新连接同一板卡，按已应答字节数向下取整到 4 KiB 并发送 `RESUME`。设备复位会丢失 RAM 中的续传进度。完整校验通过后才写入待试启动记录并回复 `FINISH` 成功。收尾期间断线、丢失应答或收到 `0x11` 时，Mac 重连后先重发 `FINISH`。若待试记录已发布且完整，固件重新校验后确认成功。若重发明确收到 ATT `0x13`，工具尝试从原检查点续传，固件只接受仍保有挂起传输状态的请求。
+
+v2 维护镜像采用由板号、运行时、当前槽和批准镜像摘要共同确定的静态随机蓝牙地址。每份镜像的地址在断连续传时保持稳定，Mac 按新地址发现包含 Service Changed 特征的 GATT 表。客户端用服务和特征值 UUID 查找 OTA 入口。FreeRTOS v2 为 BLE 任务预留 21 KiB 栈，容纳待回复的 ATT 请求、分批校验状态和启动记录提交路径。
+
+复位后由 v2 启动管理器试启动新版，启动失败后选择原槽。若原槽收到 `BEGIN` 时仍存在待试记录，设备同样分批回读校验。镜像完整时拒绝覆盖，确认损坏后才清除记录并允许重新下载。读取失败时保留原记录。下一版也可启用 OTA 维护入口，并在其构建时指定下一份已批准的对槽 ELF。
 
 离线验证覆盖两种运行时的 A→B、B→A，分别验证确认新版和模拟复位回退。GATT 脚本覆盖服务发现、断线续传和分批校验，NOR 模型用非空 FlashEnv、配置 A、配置 B 做整片逐字节比对。设备 CI 通过构建产物运行同一组模型。v1 入口继续保留。
+
+216 KiB 是单槽的布局上限。离线模型覆盖 A、B 两槽满容量时重复 `BEGIN` 的分批校验和零擦写拒绝。用预置的 216 KiB 待试镜像复现 `FINISH` 断链时，旧版每 2 KiB 一批的板端典型耗时为启动记录读取约 2.7 ms、镜像回读约 3.6 ms、SHA-256 约 10.1 ms、CRC-32 约 5.1 ms。失败记录中有 21 个连接时隙错过了提交时间，随后有一槽在计划开始的同一个粗时钟刻才提交。基带没有报告完成，调度看门狗回收链路，累计只校验了 54 KiB。
+
+按射频截止时间分批后，裸机和 FreeRTOS 用同一台 Mac 各重试三次 `FINISH`，均约 13 秒收到成功应答，随后在同一连接读到 8 B。两版重复 `BEGIN` 均拒绝覆盖，Flash 全片与请求前一致。FreeRTOS 未记录连接时隙错过提交时间或基带调度超时，BLE 任务栈剩 2,480 B。本轮使用预置镜像验证满槽回读校验和应答。台架日志保存在本地 `target/fr29-ota-finish-trace.wQggOV` 和 `target/fr29-ota-finish-deadline.LH6MRT`。
 
 **FreeRTOS v2 实机复测（2026-11-30）。** 同一台 Mac 通过 BLE 连续完成 A→B→A。两份载荷均为 82,152 B。各轮在收到 4,500 B 的成功应答后主动断连，重连并重新发现 OTA 特征值，从 4,096 B 续传。两次 `FINISH` 分别在约 1.11 和 1.14 秒后收到成功响应。J-Link 回读目标镜像完整，启动记录确认槽依次切换到 B、A。每次新槽启动后，Mac 均通过两轮重连、20 B 写入和 Notify 原样回显。两个方向在 `FINISH` 后的 BLE 任务栈余量均为 1,656 B。
 

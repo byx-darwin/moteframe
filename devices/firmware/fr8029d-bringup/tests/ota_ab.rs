@@ -181,6 +181,82 @@ fn incomplete_or_changed_payload_cannot_publish_a_trial() {
 }
 
 #[test]
+fn short_window_admits_begin_but_data_waits_to_erase() {
+    let running = Slot::A;
+    let target = Slot::B;
+    let old = image(running, 0x29, 5120);
+    let data = image(target, 0x63, 400);
+    let trusted = manifest(&data).unwrap();
+    let mut nor = Nor::new(running, target, &old);
+    let first = [&[2, 0, 0, 0, 0][..], &data[..256]].concat();
+    let last = [&[2, 0, 1, 0, 0][..], &data[256..]].concat();
+    {
+        let mut rx = Receiver::new_ab(&mut nor, running, trusted);
+        assert_eq!(
+            rx.poll_receive_with_budget(&frame(1, &trusted, None), |us| us <= 9_000),
+            Poll::Ready(Ok(()))
+        );
+        assert_eq!(
+            rx.poll_receive_with_budget(&first, |us| us <= 12_000),
+            Poll::Pending
+        );
+        assert_eq!(
+            rx.poll_receive_with_budget(&first, |us| us <= 28_000),
+            Poll::Ready(Ok(()))
+        );
+        assert_eq!(
+            rx.poll_receive_with_budget(&last, |us| us <= 9_000),
+            Poll::Ready(Ok(()))
+        );
+    }
+    let start = target.physical_range().start as usize;
+    assert_eq!(nor.bytes[start..start + data.len()], data);
+    assert_eq!(nor.erases, [target.physical_range().start]);
+}
+
+#[test]
+fn final_scan_yields_before_the_journal_changes() {
+    let running = Slot::A;
+    let target = Slot::B;
+    let old = image(running, 0x29, 5120);
+    let data = image(target, 0x63, 512);
+    let trusted = manifest(&data).unwrap();
+    let mut nor = Nor::new(running, target, &old);
+    let before = load(&mut &mut nor).unwrap().unwrap();
+    {
+        let mut rx = Receiver::new_ab(&mut nor, running, trusted);
+        rx.receive(&frame(1, &trusted, None)).unwrap();
+        send(&mut rx, 0, &data).unwrap();
+        assert_eq!(rx.poll_receive(&[3]), Poll::Pending);
+        assert_eq!(
+            rx.poll_receive_with_budget(&[3], |us| us <= 40_000),
+            Poll::Pending
+        );
+        // A lost connection after hashing but before commit must leave the
+        // confirmed journal in place.
+        rx.suspend();
+    }
+    assert_eq!(load(&mut &mut nor).unwrap(), Some(before));
+    {
+        let mut rx = Receiver::new_ab(&mut nor, running, trusted);
+        rx.receive(&frame(1, &trusted, None)).unwrap();
+        send(&mut rx, 0, &data).unwrap();
+        assert_eq!(
+            rx.poll_receive_with_budget(&[3], |us| us <= 12_000),
+            Poll::Pending
+        );
+        assert_eq!(
+            rx.poll_receive_with_budget(&[3], |us| us <= 50_000),
+            Poll::Ready(Ok(()))
+        );
+    }
+    assert_eq!(
+        load(&mut &mut nor).unwrap().unwrap().generation,
+        before.generation + 1
+    );
+}
+
+#[test]
 fn finish_can_yield_before_publication_and_restart_after_suspend() {
     let running = Slot::A;
     let target = Slot::B;
@@ -211,6 +287,50 @@ fn finish_can_yield_before_publication_and_restart_after_suspend() {
         load(&mut &mut nor).unwrap().unwrap().generation,
         before.generation + 1
     );
+}
+
+fn check_pending_begin(running: Slot, target: Slot, length: usize) {
+    let old = image(running, 0x29, 5120);
+    let data = image(target, 0x63, length);
+    let trusted = manifest(&data).unwrap();
+    let begin = frame(1, &trusted, None);
+    let mut nor = Nor::new(running, target, &old);
+    {
+        let mut rx = Receiver::new_ab(&mut nor, running, trusted);
+        rx.receive(&begin).unwrap();
+        send(&mut rx, 0, &data).unwrap();
+        rx.receive(&[3]).unwrap();
+    }
+    let before = nor.bytes.clone();
+    let mutations = (nor.erases.len(), nor.writes);
+    {
+        let mut rx = Receiver::new_ab(&mut nor, running, trusted);
+        assert_eq!(rx.poll_receive(&begin), Poll::Pending);
+        rx.suspend();
+        for _ in 0..(data.len() - 1) / 512 {
+            assert_eq!(rx.poll_receive(&begin), Poll::Pending);
+        }
+        assert_eq!(rx.poll_receive(&begin), Poll::Ready(Err(Error::Pending)));
+        rx.receive(&[3]).unwrap();
+    }
+    assert_eq!(nor.bytes, before);
+    assert_eq!((nor.erases.len(), nor.writes), mutations);
+
+    nor.fail_slot_read = Some(target.physical_range().start + 4096);
+    {
+        let mut rx = Receiver::new_ab(&mut nor, running, trusted);
+        assert_eq!(rx.poll_receive(&begin), Poll::Pending);
+        assert_eq!(rx.receive(&begin), Err(Error::Media));
+    }
+    assert_eq!(nor.bytes, before);
+    assert_eq!((nor.erases.len(), nor.writes), mutations);
+}
+
+#[test]
+fn pending_begin_yields_and_protects_the_published_trial() {
+    check_pending_begin(Slot::A, Slot::B, 82_152);
+    check_pending_begin(Slot::A, Slot::B, 216 * 1024);
+    check_pending_begin(Slot::B, Slot::A, 216 * 1024);
 }
 
 #[test]
@@ -255,7 +375,21 @@ fn corrupt_pending_slot_can_be_replaced_after_falling_back() {
     {
         let mut rx = Receiver::new_ab(&mut nor, running, trusted);
         assert_eq!(rx.receive(&[3]), Err(Error::Invalid));
-        rx.receive(&frame(1, &trusted, None)).unwrap();
+        let begin = frame(1, &trusted, None);
+        for _ in 0..data.len().div_ceil(512) {
+            assert_eq!(
+                rx.poll_receive_with_budget(&begin, |us| us <= 12_000),
+                Poll::Pending
+            );
+        }
+        assert_eq!(
+            rx.poll_receive_with_budget(&begin, |us| us <= 40_000),
+            Poll::Pending
+        );
+        assert_eq!(
+            rx.poll_receive_with_budget(&begin, |us| us <= 50_000),
+            Poll::Ready(Ok(()))
+        );
     }
     let cleared = load(&mut &mut nor).unwrap().unwrap();
     assert_eq!(cleared.generation, old_pending.generation + 1);

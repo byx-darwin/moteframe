@@ -4,7 +4,7 @@
 use fr8029d_bringup::{
     advertising::CLOCK_MASK,
     connection::PacketTime,
-    wake::{RadioDeadline, SlotWatchdog, WakeSignal, next_delay_us},
+    wake::{RadioDeadline, SlotWatchdog, WakeSignal, connection_work_fits, next_delay_us},
 };
 
 fn clock(coarse: u32) -> PacketTime {
@@ -33,6 +33,23 @@ fn unfinished_radio_event_keeps_its_watchdog_deadline() {
     });
     assert_eq!(next_delay_us(clock(156), 0, pending, None), Some(312));
     assert_eq!(next_delay_us(clock(157), 0, pending, None), Some(0));
+}
+
+#[test]
+fn flash_work_needs_enough_time_before_the_next_connection_submission() {
+    let next = Some(RadioDeadline::Connection {
+        start: 32,
+        lead: 12,
+    });
+    assert!(connection_work_fits(clock(CLOCK_MASK - 20), next, 12_000));
+    assert!(!connection_work_fits(clock(0), next, 12_000));
+    assert!(!connection_work_fits(clock(21), next, 1));
+    let active = Some(RadioDeadline::Completion {
+        start: 32,
+        timeout: 160,
+    });
+    assert!(!connection_work_fits(clock(32), active, 1));
+    assert!(!connection_work_fits(clock(0), None, 1));
 }
 
 #[test]

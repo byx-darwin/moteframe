@@ -132,6 +132,8 @@ mod arm {
     );
     #[cfg(feature = "ble-gatt-event-driven")]
     static HOST_DEADLINE: Mutex<Cell<Option<u64>>> = Mutex::new(Cell::new(None));
+    #[cfg(feature = "ble-gatt-ota-ab")]
+    const OTA_WORK_TIMEOUT_TICKS: u32 = 24 * 3_200; // 312.5 us per tick.
 
     pub(crate) fn rebase_clock(reading: u32) {
         critical_section::with(|cs| TIME.0.borrow(cs).borrow_mut().rebase(reading));
@@ -262,11 +264,13 @@ mod arm {
     const CLOCK_FAULT: usize = 47;
     const DIAGNOSTIC_VERSION: usize = 63;
     const FAULTED: u32 = 0x8000_0000;
+    #[cfg(not(feature = "ble-gatt-ota-ab"))]
     const MAC_PROBE: bool = cfg!(all(
         feature = "ble-gatt-mac-probe",
         not(feature = "ble-gatt-xip")
     ));
-    const IDENTITY: (&str, &[u8; 14]) = if cfg!(feature = "ble-gatt-freertos") {
+    #[cfg(not(feature = "ble-gatt-ota-ab"))]
+    const IDENTITY: (&str, &[u8]) = if cfg!(feature = "ble-gatt-freertos") {
         let advertising_data = if MAC_PROBE {
             b"\x02\x01\x06\x0a\xff\xff\xffMFR29R1"
         } else {
@@ -283,6 +287,15 @@ mod arm {
         };
         ("FR29-GAT2", advertising_data)
     };
+    #[cfg(feature = "ble-gatt-ota-ab")]
+    const IDENTITY: (&str, &[u8]) = (
+        if cfg!(feature = "ble-gatt-freertos") {
+            "FR29-RTOS"
+        } else {
+            "FR29-XN01"
+        },
+        crate::gatt_board_radio::OTA_ADVERTISING_DATA,
+    );
 
     #[derive(Default)]
     struct Report {
@@ -428,13 +441,60 @@ mod arm {
                 }
             };
             #[cfg(feature = "ble-gatt-ota-ab")]
-            let mut receive = |frame: Option<&[u8]>| {
-                if let Some(frame) = frame {
-                    ota.poll_receive(frame).map(|result| result.is_ok())
-                } else {
+            let mut ota_wait_from = None;
+            #[cfg(feature = "ble-gatt-ota-ab")]
+            let mut receive = |request: Option<(&[u8], &Waker)>| {
+                use fr8029d_bringup::gatt_runner::OtaReply;
+
+                let Some((frame, waker)) = request else {
                     ota.suspend();
-                    Poll::Ready(true)
+                    ota_wait_from = None;
+                    return Poll::Ready(OtaReply::Accepted);
+                };
+                let mut blocked = None;
+                let step = ota.poll_receive_with_budget(frame, |budget_us| {
+                    let radio = wake::radio_deadline();
+                    let now = wake::snapshot();
+                    if now.is_some_and(|now| {
+                        fr8029d_bringup::wake::connection_work_fits(now, radio, budget_us)
+                    }) {
+                        return true;
+                    }
+                    blocked = Some((now, radio));
+                    false
+                });
+                if let Some((now, radio)) = blocked {
+                    let Some(now) = now else {
+                        waker.wake_by_ref();
+                        return Poll::Pending;
+                    };
+                    if matches!(
+                        radio,
+                        Some(RadioDeadline::Connection { .. } | RadioDeadline::Completion { .. })
+                    ) {
+                        // The radio deadline or completion IRQ polls this again.
+                        let start = *ota_wait_from.get_or_insert(now.coarse);
+                        let waited = now.coarse.wrapping_sub(start) & super::CLOCK_MASK;
+                        if waited < OTA_WORK_TIMEOUT_TICKS {
+                            return Poll::Pending;
+                        }
+                    }
+                    ota.suspend();
+                    ota_wait_from = None;
+                    return Poll::Ready(OtaReply::Retry);
                 }
+                if step.is_pending() {
+                    waker.wake_by_ref();
+                } else {
+                    ota_wait_from = None;
+                }
+                step.map(|result| {
+                    if result.is_ok() {
+                        OtaReply::Accepted
+                    } else {
+                        OtaReply::Rejected
+                    }
+                })
             };
             #[cfg(feature = "ble-gatt-ota")]
             let mut app = pin!(fr8029d_bringup::gatt_runner::run_event_driven_ota(

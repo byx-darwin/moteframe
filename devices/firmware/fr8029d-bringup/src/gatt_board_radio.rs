@@ -81,23 +81,19 @@ pub(super) const ADAPTIVE_PHY: bool = !cfg!(feature = "ble-gatt-1m-only");
 const HALF_CLOCK: u32 = CLOCK_MASK.div_ceil(2);
 const CONTROL: usize = PACKET_RAM + CONNECTION_CONTROL as usize;
 const TX_HEAD_REGISTER: usize = CONTROL + LINK_TX_HEAD;
-const LEGACY_ADV_LEN: usize = 14;
+const BASE_ADV_DATA_LEN: u8 = 14;
+const LEGACY_ADV_LEN: u8 = if cfg!(feature = "ble-gatt-ota-ab") {
+    26
+} else {
+    BASE_ADV_DATA_LEN
+};
 const NOTIFY_ACK_SESSION: usize = 33;
 const NOTIFY_ACK_LOW: usize = 34;
 const NOTIFY_ACK_HIGH: usize = 35;
 // Maintenance and ordinary applications expose different GATT databases.
 // Keep their probe identities distinct so centrals rediscover the OTA characteristic.
-const ADDRESS_SUFFIX: u8 = if cfg!(feature = "ble-gatt-ota-ab") {
-    match (
-        cfg!(feature = "ble-gatt-freertos"),
-        cfg!(feature = "boot-slot-b"),
-    ) {
-        (false, false) => 0xd0,
-        (false, true) => 0xd1,
-        (true, false) => 0xd2,
-        (true, true) => 0xd3,
-    }
-} else if cfg!(feature = "ble-gatt-ota") {
+#[cfg(not(feature = "ble-gatt-ota-ab"))]
+const ADDRESS_SUFFIX: u8 = if cfg!(feature = "ble-gatt-ota") {
     if cfg!(feature = "ble-gatt-freertos") {
         0xc6
     } else {
@@ -113,19 +109,11 @@ const ADDRESS_SUFFIX: u8 = if cfg!(feature = "ble-gatt-ota-ab") {
 #[cfg(not(feature = "ble-gatt-ota-ab"))]
 pub(super) const GATT_ADDRESS: [u8; 6] = [ADDRESS_SUFFIX, 0x80, 0x29, 0x01, 0x25, 0xc3];
 #[cfg(feature = "ble-gatt-ota-ab")]
-pub(super) const GATT_ADDRESS: [u8; 6] = {
-    // Cache entries from another slot or maintenance artifact must not be
-    // inherited, while a reconnect to the same artifact keeps its identity.
-    let approved = include_bytes!(concat!(env!("OUT_DIR"), "/ota-manifest.bin"));
-    [
-        ADDRESS_SUFFIX,
-        approved[8],
-        approved[9],
-        approved[10],
-        approved[11],
-        0xc3,
-    ]
-};
+pub(super) const GATT_ADDRESS: [u8; 6] =
+    *include_bytes!(concat!(env!("OUT_DIR"), "/ota-address.bin"));
+#[cfg(feature = "ble-gatt-ota-ab")]
+pub(super) const OTA_ADVERTISING_DATA: &[u8; LEGACY_ADV_LEN as usize] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/ota-advertising.bin"));
 
 const RX_FRAMES: usize = 48;
 const TX_COMMITS: usize = 49;
@@ -879,6 +867,13 @@ impl Radio {
             write8(PACKET_RAM + usize::from(TX_PAYLOAD_OFFSET) + index, byte);
         }
         self.receiver = Some(Receiver::start());
+        #[cfg(feature = "ble-gatt-ota-ab")]
+        // The common receiver descriptor defaults to 14 bytes of AdvData.
+        // Set the PDU length to include AdvA and the maintenance board ID.
+        write8(
+            PACKET_RAM + usize::from(TX_OFFSET) + TX_HEADER + 1,
+            6 + LEGACY_ADV_LEN,
+        );
         self.next_advertisement = now;
         #[cfg(feature = "ble-gatt-event-driven")]
         self.publish_deadline();
@@ -1221,10 +1216,13 @@ impl Radio {
                     link.rx_airtime(link.phy.rx_two_m()),
                     link.slot_tx_airtime(),
                 );
-                #[cfg(all(
-                    feature = "mic1-acquisition",
-                    feature = "ble-gatt-xip",
-                    not(feature = "ble-gatt-dle")
+                #[cfg(any(
+                    feature = "ble-gatt-ota-ab",
+                    all(
+                        feature = "mic1-acquisition",
+                        feature = "ble-gatt-xip",
+                        not(feature = "ble-gatt-dle")
+                    )
                 ))]
                 let duration = {
                     // XIP instruction fetch and task preemption can consume the
@@ -1247,10 +1245,13 @@ impl Radio {
                     };
                     duration
                 };
-                #[cfg(not(all(
-                    feature = "mic1-acquisition",
-                    feature = "ble-gatt-xip",
-                    not(feature = "ble-gatt-dle")
+                #[cfg(not(any(
+                    feature = "ble-gatt-ota-ab",
+                    all(
+                        feature = "mic1-acquisition",
+                        feature = "ble-gatt-xip",
+                        not(feature = "ble-gatt-dle")
+                    )
                 )))]
                 let duration = {
                     #[cfg(feature = "ble-gatt-event-driven")]
@@ -1264,6 +1265,13 @@ impl Radio {
         {
             let start = advance_clock(now, SLOT_LEAD_TICKS);
             let words = advertising_slot(start);
+            #[cfg(feature = "ble-gatt-ota-ab")]
+            let words = {
+                let mut extended = words;
+                // Budget the additional AdvData airtime on all three LE 1M channels.
+                extended[5] += u16::from(LEGACY_ADV_LEN - BASE_ADV_DATA_LEN) * 8 * 3;
+                extended
+            };
             submit(self.slot, &words);
             self.pending = Some(SlotWatchdog::new(start, words[5]));
             self.jitter = self
@@ -1407,7 +1415,7 @@ impl LinkBackend for Radio {
             || self.pending.is_some()
             || advertisement.address.bytes() != GATT_ADDRESS
             || advertisement.parameters.channels() != 7
-            || advertisement.data.as_slice().len() != LEGACY_ADV_LEN
+            || advertisement.data.as_slice().len() != usize::from(LEGACY_ADV_LEN)
             || !advertisement.scan_response.as_slice().is_empty()
         {
             return Err(20);

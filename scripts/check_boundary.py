@@ -87,6 +87,7 @@ DEVICE_ARTIFACT_DIRS = {
 DEVICE_TOP_LEVEL = {
     "devices/.gitignore", "devices/Cargo.toml", "devices/Cargo.lock", "devices/README.md",
     "devices/scripts/ble_connect.swift", "devices/scripts/ble_sdk_compat.swift", "devices/scripts/ble_mic1.swift",
+    "devices/scripts/ble_ota.swift",
     "devices/boards/fr8029d-evb/Cargo.toml", "devices/boards/fr8029d-evb/src/lib.rs",
     "devices/chips/freqchip/fr802x/common/Cargo.toml",
     "devices/chips/freqchip/fr802x/common/src/gpio.rs",

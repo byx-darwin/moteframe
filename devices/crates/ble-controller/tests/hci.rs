@@ -135,6 +135,24 @@ mod external_wake {
         (h, backend)
     }
 
+    #[test]
+    fn external_link_remains_active_until_termination_is_acknowledged() {
+        let (h, backend) = external_connected();
+        assert!(h.has_active_connection());
+        h.command(0x0406, &[1, 0, 0x13]).unwrap();
+        h.service().unwrap();
+        assert!(h.has_active_connection());
+        let (token, frame) = backend.0.borrow().sent[0];
+        assert_eq!(frame.payload(), &[0x02, 0x13]);
+        backend
+            .0
+            .borrow_mut()
+            .events
+            .push_back(LinkEvent::Acknowledged(token));
+        h.service().unwrap();
+        assert!(!h.has_active_connection());
+    }
+
     #[derive(Default)]
     struct WakeCount(AtomicUsize);
     impl std::task::Wake for WakeCount {

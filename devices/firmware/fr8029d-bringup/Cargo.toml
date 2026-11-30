@@ -14,8 +14,10 @@ moteframe-storage = { path = "../../../crates/moteframe-storage", optional = tru
 heapless = { version = "=0.9.3", default-features = false, optional = true }
 ble-controller = { path = "../../crates/ble-controller", version = "=0.1.0", default-features = false, optional = true }
 ble-host-trouble = { path = "../../crates/ble-host-trouble", version = "=0.1.0", default-features = false, optional = true }
+bt-hci = { version = "=0.10.0", default-features = false, optional = true }
 critical-section = { version = "=1.2.0", default-features = false, features = ["restore-state-bool"], optional = true }
 embassy-sync = { version = "=0.8.0", default-features = false, optional = true }
+embassy-time = { version = "=0.5.1", default-features = false, optional = true }
 embassy-time-driver = { version = "=0.2.2", default-features = false, features = ["tick-hz-1_000_000"], optional = true }
 moteframe-ble = { path = "../../../crates/moteframe-ble", version = "=0.2.0", default-features = false, optional = true }
 moteframe-i2c = { path = "../../../crates/moteframe-i2c", optional = true, features = ["controller"] }
@@ -45,7 +47,7 @@ ble-adv-probe = ["fr8029d-chip/radio"]
 ble-adv-cold = ["ble-adv-probe"]
 ble-adv-cold-xip = ["ble-adv-cold", "fr8029d-chip/radio-xip"]
 ble-connect-probe = ["ble-adv-cold"]
-ble-gatt-probe = ["dep:heapless", "dep:ble-controller", "dep:ble-host-trouble", "dep:embassy-sync", "dep:moteframe-ble"]
+ble-gatt-probe = ["dep:heapless", "dep:ble-controller", "dep:ble-host-trouble", "dep:bt-hci", "dep:embassy-sync", "dep:embassy-time", "dep:moteframe-ble"]
 ble-gatt-board = ["ble-connect-probe", "ble-gatt-probe", "dep:critical-section", "dep:embassy-time-driver"]
 ble-gatt-mac-probe = ["ble-gatt-probe"]
 ble-gatt-xip = ["ble-gatt-board", "ble-adv-cold-xip", "fr8029d-chip/qspi"]
