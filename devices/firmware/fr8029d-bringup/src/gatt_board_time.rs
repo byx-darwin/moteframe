@@ -210,6 +210,47 @@ mod arm {
         diagnostic(12, u32::from(pressed));
     }
 
+    #[cfg(feature = "i2c0-probe")]
+    #[inline(never)]
+    fn probe_i2c0() {
+        use fr8029d_evb::{I2C0_PINS, I2c0};
+        use moteframe_i2c::{
+            NormalAddress7,
+            controller::{Controller, ControllerError},
+        };
+
+        const I2C_PROBE_RESULT: usize = 13;
+        // SAFETY: The probe is the sole user of I2C0 and J7 PA0/PA1. The
+        // opt-in image is for a board wired with external I2C pull-ups and
+        // native USB disconnected. The probe runs before radio scheduling.
+        let mut i2c = unsafe { I2c0::new(I2C0_PINS) };
+        if i2c.recover().is_err() {
+            diagnostic(I2C_PROBE_RESULT, 1);
+            return;
+        }
+        for raw_address in [0x76, 0x77] {
+            let Ok(address) = NormalAddress7::new(raw_address) else {
+                continue;
+            };
+            let mut id = [0];
+            match i2c.write_read(address, &[0xd0], &mut id) {
+                Ok(()) => {
+                    diagnostic(
+                        I2C_PROBE_RESULT,
+                        (u32::from(raw_address) << 8) | u32::from(id[0]),
+                    );
+                    return;
+                }
+                Err(ControllerError::AddressNack) => {}
+                Err(_) => {
+                    diagnostic(I2C_PROBE_RESULT, 3);
+                    return;
+                }
+            }
+        }
+        diagnostic(I2C_PROBE_RESULT, 2);
+    }
+
     const PHASE: usize = 40;
     const WRITES: usize = 41;
     const VALUE_LOW: usize = 42;
@@ -307,6 +348,8 @@ mod arm {
         }
         diagnostic(DIAGNOSTIC_VERSION, 1);
         diagnostic(PHASE, 1);
+        #[cfg(feature = "i2c0-probe")]
+        probe_i2c0();
 
         if let Ok(address) = RandomAddress::new(GATT_ADDRESS) {
             let identity = GattIdentity {

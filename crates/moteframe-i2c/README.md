@@ -1,5 +1,7 @@
 # moteframe-i2c
 
+## Software I²C
+
 Bounded software I²C register reads over caller-supplied open-drain `Line`
 implementations and a half-cycle delay. Releasing a line must not actively drive
 it high. Finite SCL polling distinguishes invalid requests, busy SDA, NACK and
@@ -24,7 +26,7 @@ Additive APIs preserve the original `Line`, `new`, `read` and exhaustive
   returns the three resources without I/O or implicit recovery. GPIO/closure
   Debug bounds are not required by the construction error.
 
-Choose the method explicitly; no feature flag or runtime mode is required.
+Select the software read method directly in code.
 The old API does not confirm physical idle. Empty reads are rejected before I/O;
 Busy still attempts cleanup. Discard all output on error. Errors do not latch a
 fault or retry, and callers must investigate before reuse. Line operations and
@@ -33,5 +35,14 @@ observations do not qualify electrical timing, bus frequency or recovery.
 
 See the repository guide `docs/i2c-extensibility.md` for examples, ownership
 lifecycle, scope and fixed Cortex-M33 Flash/local-frame checks.
+
+## Hardware I²C
+
+Enable the `controller` feature to use `controller::Controller` with a
+board-supplied implementation. It provides synchronous `write`, `read`,
+`write_read` with a repeated START, and explicit `recover`. Operations
+use ordinary 7-bit addresses and caller-owned buffers. A backend specifies
+its length limits, timeout budget, and recovery behavior. A failed write
+may already have changed the target, so the caller decides how to retry.
 
 Runtime: no_std, no allocation, unsafe forbidden. License: Apache-2.0; see LICENSE and NOTICE.

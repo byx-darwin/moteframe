@@ -3,6 +3,8 @@
 
 #[cfg(target_arch = "arm")]
 pub use fr8029d_chip::gpio;
+#[cfg(all(feature = "i2c0", target_arch = "arm"))]
+pub use fr8029d_chip::i2c::I2c0;
 pub use fr8029d_chip::{saradc, touchkey};
 
 /// MIC1 is AC-coupled through C45/C46 to `MIC_INP`/`MIC_INN` on pins 46/47.
@@ -21,3 +23,7 @@ pub const LED_PIN: u8 = 5;
 
 /// D7 is wired from PA5 through R52 to ground.
 pub const LED_ACTIVE_HIGH: bool = true;
+
+/// J7 pin 1 is PA0 (SCL), pin 2 is PA1 (SDA). Disconnect native USB OTG.
+#[cfg(all(feature = "i2c0", target_arch = "arm"))]
+pub const I2C0_PINS: fr8029d_chip::i2c::I2c0Pins = fr8029d_chip::i2c::I2c0Pins::Pa0Pa1;

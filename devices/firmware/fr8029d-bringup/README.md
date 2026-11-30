@@ -815,3 +815,38 @@ TouchKey 固件需要 `ble-gatt-board` 入口。上述 SRAM 配置显式启用�
 两版 Flash 镜像各通过两轮 Mac 连接、20 B 带响应写入和 Notify 回显。修复版另用 J-Link 临时设置 TouchKey 下溢阈值。故障期间完成采样计数停止，恢复阈值后两版均继续采样。断样释放、单键独立校准和失效后重新消抖由离线回归覆盖。
 
 四轮 Flash 对照结束后分别恢复 SDK v0.3.6。各轮的 1 MiB 全片回读均与备份逐字节一致，最后回读写保护为 `SR1=0x7C`、`SR2=0x02`。
+
+### M4 I2C0 硬件后端
+
+`moteframe-i2c/controller` 定义可移植的读、写、重复起始读写和总线恢复接口。
+`fr8029d-chip/i2c0` 实现 I²C0 寄存器访问，`fr8029d-evb/i2c0` 提供 J7 的板级接线。
+J7-1 为 PA0/SCL，J7-2 为 PA1/SDA，两端共地并用匹配板端电压的外部上拉。
+PA0/PA1 与原生 USB OTG 共用，启用探针前断开原生 USB 数据连接。
+
+后端使用标称 100 kHz、普通 7 位地址，每个读写阶段支持 1～256 B。
+一次事务共用 60 ms 硬件计数预算，计数停滞时还有轮询次数上限。
+超时后释放线路，调用方显式恢复总线再尝试新事务。恢复时对卡住的 SDA 最多发 9 个 SCL 脉冲，
+释放后生成 STOP。若仍不能恢复，两线保持释放并允许之后再次尝试恢复。[NXP I²C Bus Clear，§3.1.16](https://www.nxp.com/docs/en/user-guide/UM10204.pdf)
+
+从本目录构建裸机和 FreeRTOS 的 Flash 探针。
+
+```sh
+cargo build --locked --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-adv --features i2c0-probe
+cargo build --locked --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-adv --features i2c0-probe,ble-gatt-freertos
+```
+
+开关默认关闭。探针在 BLE 调度启动前尝试恢复总线，并对 BME280 的 `0x76`、`0x77` 地址读取
+`0xD0` 识别寄存器。通过 SRAM 诊断区的第 13 个索引（`__diagnostics_start + 0x34`）回读结果。
+预期 BME280 为 `0x7660` 或 `0x7760`，其中高字节是 7 位地址，低字节是芯片 ID。
+`1` 表示恢复失败，`2` 表示两地址均无应答，`3` 表示其他传输错误。FreeRTOS 探针在应用任务内运行。
+
+| Flash 镜像 | 载荷（关 → 开） | 静态 RAM | 栈预留合计 |
+| --- | ---: | ---: | ---: |
+| 裸机 | 65,880 → 67,528 B（+1,648 B） | 600 B | 22,272 B |
+| FreeRTOS | 68,984 → 70,624 B（+1,640 B） | 944 B | 19,200 B |
+
+对照使用相同的事件驱动紧凑 Flash 配置，沿用原链接预算。静态 RAM 和栈预留的增量均为 0 B，运行栈水位待上板测量。
+
+离线模型覆盖单独读写、重复起始、首尾阶段超时、计数回绕和停滞、NACK、仲裁丢失、SDA 恢复和 SCL 持续拉低。
+地址无应答后的单独 STOP 以总线恢复空闲为准，模型也覆盖该命令无完整事务完成标志的情形。
+外接模块到货后再核对实际波形、寄存器读写及断线重接。BLE 活跃时持续采集也留待模块到货后验证。

@@ -40,6 +40,12 @@ jobs:
           cargo build --locked --release --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --target thumbv8m.main-none-eabi --features ble-gatt-freertos,ble-gatt-xip --bin fr8029d-ble-adv
           cargo build --locked --release --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --target thumbv8m.main-none-eabi --features ble-gatt-freertos,ble-gatt-xip,ble-gatt-event-driven,ble-gatt-dle --bin fr8029d-ble-adv
           cargo build --locked --release --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --target thumbv8m.main-none-eabi --features ble-gatt-freertos,ble-gatt-xip,ble-gatt-dle --bin fr8029d-ble-adv
+      - name: Build FR8029D I2C0 probe for both runtimes
+        working-directory: devices/firmware/fr8029d-bringup
+        run: |
+          for features in i2c0-probe i2c0-probe,ble-gatt-freertos; do
+            cargo build --locked --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-adv --features "$features"
+          done
       - name: Test MIC1 scheduling and build both Flash images
         working-directory: devices/firmware/fr8029d-bringup
         run: |

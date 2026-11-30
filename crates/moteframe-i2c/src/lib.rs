@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // See LICENSE and NOTICE for license and source attribution.
 
-//! Bounded open-drain pointer reads. No controller payload writes or updater API.
+//! Bounded open-drain pointer reads and an optional hardware controller interface.
 #![no_std]
 #![forbid(unsafe_code)]
 
 mod checked;
+#[cfg(feature = "controller")]
+pub mod controller;
 mod resources;
 pub use checked::CheckedReadError;
 pub use resources::{InitError, NormalAddress7};

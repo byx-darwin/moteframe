@@ -1,0 +1,367 @@
+//! FR8029D I²C0 controller and open-drain bus recovery.
+
+use moteframe_i2c::{
+    NormalAddress7,
+    controller::{Controller, ControllerError},
+};
+
+#[cfg(target_arch = "arm")]
+mod hardware;
+#[cfg(target_arch = "arm")]
+pub use hardware::{I2c0, I2c0Pins};
+
+#[cfg(test)]
+mod tests;
+
+/// Maximum payload bytes in each phase of a transaction.
+pub const MAX_PHASE_BYTES: usize = 256;
+
+/// Shared hardware-counter budget for a complete transfer or recovery.
+pub const TIMEOUT_US: u32 = 60_000;
+const MAX_POLLS: u32 = 1_000_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Register {
+    Status = 0x18,
+    Address = 0x1c,
+    Data = 0x20,
+    Control = 0x24,
+    Command = 0x28,
+}
+
+const FIFO_EMPTY: u32 = 1;
+const FIFO_FULL: u32 = 2;
+const ADDRESS_HIT: u32 = 1 << 3;
+const ARBITRATION_LOST: u32 = 1 << 4;
+const COMPLETE: u32 = 1 << 9;
+const ACK: u32 = 1 << 10;
+const BUS_BUSY: u32 = 1 << 11;
+const BUS_LINES_HIGH: u32 = (1 << 13) | (1 << 14);
+const ADDRESS_SENT: u32 = 1 << 15;
+const EVENTS: u32 = ADDRESS_HIT | COMPLETE | ADDRESS_SENT | (0xf << 5);
+
+const START_ADDRESS_DATA: u32 = (1 << 12) | (1 << 11) | (1 << 10);
+const STOP: u32 = 1 << 9;
+const RECEIVE: u32 = 1 << 8;
+const TRANSACTION: u32 = 1;
+const RESET_FIFO: u32 = 4;
+const RESET: u32 = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Line {
+    Scl = 1,
+    Sda = 2,
+}
+
+trait Bus {
+    fn read(&mut self, register: Register) -> u32;
+    fn write(&mut self, register: Register, value: u32);
+    fn now_us(&mut self) -> u32;
+    fn select_gpio(&mut self);
+    fn select_controller(&mut self);
+    fn high(&mut self, line: Line) -> bool;
+    fn pull_low(&mut self, line: Line, low: bool);
+}
+
+struct Engine<B> {
+    bus: B,
+    recovery_required: bool,
+}
+
+struct Budget {
+    start: u32,
+    polls_left: u32,
+}
+
+impl Budget {
+    fn new(bus: &mut impl Bus) -> Self {
+        Self {
+            start: bus.now_us(),
+            polls_left: MAX_POLLS,
+        }
+    }
+
+    fn tick(&mut self, bus: &mut impl Bus) -> Result<u32, ControllerError> {
+        if self.polls_left == 0 {
+            return Err(ControllerError::Timeout);
+        }
+        self.polls_left -= 1;
+        let now = bus.now_us();
+        if now.wrapping_sub(self.start) >= TIMEOUT_US {
+            return Err(ControllerError::Timeout);
+        }
+        Ok(now)
+    }
+
+    fn settle(&mut self, bus: &mut impl Bus) -> Result<(), ControllerError> {
+        let start = self.tick(bus)?;
+        while self.tick(bus)?.wrapping_sub(start) < 5 {}
+        Ok(())
+    }
+}
+
+enum Phase<'a> {
+    Write(&'a [u8]),
+    Read(&'a mut [u8]),
+}
+
+impl<B: Bus> Engine<B> {
+    fn new(bus: B) -> Self {
+        Self {
+            bus,
+            recovery_required: false,
+        }
+    }
+
+    fn status(&mut self, budget: &mut Budget) -> Result<u32, ControllerError> {
+        budget.tick(&mut self.bus)?;
+        let status = self.bus.read(Register::Status);
+        if status & ARBITRATION_LOST != 0 {
+            return Err(ControllerError::ArbitrationLost);
+        }
+        Ok(status)
+    }
+
+    fn wait_status(&mut self, budget: &mut Budget, mask: u32) -> Result<u32, ControllerError> {
+        loop {
+            let status = self.status(budget)?;
+            if status & mask != 0 {
+                return Ok(status);
+            }
+        }
+    }
+
+    fn wait_idle(&mut self, budget: &mut Budget) -> Result<(), ControllerError> {
+        loop {
+            if self.status(budget)? & (BUS_BUSY | BUS_LINES_HIGH) == BUS_LINES_HIGH {
+                return Ok(());
+            }
+        }
+    }
+
+    fn abort(&mut self) {
+        self.bus.write(Register::Command, RESET);
+        self.bus.select_gpio();
+        self.recovery_required = true;
+    }
+
+    fn transfer(
+        &mut self,
+        address: NormalAddress7,
+        first: Phase<'_>,
+        read_after_write: Option<&mut [u8]>,
+    ) -> Result<(), ControllerError> {
+        let valid = |len| (1..=MAX_PHASE_BYTES).contains(&len);
+        let first_len = match &first {
+            Phase::Write(bytes) => bytes.len(),
+            Phase::Read(bytes) => bytes.len(),
+        };
+        if !valid(first_len)
+            || read_after_write
+                .as_ref()
+                .is_some_and(|bytes| !valid(bytes.len()))
+        {
+            return Err(ControllerError::InvalidLength);
+        }
+        if self.recovery_required {
+            return Err(ControllerError::RecoveryRequired);
+        }
+        let mut budget = Budget::new(&mut self.bus);
+        let result = self.transact(address, first, read_after_write, &mut budget);
+        if matches!(
+            result,
+            Err(ControllerError::Timeout
+                | ControllerError::ArbitrationLost
+                | ControllerError::IncompleteRead)
+        ) {
+            self.abort();
+        }
+        result
+    }
+
+    fn transact(
+        &mut self,
+        address: NormalAddress7,
+        first: Phase<'_>,
+        read_after_write: Option<&mut [u8]>,
+        budget: &mut Budget,
+    ) -> Result<(), ControllerError> {
+        self.wait_idle(budget)?;
+        self.bus.write(Register::Command, RESET_FIFO);
+        self.bus.write(Register::Address, u32::from(address.get()));
+        self.run_phase(first, read_after_write.is_none(), budget)?;
+        if let Some(read) = read_after_write {
+            self.run_phase(Phase::Read(read), true, budget)?;
+        }
+        self.wait_idle(budget)
+    }
+
+    fn run_phase(
+        &mut self,
+        phase: Phase<'_>,
+        stop: bool,
+        budget: &mut Budget,
+    ) -> Result<(), ControllerError> {
+        let (direction, length) = match &phase {
+            Phase::Write(data) => (0, data.len()),
+            Phase::Read(data) => (RECEIVE, data.len()),
+        };
+        // SDK v0.3.6 places the length and residual byte count in bits 31:16.
+        let control = START_ADDRESS_DATA | direction | ((length as u32) << 16);
+        self.bus.write(Register::Status, EVENTS);
+        self.bus
+            .write(Register::Control, control | if stop { STOP } else { 0 });
+        self.bus.write(Register::Command, TRANSACTION);
+
+        let status = self.wait_status(budget, ADDRESS_SENT)?;
+        if status & ADDRESS_HIT == 0 {
+            return self.end_nack(stop, budget, ControllerError::AddressNack);
+        }
+        self.bus.write(Register::Status, ADDRESS_SENT | ADDRESS_HIT);
+
+        match phase {
+            Phase::Write(data) => self.send(data, stop, budget),
+            Phase::Read(data) => self.receive(data, budget),
+        }
+    }
+
+    fn send(
+        &mut self,
+        data: &[u8],
+        stop: bool,
+        budget: &mut Budget,
+    ) -> Result<(), ControllerError> {
+        for &byte in data {
+            loop {
+                let status = self.status(budget)?;
+                if status & COMPLETE != 0 {
+                    return self.end_nack(stop, budget, ControllerError::DataNack);
+                }
+                if status & FIFO_FULL == 0 {
+                    self.bus.write(Register::Data, u32::from(byte));
+                    break;
+                }
+            }
+        }
+        let status = self.wait_status(budget, COMPLETE)?;
+        if status & ACK == 0 || self.bus.read(Register::Control) >> 16 != 0 {
+            return self.end_nack(stop, budget, ControllerError::DataNack);
+        }
+        Ok(())
+    }
+
+    fn receive(&mut self, data: &mut [u8], budget: &mut Budget) -> Result<(), ControllerError> {
+        for byte in data {
+            loop {
+                let status = self.status(budget)?;
+                if status & FIFO_EMPTY == 0 {
+                    *byte = self.bus.read(Register::Data) as u8;
+                    break;
+                }
+                if status & COMPLETE != 0 {
+                    return Err(ControllerError::IncompleteRead);
+                }
+            }
+        }
+        let status = self.wait_status(budget, COMPLETE)?;
+        if status & FIFO_EMPTY == 0 || self.bus.read(Register::Control) >> 16 != 0 {
+            return Err(ControllerError::IncompleteRead);
+        }
+        Ok(())
+    }
+
+    fn end_nack(
+        &mut self,
+        stop: bool,
+        budget: &mut Budget,
+        error: ControllerError,
+    ) -> Result<(), ControllerError> {
+        if !stop {
+            self.bus.write(Register::Status, EVENTS);
+            self.bus.write(Register::Control, STOP);
+            self.bus.write(Register::Command, TRANSACTION);
+        }
+        // SDK v0.3.6 uses bus idle after a STOP-only command. The controller
+        // need not report a full START-to-STOP completion for that command.
+        self.wait_idle(budget)?;
+        Err(error)
+    }
+
+    fn wait_scl(&mut self, budget: &mut Budget) -> Result<(), ControllerError> {
+        loop {
+            budget
+                .tick(&mut self.bus)
+                .map_err(|_| ControllerError::BusStuck)?;
+            if self.bus.high(Line::Scl) {
+                return Ok(());
+            }
+        }
+    }
+
+    fn clear_bus(&mut self, budget: &mut Budget) -> Result<(), ControllerError> {
+        self.wait_scl(budget)?;
+        if self.bus.high(Line::Sda) {
+            return Ok(());
+        }
+        for _ in 0..9 {
+            self.bus.pull_low(Line::Scl, true);
+            budget.settle(&mut self.bus)?;
+            self.bus.pull_low(Line::Scl, false);
+            self.wait_scl(budget)?;
+            budget.settle(&mut self.bus)?;
+            if self.bus.high(Line::Sda) {
+                // Set up STOP with SCL low so pulling SDA down cannot make START.
+                self.bus.pull_low(Line::Scl, true);
+                budget.settle(&mut self.bus)?;
+                self.bus.pull_low(Line::Sda, true);
+                budget.settle(&mut self.bus)?;
+                self.bus.pull_low(Line::Scl, false);
+                self.wait_scl(budget)?;
+                budget.settle(&mut self.bus)?;
+                self.bus.pull_low(Line::Sda, false);
+                budget.settle(&mut self.bus)?;
+                return if self.bus.high(Line::Sda) && self.bus.high(Line::Scl) {
+                    Ok(())
+                } else {
+                    Err(ControllerError::BusStuck)
+                };
+            }
+        }
+        Err(ControllerError::BusStuck)
+    }
+}
+
+impl<B: Bus> Controller for Engine<B> {
+    fn write(&mut self, address: NormalAddress7, data: &[u8]) -> Result<(), ControllerError> {
+        self.transfer(address, Phase::Write(data), None)
+    }
+
+    fn read(&mut self, address: NormalAddress7, data: &mut [u8]) -> Result<(), ControllerError> {
+        self.transfer(address, Phase::Read(data), None)
+    }
+
+    fn write_read(
+        &mut self,
+        address: NormalAddress7,
+        write: &[u8],
+        read: &mut [u8],
+    ) -> Result<(), ControllerError> {
+        self.transfer(address, Phase::Write(write), Some(read))
+    }
+
+    fn recover(&mut self) -> Result<(), ControllerError> {
+        self.abort();
+        let mut budget = Budget::new(&mut self.bus);
+        if let Err(error) = self.clear_bus(&mut budget) {
+            self.bus.select_gpio();
+            return Err(error);
+        }
+        self.bus.select_controller();
+        if let Err(error) = self.wait_idle(&mut budget) {
+            self.abort();
+            return Err(error);
+        }
+        self.recovery_required = false;
+        Ok(())
+    }
+}

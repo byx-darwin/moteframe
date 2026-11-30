@@ -1,0 +1,319 @@
+extern crate std;
+
+use self::std::{vec, vec::Vec};
+use super::*;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Fault {
+    #[default]
+    None,
+    AddressNack,
+    FinalDataNack,
+    ArbitrationLost,
+    StallAddress,
+    StallData,
+    StallStop,
+    ShortRead,
+}
+
+#[derive(Default)]
+struct Model {
+    now: u32,
+    freeze_clock: bool,
+    address: u32,
+    control: u32,
+    status: u32,
+    remaining: u32,
+    writes: Vec<u32>,
+    phases: Vec<u32>,
+    resets: usize,
+    fault: Fault,
+    gpio: bool,
+    driven_low: u8,
+    sda_release_after: u8,
+    scl_stuck: bool,
+    pulses: u8,
+    edges: Vec<(Line, bool)>,
+}
+
+impl Bus for Model {
+    fn read(&mut self, register: Register) -> u32 {
+        match register {
+            Register::Status => {
+                let scl = u32::from(self.high(Line::Scl)) << 13;
+                let sda = u32::from(self.high(Line::Sda)) << 14;
+                self.status | scl | sda
+            }
+            Register::Control => self.remaining << 16,
+            Register::Data => {
+                self.remaining -= 1;
+                if self.remaining == 0 {
+                    self.status |= FIFO_EMPTY;
+                }
+                0x60 + self.remaining
+            }
+            other => panic!("unexpected read: {other:?}"),
+        }
+    }
+
+    fn write(&mut self, register: Register, value: u32) {
+        match register {
+            Register::Address => self.address = value,
+            Register::Control => self.control = value,
+            Register::Status => self.status &= !value,
+            Register::Data => {
+                self.writes.push(value);
+                self.remaining -= 1;
+                if self.remaining == 0 {
+                    self.status |= COMPLETE;
+                    if self.fault != Fault::FinalDataNack {
+                        self.status |= ACK;
+                    }
+                    if self.control & STOP != 0 && self.fault != Fault::StallStop {
+                        self.status &= !BUS_BUSY;
+                    }
+                }
+            }
+            Register::Command => match value {
+                TRANSACTION => {
+                    self.phases.push(self.control);
+                    self.remaining = self.control >> 16;
+                    self.status = match self.fault {
+                        Fault::StallAddress => BUS_BUSY,
+                        Fault::ArbitrationLost => ARBITRATION_LOST | COMPLETE | ADDRESS_SENT,
+                        _ if self.control == STOP => 0,
+                        Fault::AddressNack => {
+                            ADDRESS_SENT
+                                | COMPLETE
+                                | if self.control & STOP == 0 {
+                                    BUS_BUSY
+                                } else {
+                                    0
+                                }
+                        }
+                        Fault::StallData => ADDRESS_SENT | ADDRESS_HIT | BUS_BUSY | FIFO_FULL,
+                        Fault::ShortRead => ADDRESS_SENT | ADDRESS_HIT | COMPLETE | FIFO_EMPTY,
+                        _ if self.control & RECEIVE != 0 => ADDRESS_SENT | ADDRESS_HIT | COMPLETE,
+                        _ => ADDRESS_SENT | ADDRESS_HIT | BUS_BUSY,
+                    };
+                }
+                RESET => {
+                    self.status = 0;
+                    self.resets += 1;
+                }
+                RESET_FIFO => {}
+                _ => panic!("unexpected command"),
+            },
+        }
+    }
+
+    fn now_us(&mut self) -> u32 {
+        if !self.freeze_clock {
+            self.now = self.now.wrapping_add(1);
+        }
+        self.now
+    }
+
+    fn select_gpio(&mut self) {
+        self.gpio = true;
+        self.driven_low = 0;
+    }
+
+    fn select_controller(&mut self) {
+        self.gpio = false;
+    }
+
+    fn high(&mut self, line: Line) -> bool {
+        if self.driven_low & line as u8 != 0 {
+            return false;
+        }
+        match line {
+            Line::Scl => !self.scl_stuck,
+            Line::Sda => self.pulses >= self.sda_release_after,
+        }
+    }
+
+    fn pull_low(&mut self, line: Line, low: bool) {
+        assert!(self.gpio);
+        self.edges.push((line, low));
+        if low {
+            self.driven_low |= line as u8;
+        } else {
+            if line == Line::Scl && self.driven_low & line as u8 != 0 && !self.scl_stuck {
+                self.pulses += 1;
+            }
+            self.driven_low &= !(line as u8);
+        }
+    }
+}
+
+fn address() -> NormalAddress7 {
+    NormalAddress7::new(0x76).unwrap()
+}
+
+#[test]
+fn writes_reads_and_issues_repeated_start_without_intermediate_stop() {
+    let mut i2c = Engine::new(Model::default());
+    i2c.write(address(), &[0x10, 0x2a]).unwrap();
+    assert_eq!(i2c.bus.address, 0x76);
+    assert_eq!(i2c.bus.writes, [0x10, 0x2a]);
+
+    let mut data = [0; 2];
+    i2c.read(address(), &mut data).unwrap();
+    assert_eq!(data, [0x61, 0x60]);
+    i2c.write_read(address(), &[0xd0], &mut data).unwrap();
+    assert_eq!(data, [0x61, 0x60]);
+    assert_eq!(
+        i2c.bus.phases,
+        [
+            (2 << 16) | START_ADDRESS_DATA | STOP,
+            (2 << 16) | START_ADDRESS_DATA | RECEIVE | STOP,
+            (1 << 16) | START_ADDRESS_DATA,
+            (2 << 16) | START_ADDRESS_DATA | RECEIVE | STOP,
+        ],
+    );
+    assert_eq!(i2c.bus.writes, [0x10, 0x2a, 0xd0]);
+}
+
+#[test]
+fn validates_both_phases_before_sending_and_accepts_maximum_length() {
+    let mut i2c = Engine::new(Model::default());
+    assert_eq!(
+        i2c.write(address(), &[]),
+        Err(ControllerError::InvalidLength)
+    );
+    assert_eq!(
+        i2c.write_read(address(), &[0x10], &mut [0; MAX_PHASE_BYTES + 1]),
+        Err(ControllerError::InvalidLength)
+    );
+    assert!(i2c.bus.phases.is_empty());
+    i2c.write(address(), &[0x5a; MAX_PHASE_BYTES]).unwrap();
+    assert_eq!(i2c.bus.writes, vec![0x5a; MAX_PHASE_BYTES]);
+}
+
+#[test]
+fn nack_stops_the_bus_and_allows_a_fresh_transfer() {
+    let mut i2c = Engine::new(Model {
+        fault: Fault::AddressNack,
+        ..Model::default()
+    });
+    assert_eq!(
+        i2c.write_read(address(), &[0xd0], &mut [0; 1]),
+        Err(ControllerError::AddressNack)
+    );
+    assert_eq!(i2c.bus.phases, [(1 << 16) | START_ADDRESS_DATA, STOP]);
+    assert!(i2c.bus.writes.is_empty());
+    i2c.bus.fault = Fault::FinalDataNack;
+    assert_eq!(
+        i2c.write(address(), &[0x11]),
+        Err(ControllerError::DataNack)
+    );
+    i2c.bus.fault = Fault::None;
+    i2c.write(address(), &[0x22]).unwrap();
+    assert_eq!(i2c.bus.writes, [0x11, 0x22]);
+}
+
+#[test]
+fn transfer_timeouts_are_bounded_across_wrap_and_require_explicit_recovery() {
+    for fault in [Fault::StallAddress, Fault::StallData, Fault::StallStop] {
+        let mut i2c = Engine::new(Model {
+            now: u32::MAX - 4,
+            fault,
+            ..Model::default()
+        });
+        assert_eq!(i2c.write(address(), &[1]), Err(ControllerError::Timeout));
+        assert!(i2c.bus.now < TIMEOUT_US + 10);
+        assert_eq!(i2c.bus.resets, 1);
+        assert!(i2c.bus.gpio);
+        assert_eq!(i2c.bus.driven_low, 0);
+        assert_eq!(
+            i2c.write(address(), &[2]),
+            Err(ControllerError::RecoveryRequired)
+        );
+        assert_eq!(i2c.bus.phases.len(), 1);
+        i2c.recover().unwrap();
+        assert!(i2c.bus.edges.is_empty());
+        i2c.bus.fault = Fault::None;
+        i2c.write(address(), &[3]).unwrap();
+    }
+}
+
+#[test]
+fn frozen_timebase_still_times_out() {
+    let mut i2c = Engine::new(Model {
+        freeze_clock: true,
+        fault: Fault::StallAddress,
+        ..Model::default()
+    });
+    assert_eq!(i2c.write(address(), &[1]), Err(ControllerError::Timeout));
+}
+
+#[test]
+fn short_read_and_arbitration_are_reported_without_replaying_or_driving_stop() {
+    let mut i2c = Engine::new(Model {
+        fault: Fault::ShortRead,
+        ..Model::default()
+    });
+    assert_eq!(
+        i2c.read(address(), &mut [0; 1]),
+        Err(ControllerError::IncompleteRead)
+    );
+    i2c.recover().unwrap();
+    i2c.bus.fault = Fault::ArbitrationLost;
+    assert_eq!(
+        i2c.write(address(), &[1]),
+        Err(ControllerError::ArbitrationLost)
+    );
+    assert_eq!(i2c.bus.phases.len(), 2);
+    assert!(i2c.bus.writes.is_empty());
+    assert!(i2c.bus.edges.is_empty());
+}
+
+#[test]
+fn recovery_clocks_stuck_data_then_issues_an_open_drain_stop() {
+    let mut i2c = Engine::new(Model {
+        sda_release_after: 3,
+        ..Model::default()
+    });
+    assert_eq!(
+        i2c.read(address(), &mut [0; 1]),
+        Err(ControllerError::Timeout)
+    );
+    assert!(i2c.bus.phases.is_empty());
+    i2c.recover().unwrap();
+    assert!(!i2c.bus.gpio);
+    assert_eq!(i2c.bus.edges.len(), 10);
+    assert_eq!(
+        &i2c.bus.edges[6..],
+        &[
+            (Line::Scl, true),
+            (Line::Sda, true),
+            (Line::Scl, false),
+            (Line::Sda, false)
+        ]
+    );
+    i2c.read(address(), &mut [0; 1]).unwrap();
+}
+
+#[test]
+fn recovery_leaves_stranded_lines_released_and_can_be_retried() {
+    let mut i2c = Engine::new(Model {
+        sda_release_after: 10,
+        ..Model::default()
+    });
+    assert_eq!(i2c.recover(), Err(ControllerError::BusStuck));
+    assert_eq!(i2c.bus.pulses, 9);
+    assert_eq!(i2c.bus.driven_low, 0);
+    i2c.bus.scl_stuck = true;
+    assert_eq!(i2c.recover(), Err(ControllerError::BusStuck));
+    assert_eq!(i2c.bus.pulses, 9);
+    assert!(i2c.bus.gpio);
+    assert_eq!(
+        i2c.write(address(), &[1]),
+        Err(ControllerError::RecoveryRequired)
+    );
+    i2c.bus.scl_stuck = false;
+    i2c.bus.sda_release_after = 0;
+    i2c.recover().unwrap();
+    i2c.write(address(), &[1]).unwrap();
+}

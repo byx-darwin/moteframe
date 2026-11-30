@@ -1,6 +1,6 @@
 [package]
 name = "moteframe-i2c"
-description = "Bounded open-drain software I2C register reads"
+description = "Bounded software I2C reads and an optional hardware controller interface"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 readme = "README.md"
+
+[features]
+controller = []
 
 [lints]
 workspace = true

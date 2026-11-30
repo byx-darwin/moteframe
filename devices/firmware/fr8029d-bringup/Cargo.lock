@@ -236,6 +236,7 @@ dependencies = [
  "fr8029d-evb",
  "heapless",
  "moteframe-ble",
+ "moteframe-i2c",
  "moteframe-storage",
  "sha2",
 ]
@@ -246,6 +247,7 @@ version = "0.1.0"
 dependencies = [
  "critical-section",
  "fr802x-common",
+ "moteframe-i2c",
 ]
 
 [[package]]
@@ -392,6 +394,10 @@ version = "0.2.0"
 dependencies = [
  "embedded-hal 1.0.0",
 ]
+
+[[package]]
+name = "moteframe-i2c"
+version = "0.2.0"
 
 [[package]]
 name = "moteframe-storage"

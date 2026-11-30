@@ -21,7 +21,7 @@ MoteFrame 通用 crate 的 Cargo 版本为 `0.2.0`，保持 `publish = false`；
 | [moteframe-core](crates/moteframe-core/README.md) | `Display::Color`、几何、GPIO／延时／`ReadAt`、HAL 桥接与共享 SPI 资源取回 |
 | [moteframe-display](crates/moteframe-display/README.md) | 通用 DCS 地址窗口、RGB565 分块写入，独立和共享 SPI 传输 |
 | [moteframe-ui](crates/moteframe-ui/README.md) | 类型化绘图与配置、可选布局／刷新／差分／节流、资源版本和恢复 |
-| [moteframe-i2c](crates/moteframe-i2c/README.md) | 有限时钟等待的开漏 I²C 指针读取、普通地址校验、可选 STOP 检查与资源取回 |
+| [moteframe-i2c](crates/moteframe-i2c/README.md) | 软件 I²C 指针读取、STOP 检查与资源取回，可选硬件控制器接口 |
 | [moteframe-storage](crates/moteframe-storage/README.md) | 基于 `ReadAt` 的切片数据源、借用适配与有界只读范围视图 |
 | [moteframe-ble](crates/moteframe-ble/README.md) | 通知容量／目标校验、后端入队边界和完整接收写的单槽缓冲 |
 | [moteframe-assets](crates/moteframe-assets/README.md) | 使用调用方 reader／scratch 的多颜色 raster 和字形解码 |
@@ -32,7 +32,7 @@ application + board adapters (separate from the portable crates)
   ├── moteframe-ui ────────── embedded-graphics
   │       └── moteframe-core ── embedded-hal
   ├── moteframe-display ─────── moteframe-core + embedded-hal + embedded-graphics-core
-  ├── moteframe-i2c ─────────── caller-supplied open-drain pins + delay
+  ├── moteframe-i2c ─────────── open-drain pins + delay or a board controller
   ├── moteframe-storage ─────── moteframe-core::ReadAt
   ├── moteframe-ble ─────────── caller-supplied GATT notification backend
   ├── moteframe-assets ──────── moteframe-core::ReadAt + embedded-graphics-core
@@ -77,11 +77,14 @@ flush，保留首错；它包装 SPI 总线，不包装已自行管理 CS 的 `S
 共享总线新增 `try_device`，失败时返还原 CS；显式资源取回与重建流程见
 [core 扩展与资源核算](docs/core-extensibility.md)。
 
-I²C 新接入可使用 `NormalAddress7`（`0x08..=0x77`）和 `read_checked`，在指针阶段和
+软件 I²C 接入可使用 `NormalAddress7`（`0x08..=0x77`）和 `read_checked`，在指针阶段和
 最终阶段 STOP 后额外检查实际 SCL／SDA。原 `read` 保持 STOP 分隔和输出释放语义；
 `read_normal` 只增加普通地址约束。`try_new` 失败保留引脚／延时，`into_parts` 无 I/O
 取回资源。通过调用的方法选择能力，无需新增 feature 开关。使用示例、错误处理、
 有限等待义务及实测 Flash／局部栈帧见 [I²C 扩展与资源成本](docs/i2c-extensibility.md)。
+
+硬件 I²C 打开 `moteframe-i2c/controller`，由板级后端提供 `write`、`read`、重复起始的
+`write_read` 和显式 `recover`。FR8029D 的接线与验证状态见 [I²C0 构建与验收](devices/firmware/fr8029d-bringup/README.md#m4-i2c0-硬件后端)。
 
 SPI 适配必须在返回前完成实际传输、提供有限等待并如实返回错误；底层使用 DMA
 时也须满足同步完成约定。芯片、屏幕和接线的具体电气行为由设备工程验证。

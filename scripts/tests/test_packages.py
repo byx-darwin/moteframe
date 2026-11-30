@@ -20,7 +20,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(MODULE.validate_package("moteframe-core", self.files), [])
 
     def test_should_accept_i2c_extensions_and_maintained_fault_tests(self):
-        files = ["Cargo.toml", "Cargo.lock", "README.md", "LICENSE", "NOTICE", "src/lib.rs", "src/resources.rs", "src/checked.rs", "tests/read.rs", "tests/extensions.rs", "tests/wire.rs"]
+        files = ["Cargo.toml", "Cargo.lock", "README.md", "LICENSE", "NOTICE", "src/lib.rs", "src/resources.rs", "src/checked.rs", "src/controller.rs", "tests/read.rs", "tests/extensions.rs", "tests/wire.rs"]
         self.assertEqual(MODULE.validate_package("moteframe-i2c", files), [])
 
     def test_should_accept_portable_storage_and_ble_packages(self):

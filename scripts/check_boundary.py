@@ -23,7 +23,7 @@ RUST_FILES = {
         "examples/config_memory.rs", "src/configuration.rs", "src/resources.rs", "src/session.rs", "src/pacing.rs", "examples/offline.rs", "examples/memory.rs",
     },
     "moteframe-display": {"src/lib.rs", "src/spi.rs", "src/shared.rs", "tests/recovery.rs", "tests/shared.rs", "tests/spi.rs", "tests/stream.rs"},
-    "moteframe-i2c": {"src/lib.rs", "src/resources.rs", "src/checked.rs", "tests/read.rs", "tests/extensions.rs", "tests/wire.rs"},
+    "moteframe-i2c": {"src/lib.rs", "src/resources.rs", "src/checked.rs", "src/controller.rs", "tests/read.rs", "tests/extensions.rs", "tests/wire.rs"},
     "moteframe-storage": {
         "src/lib.rs", "src/deferred.rs", "src/snapshot.rs", "src/write.rs",
         "tests/read.rs", "tests/debug.rs", "tests/deferred.rs", "tests/snapshot.rs",
@@ -96,6 +96,9 @@ DEVICE_TOP_LEVEL = {
     "devices/chips/freqchip/fr802x/common/src/timer0.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/radio/records.rs",
     "devices/chips/freqchip/fr802x/fr8029d/Cargo.toml",
+    "devices/chips/freqchip/fr802x/fr8029d/src/i2c.rs",
+    "devices/chips/freqchip/fr802x/fr8029d/src/i2c/hardware.rs",
+    "devices/chips/freqchip/fr802x/fr8029d/src/i2c/tests.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/lib.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/saradc.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/qspi.rs",

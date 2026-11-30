@@ -8,8 +8,10 @@ publish.workspace = true
 [dependencies]
 critical-section = { workspace = true }
 fr802x-common = { path = "../common" }
+moteframe-i2c = { path = "../../../../../crates/moteframe-i2c", optional = true, features = ["controller"] }
 
 [features]
+i2c0 = ["dep:moteframe-i2c"]
 qspi = []
 radio = []
 radio-xip = ["radio"]

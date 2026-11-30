@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 POLICY = Path(__file__).resolve().parent / 'build-context-migrations.json'
-POLICY_SHA256 = 'b57fc41afba0479c24cc166da3924ff09c617c2ee3a5252670ccd0003d699759'
+POLICY_SHA256 = '3556ef33b29fe46393f1f5af551ab80568e4c26457d2b1b8eaf78ab1be9884e1'
 
 
 def load_policy(path=POLICY, expected_hash=None):
