@@ -6,5 +6,7 @@
 pub mod gpio;
 #[cfg(target_arch = "arm")]
 pub mod pmu;
+#[cfg(target_arch = "arm")]
+pub mod pwm;
 pub mod timer0;
 pub mod touchkey;

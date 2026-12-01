@@ -9,9 +9,10 @@ __boot_slots = DEFINED(__boot_slot_start);
 __bare_gatt_sram = !__rtos && __gatt_sram;
 __event_rtos_sram = __gatt_sram && __gatt_event && __rtos;
 /* SDK v0.3.6 starts application SRAM at 0x20001818. Keep the ROM area
-   and align our SRAM-only layout to the next vector boundary. */
+   and move the optional M4 image by aligned blocks while preserving stack capacities. */
 __sram_shift = __gatt_sram && DEFINED(__gatt_dle) ? 0x1600 :
-    (__event_rtos_sram && DEFINED(__gatt_mic1) ? 0x400 : 0);
+    (__gatt_sram && DEFINED(__gatt_m4) ? (__rtos ? 0xc00 : 0xa00) :
+    (__event_rtos_sram && DEFINED(__gatt_mic1) ? 0x400 : 0));
 __pool_space = DEFINED(__gatt_dle) && !__bare_gatt_sram ? 0x600 : 0;
 /* Preserve the 512-byte MSP and diagnostics below the aligned event image. */
 __rtos_event_image = DEFINED(__gatt_dle) ? 0x20006e00 : 0x20007000;
