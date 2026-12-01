@@ -1,6 +1,7 @@
 //! MIC1 acquisition state used by the single foreground BLE runner.
 #[cfg(test)]
 use crate::MIC1;
+use crate::capture_buffer::CaptureBuffer;
 use crate::mic_config;
 #[cfg(test)]
 use crate::mic1;
@@ -11,45 +12,18 @@ use fr8029d_evb::MIC1;
 #[cfg(not(test))]
 use fr8029d_evb::saradc as mic1;
 
-const CAPACITY: usize = 32;
 struct Capture {
     running: bool,
-    samples: [u16; CAPACITY],
-    raw: u32,
-    produced: u32,
-    dropped: u32,
+    buffer: CaptureBuffer,
     full_polls: u32,
-    queued: u8,
-    skip: u16,
 }
 
 impl Capture {
     const fn new() -> Self {
         Self {
             running: false,
-            samples: [0; CAPACITY],
-            raw: 0,
-            produced: 0,
-            dropped: 0,
+            buffer: CaptureBuffer::new(),
             full_polls: 0,
-            queued: 0,
-            skip: 0,
-        }
-    }
-
-    fn push(&mut self, value: u16, divisor: u16) {
-        self.raw = self.raw.wrapping_add(1);
-        if self.skip > 0 {
-            self.skip -= 1;
-            return;
-        }
-        self.skip = divisor - 1;
-        self.samples[self.produced as usize % CAPACITY] = value;
-        self.produced = self.produced.wrapping_add(1);
-        if usize::from(self.queued) == CAPACITY {
-            self.dropped = self.dropped.saturating_add(1);
-        } else {
-            self.queued += 1;
         }
     }
 }
@@ -74,7 +48,7 @@ pub(crate) fn poll() {
         let Some(value) = (unsafe { mic1::poll_sample() }) else {
             break;
         };
-        state(|s| s.push(value, divisor));
+        state(|s| s.buffer.push(value, divisor));
     }
     // SAFETY: Access the same ADC session polled above.
     if unsafe { mic1::take_overflow() } {
@@ -119,18 +93,7 @@ pub(crate) fn request(frame: &[u8], out: &mut [u8; 20]) -> bool {
         }
         2 => {
             poll();
-            state(|s| {
-                let start = s.produced.wrapping_sub(u32::from(s.queued));
-                out[4..8].copy_from_slice(&start.to_le_bytes());
-                let count = s.queued.min(5);
-                out[3] = count;
-                for i in 0..count {
-                    let index = start.wrapping_add(u32::from(i)) as usize % CAPACITY;
-                    let pos = 10 + usize::from(i) * 2;
-                    out[pos..pos + 2].copy_from_slice(&s.samples[index].to_le_bytes());
-                }
-                s.queued -= count;
-            });
+            state(|s| s.buffer.write_batch(out));
         }
         3 => {
             poll();
@@ -146,10 +109,7 @@ pub(crate) fn request(frame: &[u8], out: &mut [u8; 20]) -> bool {
     state(|s| {
         out[2] |= u8::from(s.running);
         if op != 2 {
-            out[3] = s.queued;
-            out[4..8].copy_from_slice(&s.raw.to_le_bytes());
-            out[8..12].copy_from_slice(&s.produced.to_le_bytes());
-            out[12..16].copy_from_slice(&s.dropped.to_le_bytes());
+            s.buffer.write_status(out);
             out[16..18].copy_from_slice(
                 &u16::try_from(s.full_polls)
                     .unwrap_or(u16::MAX)

@@ -72,6 +72,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         let advertising_in_sram =
             !gatt_xip && (connect_probe || env::var_os("CARGO_FEATURE_BLE_ADV_COLD_XIP").is_none());
         if gatt_board {
+            if cfg!(feature = "m4-peripherals") {
+                println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__gatt_m4=1");
+            }
             if env::var_os("CARGO_FEATURE_MIC1_ACQUISITION").is_some() {
                 println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__gatt_mic1=1");
             }
@@ -103,6 +106,19 @@ fn validate_touch_profile() -> Result<(), &'static str> {
     }
     if cfg!(any(feature = "ble-gatt-ota", feature = "ble-gatt-ota-ab")) {
         return Err("touchkey-feedback and ble-gatt-ota require separate firmware images");
+    }
+    if cfg!(all(
+        feature = "m4-peripherals",
+        feature = "mic1-acquisition"
+    )) {
+        return Err("m4-peripherals and mic1-acquisition require separate firmware images");
+    }
+    if cfg!(all(
+        feature = "m4-peripherals",
+        feature = "ble-gatt-dle",
+        not(feature = "ble-gatt-xip")
+    )) {
+        return Err("m4-peripherals with long BLE packets requires a Flash image");
     }
     if cfg!(feature = "mic1-acquisition")
         && !cfg!(all(

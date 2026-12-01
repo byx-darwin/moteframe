@@ -18,6 +18,18 @@ pub const MIC1: saradc::MicrophoneConfig = saradc::MicrophoneConfig {
 pub const TOUCH_KEYS: [touchkey::Electrode; 2] =
     [touchkey::Electrode::Pc2, touchkey::Electrode::Pc3];
 
+/// DEV0.2 scan order: two keys, three slider pads, then three wheel pads.
+pub const TOUCH_PANEL: [touchkey::Electrode; 8] = [
+    TOUCH_KEYS[0],
+    TOUCH_KEYS[1],
+    touchkey::Electrode::Pc7,
+    touchkey::Electrode::Pc8,
+    touchkey::Electrode::Pc9,
+    touchkey::Electrode::Pb14,
+    touchkey::Electrode::Pc0,
+    touchkey::Electrode::Pb15,
+];
+
 /// Port A output connected to the red user LED D7 via R52.
 pub const LED_PIN: u8 = 5;
 

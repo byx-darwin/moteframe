@@ -1,4 +1,6 @@
 //! Exercise the foreground MIC command handler with a simulated ADC and store.
+#[path = "../src/capture_buffer.rs"]
+mod capture_buffer;
 #[path = "../src/mic_session.rs"]
 mod mic_session;
 
