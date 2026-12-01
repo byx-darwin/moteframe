@@ -204,6 +204,20 @@ class BoundaryTests(unittest.TestCase):
         self.write("crates/moteframe-core/src/resource.bin", "private resource")
         self.assertTrue(any("binary/resource" in e for e in BOUNDARY.validate_files(self.root)))
 
+    def test_wattch_handbook_exception_is_limited_to_the_reviewed_paths_and_contents(self):
+        folder = "docs/protocols/wattch/"
+        for book in ("command-handbook", "factory"):
+            name = f"wattch-application-protocol-v0.5.4-{book}.pdf"
+            path = folder + name
+            with self.subTest(book=book):
+                self.assertEqual(BOUNDARY.validate_tracked([path]), [])
+                self.write(path, "different content at the reviewed path")
+                self.assertIn("handbook SHA-256 mismatch: " + path, BOUNDARY.validate_files(self.root))
+                for other in (folder + name.replace("0.5.4", "0.5.5"), "docs/" + name):
+                    self.write(other, "unreviewed PDF")
+                    self.assertIn("binary/resource: " + other, BOUNDARY.validate_files(self.root))
+                    self.assertTrue(BOUNDARY.validate_tracked([other]))
+
     def test_should_reject_unreviewed_rust_modules(self):
         self.write("crates/moteframe-ui/src/product.rs", "// unreviewed module\n")
         self.assertTrue(any("outside portable scope" in e for e in BOUNDARY.validate_files(self.root)))

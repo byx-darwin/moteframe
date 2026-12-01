@@ -2,6 +2,7 @@
 """Check the initial portable source allowlist and standalone Cargo graph."""
 from pathlib import Path
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -76,6 +77,12 @@ SCRIPTS = {
     "scripts/check_ui_low_memory.py", "scripts/check_portable_modules.py", "scripts/probes/portable_modules.rs", "scripts/tests/test_portable_modules.py",
     "scripts/check_device_foundation.py", "scripts/probes/device_foundation.rs", "scripts/tests/test_device_foundation.py",
     "scripts/check_assets_input.py", "scripts/probes/assets_input.rs", "scripts/tests/test_assets_input.py",
+}
+REVIEWED_HANDBOOKS = {
+    "docs/protocols/wattch/wattch-application-protocol-v0.5.4-command-handbook.pdf":
+        "5fa9a5f8e639824192d3ce6ad2b2bc1deb4aefc573fa44cd82a3c9494445c1fb",
+    "docs/protocols/wattch/wattch-application-protocol-v0.5.4-factory.pdf":
+        "d57198891caaf40e0e18ca508c027c808ab58ed5bf2f1cd40ff58a01afa662d8",
 }
 BINARY_SUFFIXES = {".bin", ".lib", ".a", ".elf", ".hex", ".pdf", ".doc", ".docx", ".png", ".jpg", ".zip", ".7z", ".rar", ".pem", ".key"}
 DEVICE_FIRMWARE = {"fr8029d-bringup"}
@@ -152,7 +159,7 @@ def allowed_device_source(relative):
 
 
 def allowed(relative):
-    if relative in ROOT_FILES or relative in SCRIPTS or allowed_device_source(relative):
+    if relative in ROOT_FILES or relative in SCRIPTS or relative in REVIEWED_HANDBOOKS or allowed_device_source(relative):
         return True
     path = Path(relative)
     parts = path.parts
@@ -190,7 +197,10 @@ def validate_files(root):
                 continue
             if allowed_device_source(relative):
                 continue
-            if path.suffix.lower() in BINARY_SUFFIXES:
+            if relative in REVIEWED_HANDBOOKS:
+                if hashlib.sha256(path.read_bytes()).hexdigest() != REVIEWED_HANDBOOKS[relative]:
+                    errors.append("handbook SHA-256 mismatch: " + relative)
+            elif path.suffix.lower() in BINARY_SUFFIXES:
                 errors.append("binary/resource: " + relative)
             elif not allowed(relative):
                 errors.append("outside portable scope: " + relative)
