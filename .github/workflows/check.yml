@@ -151,6 +151,23 @@ jobs:
           reject_touch_image ble-gatt-board,mic1-acquisition 'requires FreeRTOS Flash with short BLE packets'
           reject_touch_image mic1-config-layout-v1 'requires FreeRTOS Flash with short BLE packets'
           reject_touch_image ble-gatt-freertos,ble-gatt-dle 'requires a Flash image'
+      - name: Test M4 peripherals and build both runtime profiles
+        working-directory: devices/firmware/fr8029d-bringup
+        run: |
+          cargo test --locked --features m4-peripherals,mic1-acquisition
+          for features in ble-gatt-board,ble-gatt-mac-probe ble-gatt-freertos,ble-gatt-mac-probe; do
+            cargo build --locked --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-adv --features "m4-peripherals,$features"
+            python3 tools/gatt_notify_memory.py pack target/thumbv8m.main-none-eabi/release/fr8029d-ble-adv "$RUNNER_TEMP/m4-$features.tcl"
+          done
+          for features in ble-gatt-xip-compact ble-gatt-xip-compact,ble-gatt-freertos; do
+            cargo build --locked --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-adv --features "m4-peripherals,$features"
+          done
+          if cargo build --locked --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-adv \
+              --features m4-peripherals,ble-gatt-board,ble-gatt-dle > "$RUNNER_TEMP/m4-rejected.log" 2>&1; then
+            echo 'Unexpected M4 SRAM long-packet success' >&2
+            exit 1
+          fi
+          grep -F 'm4-peripherals with long BLE packets requires a Flash image' "$RUNNER_TEMP/m4-rejected.log"
       - name: Test Flash recovery and SRAM acceptance tools offline
         working-directory: devices/firmware/fr8029d-bringup/tools
         run: |
@@ -168,3 +185,4 @@ jobs:
           swift -D BLE_OTA_TESTS devices/scripts/ble_ota.swift
           swiftc -typecheck devices/scripts/ble_ota.swift
           swiftc devices/scripts/ble_mic1.swift -o "$RUNNER_TEMP/ble_mic1"
+          swiftc devices/scripts/ble_m4.swift -o "$RUNNER_TEMP/ble_m4"

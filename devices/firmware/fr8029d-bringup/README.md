@@ -959,6 +959,31 @@ TouchKey 固件需要 `ble-gatt-board` 入口。上述 SRAM 配置显式启用�
 
 裸机与 FreeRTOS 的 SRAM 版都通过七步实触。依次单按 TK2、松开、单按 TK6、松开、双键同按、先松 TK6、再松 TK2，按键掩码为 `1 → 0 → 2 → 0 → 3 → 1 → 0`，D7 的 PA5 输出回读为 `1 → 0 → 1 → 0 → 1 → 1 → 0`。FreeRTOS 版的 D7 目视反馈与回读一致。两轮结束后均复位回 SDK v0.3.6，Flash 前 12 KiB 回读与试验前一致。
 
+### M4 滑条、圆盘、蜂鸣器与模拟采集
+
+`m4-peripherals` 同时启用这三项验收能力。DEV0.2 的 TouchKey 扫描保留 PC2/TK2、PC3/TK6，再读取 PC7/PC8/PC9 的滑条和 PB14/PC0/PB15 的圆盘。启动校准时松开触摸区。滑条报告 0–100，圆盘报告 0–95 并在首尾环绕。按键继续控制 D7，新按下触发一次 80 ms 短鸣。板上 J2 需短接 PA4 与 Buzzer，蜂鸣器由 5VIN 供电。PA4 由独立 PWM 输出 2 kHz、50% 占空比。
+
+模拟源以 100 Hz 使用与 MIC1 共用的 32 项固定容量缓冲。BLE 断开后采样继续，缓冲满时覆盖最旧样本，重连后可读取最后保留的一批。采样序号和覆盖计数跨连接保留，错过的定时采样时隙另计。停止后可以排空缓冲。MIC1 仍用原采集命令，两个采集入口分别构建。
+
+从固件目录构建短包 SRAM 探针。FreeRTOS 用 `ble-gatt-freertos` 替换 `ble-gatt-board`。构建 Flash 版时，裸机用 `m4-peripherals,ble-gatt-xip-compact`，FreeRTOS 再追加 `ble-gatt-freertos`。M4 的长包构建使用 Flash 布局。
+
+```sh
+cargo build --locked --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-adv \
+  --features m4-peripherals,ble-gatt-board,ble-gatt-mac-probe
+```
+
+使用原有回显特征值发带响应写入，并订阅 Notify。单字节 `AF` 请求返回 `AF`、按键掩码、滑条位置、圆盘位置、蜂鸣器状态、扫描初始化标志，再跟一个小端 32 位短鸣次数。位置为 `255` 表示释放。模拟采集命令使用 `AE op`，其中 1 启动，2 查看下一批，3 停止，5 查询。批次包含首个序号和最多五个 16 位样本。收到后发送 `AE 06 <首序号 LE u32> <个数 u8>` 确认，设备才移除已收到且仍在缓冲中的样本。状态报告采样数、入队数、覆盖数和错过的采样时隙。其他写入沿用原样回显。
+
+从仓库根目录构建 Mac 工具。裸机 SRAM 使用 `FR29-GAT2`，FreeRTOS 使用 `FR29-RTOS`。裸机 Flash 使用 `FR29-XN01`。
+
+```sh
+swiftc devices/scripts/ble_m4.swift -o target/ble_m4
+target/ble_m4 FR29-GAT2
+target/ble_m4 FR29-RTOS --panel-seconds 60
+```
+
+Mac 工具自动验证缓冲满、断开、对同一设备重连并重新订阅、样本顺序和 20 B Notify 原样回显。指定 `--panel-seconds` 时，等 `PANEL_READY` 后左右滑动滑条、转动圆盘、分别按 TK2 和 TK6，然后全部松开。Mac 检查上报的位置和释放，现场观察 D7 和蜂鸣器。J-Link 可读诊断区字 14 的 PWM 启动次数，再测栈水位。模拟源以软件样本覆盖采集流程，外接 I²C 设备另做总线验收。
+
 ### M4 I2C0 硬件后端
 
 `moteframe-i2c/controller` 定义可移植的读、写、重复起始读写和总线恢复接口。

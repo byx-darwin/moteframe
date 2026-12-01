@@ -20,12 +20,21 @@ pub mod boot_hardware;
 pub mod boot_journal;
 #[cfg(feature = "boot-supervisor")]
 pub mod boot_policy;
+#[cfg(any(
+    feature = "m4-peripherals",
+    all(feature = "mic1-acquisition", target_arch = "arm")
+))]
+mod capture_buffer;
+#[cfg(feature = "m4-peripherals")]
+pub mod capture_demo;
 pub mod connection;
 pub mod flash_layout;
 #[cfg(feature = "ble-gatt-probe")]
 pub mod gatt;
 #[cfg(feature = "ble-gatt-probe")]
 pub mod gatt_runner;
+#[cfg(feature = "m4-peripherals")]
+pub mod m4_session;
 #[cfg(all(feature = "mic1-acquisition", target_arch = "arm"))]
 #[allow(unsafe_code)]
 mod mic_config;
@@ -197,3 +206,8 @@ pub mod qspi_config;
 
 #[cfg(feature = "touchkey-feedback")]
 pub mod touch_feedback;
+
+#[cfg(feature = "m4-peripherals")]
+pub mod buzzer_feedback;
+#[cfg(feature = "m4-peripherals")]
+pub mod touch_panel;

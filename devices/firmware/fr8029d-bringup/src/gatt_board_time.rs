@@ -186,15 +186,21 @@ mod arm {
 
     #[cfg(feature = "touchkey-feedback")]
     use fr8029d_bringup::touch_feedback::TouchFeedback;
+    #[cfg(feature = "m4-peripherals")]
+    use fr8029d_bringup::{
+        buzzer_feedback::BuzzerFeedback,
+        capture_demo::DemoCapture,
+        m4_session::{M4Session, PanelReport},
+        touch_panel::TouchPanel,
+    };
+    #[cfg(all(feature = "touchkey-feedback", not(feature = "m4-peripherals")))]
+    use fr8029d_evb::TOUCH_KEYS;
     #[cfg(feature = "touchkey-feedback")]
-    use fr8029d_evb::{LED_ACTIVE_HIGH, LED_PIN, TOUCH_KEYS, gpio, touchkey};
+    use fr8029d_evb::{LED_ACTIVE_HIGH, LED_PIN, gpio, touchkey};
 
     // Words 8..=12 are unused by the GATT probe's radio diagnostics.
     #[cfg(feature = "touchkey-feedback")]
-    #[inline(never)]
-    fn service_touch(state: &mut TouchFeedback, now_us: u32) {
-        // SAFETY: The foreground initialized and owns the TouchKey/GPIO pins.
-        let scan = unsafe { touchkey::sample() };
+    fn service_keys(state: &mut TouchFeedback, scan: touchkey::Scan, now_us: u32) -> u8 {
         let raw = match scan {
             touchkey::Scan::Complete(raw) => {
                 super::super::increment(9);
@@ -211,6 +217,65 @@ mod arm {
         // SAFETY: LED_PIN is the dedicated output initialized by this owner.
         unsafe { gpio::set_output(LED_PIN, (pressed != 0) == LED_ACTIVE_HIGH) };
         diagnostic(12, u32::from(pressed));
+        pressed
+    }
+
+    #[cfg(all(feature = "touchkey-feedback", not(feature = "m4-peripherals")))]
+    #[inline(never)]
+    fn service_touch(state: &mut TouchFeedback, now_us: u32) {
+        // SAFETY: The foreground initialized and owns the TouchKey/GPIO pins.
+        service_keys(state, unsafe { touchkey::sample() }, now_us);
+    }
+
+    #[cfg(feature = "m4-peripherals")]
+    struct M4Panel {
+        panel: TouchPanel,
+        buzzer: BuzzerFeedback,
+    }
+
+    #[cfg(feature = "m4-peripherals")]
+    impl M4Panel {
+        fn new() -> Self {
+            Self {
+                panel: TouchPanel::default(),
+                buzzer: BuzzerFeedback::default(),
+            }
+        }
+
+        #[inline(never)]
+        fn service(&mut self, touch: &mut TouchFeedback, report: &Cell<PanelReport>, now_us: u32) {
+            // SAFETY: Initialization owns the eight electrodes and PWM4/PA4.
+            let (scan, raw) = match unsafe { touchkey::sample_panel() } {
+                touchkey::Scan::Complete([tk2, tk6, left, middle, right, first, second, third]) => {
+                    (
+                        touchkey::Scan::Complete([tk2, tk6]),
+                        Some([left, middle, right, first, second, third]),
+                    )
+                }
+                touchkey::Scan::Pending => (touchkey::Scan::Pending, None),
+                touchkey::Scan::Fault => (touchkey::Scan::Fault, Some([0; 6])),
+            };
+            let keys = service_keys(touch, scan, now_us);
+            let position = self.panel.update(raw, now_us);
+            let buzzer = self.buzzer.update(keys, now_us);
+            let previous = report.get();
+            let mut pulses = previous.pulses;
+            if buzzer != previous.buzzer {
+                // SAFETY: This foreground initialized and owns PWM4 and PA4.
+                unsafe { fr8029d_chip::pwm::set_pa4(buzzer) };
+                if buzzer {
+                    pulses = pulses.saturating_add(1);
+                    diagnostic(14, pulses);
+                }
+            }
+            report.set(PanelReport {
+                ready: true,
+                keys,
+                position,
+                buzzer,
+                pulses,
+            });
+        }
     }
 
     #[cfg(feature = "i2c0-probe")]
@@ -386,12 +451,30 @@ mod arm {
             wake::init();
             #[cfg(feature = "touchkey-feedback")]
             let mut touch = TouchFeedback::default();
-            #[cfg(feature = "touchkey-feedback")]
+            #[cfg(all(feature = "touchkey-feedback", not(feature = "m4-peripherals")))]
             // SAFETY: The EVB assigns PC2/PC3 and PA5 to this foreground.
             let touch_ready = unsafe {
                 gpio::configure_output(LED_PIN, !LED_ACTIVE_HIGH);
                 touchkey::initialize(TOUCH_KEYS)
             };
+            #[cfg(feature = "m4-peripherals")]
+            // SAFETY: The DEV0.2 M4 firmware owns the panel, PA4/PWM4 and PA5.
+            let touch_ready = unsafe {
+                gpio::configure_output(LED_PIN, !LED_ACTIVE_HIGH);
+                fr8029d_chip::pwm::initialize_pa4();
+                touchkey::initialize_panel(fr8029d_evb::TOUCH_PANEL)
+            };
+            #[cfg(feature = "m4-peripherals")]
+            let mut m4_panel = M4Panel::new();
+            #[cfg(feature = "m4-peripherals")]
+            let panel_report = Cell::new(PanelReport {
+                ready: touch_ready,
+                ..PanelReport::default()
+            });
+            #[cfg(feature = "m4-peripherals")]
+            let capture = DemoCapture::new();
+            #[cfg(feature = "m4-peripherals")]
+            diagnostic(14, 0);
             #[cfg(feature = "touchkey-feedback")]
             {
                 for index in 9..=12 {
@@ -523,6 +606,7 @@ mod arm {
             }));
             #[cfg(all(
                 feature = "touchkey-feedback",
+                not(feature = "m4-peripherals"),
                 not(any(
                     feature = "ble-gatt-ota",
                     feature = "ble-gatt-ota-ab",
@@ -537,6 +621,17 @@ mod arm {
                     |event| report.record(event),
                     None,
                     (),
+                )
+            );
+            #[cfg(feature = "m4-peripherals")]
+            let mut app = pin!(
+                fr8029d_bringup::gatt_runner::run_event_driven_with_application(
+                    backend,
+                    &mut resources,
+                    identity,
+                    |event| report.record(event),
+                    None,
+                    M4Session::new(&capture, &panel_report, || TIME.now()),
                 )
             );
             #[cfg(feature = "mic1-acquisition")]
@@ -589,8 +684,13 @@ mod arm {
                     // The TouchKey lease uses wrapping subtraction in a 32-bit clock.
                     #[allow(clippy::cast_possible_truncation)]
                     let touch_now_us = now_us as u32;
+                    #[cfg(not(feature = "m4-peripherals"))]
                     service_touch(&mut touch, touch_now_us);
+                    #[cfg(feature = "m4-peripherals")]
+                    m4_panel.service(&mut touch, &panel_report, touch_now_us);
                 }
+                #[cfg(feature = "m4-peripherals")]
+                capture.poll(now_us);
                 #[cfg(feature = "ble-gatt-event-driven")]
                 if let Some(now) = snapshot {
                     let radio = wake::radio_deadline();
@@ -598,6 +698,11 @@ mod arm {
                     let delay = next_delay_us(now, now_us, radio, host);
                     #[cfg(feature = "mic1-acquisition")]
                     let delay = fr8029d_bringup::mic_session::acquisition_wake_delay(delay);
+                    #[cfg(feature = "m4-peripherals")]
+                    let delay = match (delay, capture.delay_us(now_us)) {
+                        (Some(ble), Some(sample)) => Some(ble.min(sample)),
+                        (ble, sample) => ble.or(sample),
+                    };
                     #[cfg(feature = "touchkey-feedback")]
                     let delay = if touch_ready {
                         let period = touchkey::SCAN_INTERVAL_US;
@@ -615,6 +720,11 @@ mod arm {
             // SAFETY: This foreground owns the LED output until it stops.
             unsafe {
                 gpio::set_output(LED_PIN, !LED_ACTIVE_HIGH);
+            }
+            #[cfg(feature = "m4-peripherals")]
+            // SAFETY: This foreground initialized PWM4 and owns PA4.
+            unsafe {
+                fr8029d_chip::pwm::set_pa4(false);
             }
         } else {
             diagnostic(APP_FAULT, 1);

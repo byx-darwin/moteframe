@@ -1,13 +1,25 @@
-//! FR802x APB TouchKey controller with a continuous two-electrode scan.
+//! FR802x APB TouchKey controller with continuous key or panel scans.
 
 /// Supported TouchKey input mappings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Electrode {
+    /// PB14, hardware mapping index 0.
+    Pb14 = 0,
+    /// PB15, hardware mapping index 1.
+    Pb15 = 1,
+    /// PC0, hardware mapping index 2.
+    Pc0 = 2,
     /// PC2, hardware mapping index 4.
     Pc2 = 4,
     /// PC3, hardware mapping index 5.
     Pc3 = 5,
+    /// PC7, hardware mapping index 9.
+    Pc7 = 9,
+    /// PC8, hardware mapping index 10.
+    Pc8 = 10,
+    /// PC9, hardware mapping index 11.
+    Pc9 = 11,
 }
 
 /// Scan start interval with the 1 MHz TouchKey clock.
@@ -15,18 +27,35 @@ pub const SCAN_INTERVAL_US: u32 = 5_000;
 
 /// Result of polling the TouchKey controller.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Scan {
+pub enum Scan<const CHANNELS: usize = 2> {
     /// No new sample or fault.
     Pending,
     /// A complete scan, in channel order.
-    Complete([u16; 2]),
+    Complete([u16; CHANNELS]),
     /// A scan was aborted by the controller.
     Fault,
 }
 
+#[cfg(any(target_arch = "arm", test))]
+fn channel_configuration(electrodes: &[Electrode]) -> (u32, u32, u32) {
+    let mut channel_map = 0;
+    let mut port_b = 0;
+    let mut port_c = 0;
+    for (channel, electrode) in electrodes.iter().copied().enumerate() {
+        let mapping = electrode as u32;
+        channel_map |= mapping << (channel * 4);
+        match electrode {
+            Electrode::Pb14 => port_b |= 1 << 14,
+            Electrode::Pb15 => port_b |= 1 << 15,
+            _ => port_c |= 1 << (mapping - 2),
+        }
+    }
+    (channel_map, port_b, port_c)
+}
+
 #[cfg(target_arch = "arm")]
 mod hardware {
-    use super::{Electrode, SCAN_INTERVAL_US, Scan};
+    use super::{Electrode, SCAN_INTERVAL_US, Scan, channel_configuration};
     use crate::{gpio, pmu};
     use core::ptr::{read_volatile, write_volatile};
 
@@ -74,12 +103,28 @@ mod hardware {
     /// # Safety
     ///
     /// Use on the matching FR802x register map with a 24 MHz reference.
-    /// The caller owns the TouchKey controller, both PC pads, their clock
+    /// The caller owns the TouchKey controller, both pads, their clock
     /// gates and the PMU analog setup during initialization.
     pub unsafe fn initialize(electrodes: [Electrode; 2]) -> bool {
-        let [first, second] = electrodes;
-        let pins = (1 << (first as u8 - 2)) | (1 << (second as u8 - 2));
-        gpio::isolate_capacitive_inputs(pins);
+        initialize_channels(electrodes, 1)
+    }
+
+    /// Power up and start scanning eight electrodes in order.
+    ///
+    /// # Safety
+    /// Use on the matching FR802x register map with a 24 MHz reference.
+    /// The caller owns the TouchKey controller, all eight pads, their clock
+    /// gates and the PMU analog setup during initialization.
+    pub unsafe fn initialize_panel(electrodes: [Electrode; 8]) -> bool {
+        initialize_channels(electrodes, 7)
+    }
+
+    fn initialize_channels<const N: usize>(
+        electrodes: [Electrode; N],
+        count_register: u32,
+    ) -> bool {
+        let (channel_map, port_b, port_c) = channel_configuration(&electrodes);
+        gpio::isolate_capacitive_inputs(port_b, port_c);
         update(EPB_GATES, 0, 1 << 3);
         update(APB_SELECT, 3 << 14, 0);
         update(APB_DIVIDER, 0xfff << 12, 23 << 12);
@@ -91,9 +136,9 @@ mod hardware {
         write(TOUCH, 0);
         write(TOUCH + 0x04, LOOP_MODE);
         write(TOUCH + 0x08, SCAN_INTERVAL_US);
-        write(TOUCH + 0x10, 1); // two keys, encoded as count minus one
+        write(TOUCH + 0x10, count_register); // channel count minus one
         write(TOUCH + 0x14, 0); // one measurement per channel
-        write(TOUCH + 0x1c, (first as u32) | ((second as u32) << 4));
+        write(TOUCH + 0x1c, channel_map);
         write(TOUCH + 0x24, 2);
         // Deliver out-of-range values to the per-key filter without aborting
         // the whole scan before the other key can be measured.
@@ -112,6 +157,19 @@ mod hardware {
     /// Call only from the same foreground that initialized the controller.
     #[inline]
     pub unsafe fn sample() -> Scan {
+        sample_channels()
+    }
+
+    /// Read an eight-channel scan or acknowledge a fault and restart scanning.
+    ///
+    /// # Safety
+    /// Call only from the same foreground that initialized the panel.
+    #[inline]
+    pub unsafe fn sample_panel() -> Scan<8> {
+        sample_channels()
+    }
+
+    fn sample_channels<const N: usize>() -> Scan<N> {
         let status = read(TOUCH + 0x3c) & (SCAN_DONE | SCAN_ERROR);
         if status & SCAN_ERROR != 0 {
             write(TOUCH + 0x04, LOOP_MODE);
@@ -119,7 +177,7 @@ mod hardware {
             write(TOUCH + 0x04, LOOP_MODE | 1);
             Scan::Fault
         } else if status != 0 {
-            let samples = [read(TOUCH + 0x48) as u16, read(TOUCH + 0x4c) as u16];
+            let samples = core::array::from_fn(|channel| read(TOUCH + 0x48 + channel * 4) as u16);
             write(TOUCH + 0x38, status);
             Scan::Complete(samples)
         } else {
@@ -129,4 +187,31 @@ mod hardware {
 }
 
 #[cfg(target_arch = "arm")]
-pub use hardware::{initialize, sample};
+pub use hardware::{initialize, initialize_panel, sample, sample_panel};
+
+#[cfg(test)]
+mod tests {
+    use super::{Electrode as E, channel_configuration};
+
+    #[test]
+    fn panel_channels_set_the_complete_mapping_and_both_port_masks() {
+        assert_eq!(
+            channel_configuration(&[
+                E::Pc2,
+                E::Pc3,
+                E::Pc7,
+                E::Pc8,
+                E::Pc9,
+                E::Pb14,
+                E::Pc0,
+                E::Pb15
+            ]),
+            (0x120b_a954, 0xc000, 0x038d),
+        );
+    }
+
+    #[test]
+    fn two_key_scan_preserves_existing_mapping_and_port_mask() {
+        assert_eq!(channel_configuration(&[E::Pc2, E::Pc3]), (0x54, 0, 0x0c));
+    }
+}
