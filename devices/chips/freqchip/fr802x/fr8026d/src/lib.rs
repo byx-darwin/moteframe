@@ -2,8 +2,10 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
+#[cfg(feature = "jedec")]
 pub mod flash;
 
+#[cfg(feature = "factory-trim")]
 pub use fr802x_common::factory_trim;
 
 #[cfg(all(feature = "i2c", target_arch = "arm"))]

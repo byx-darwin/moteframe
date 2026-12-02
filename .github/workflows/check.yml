@@ -55,12 +55,12 @@ jobs:
         run: |
           cargo test --locked --lib
           cargo build --locked --release --target thumbv8m.main-none-eabi --manifest-path ../../Cargo.toml -p fr8026d-chip --all-features
-          cargo build --locked --release --target thumbv8m.main-none-eabi --features freertos --bins
+          for feature in factory-trim gpio i2c pmu pwm timer0 touchkey trng; do
+            cargo check --locked --target thumbv8m.main-none-eabi --manifest-path ../../Cargo.toml -p fr802x-common --no-default-features --features "$feature"
+          done
           python3 -m venv "$RUNNER_TEMP/fr26-elf"
           "$RUNNER_TEMP/fr26-elf/bin/pip" install pyelftools==0.32 unicorn==2.1.4
-          dir=target/thumbv8m.main-none-eabi/release
-          "$RUNNER_TEMP/fr26-elf/bin/python" check_images.py "$dir/fr8026d-bare" "$dir/fr8026d-freertos"
-          "$RUNNER_TEMP/fr26-elf/bin/python" check_startup.py "$dir/fr8026d-bare" "$dir/fr8026d-freertos"
+          PYTHON="$RUNNER_TEMP/fr26-elf/bin/python" sh check_profiles.sh
       - name: Build FR8029D I2C0 probe for both runtimes
         working-directory: devices/firmware/fr8029d-bringup
         run: |

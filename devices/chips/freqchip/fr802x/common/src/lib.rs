@@ -2,16 +2,19 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
+#[cfg(feature = "factory-trim")]
 pub mod factory_trim;
-#[cfg(target_arch = "arm")]
+#[cfg(all(feature = "gpio", target_arch = "arm"))]
 pub mod gpio;
 #[cfg(feature = "i2c")]
 pub mod i2c;
-#[cfg(target_arch = "arm")]
+#[cfg(all(feature = "pmu", target_arch = "arm"))]
 pub mod pmu;
-#[cfg(target_arch = "arm")]
+#[cfg(all(feature = "pwm", target_arch = "arm"))]
 pub mod pwm;
+#[cfg(feature = "timer0")]
 pub mod timer0;
+#[cfg(feature = "touchkey")]
 pub mod touchkey;
 #[cfg(all(feature = "trng", any(test, target_arch = "arm")))]
 pub mod trng;

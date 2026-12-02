@@ -6,9 +6,13 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-fr8029d-chip = { path = "../../chips/freqchip/fr802x/fr8029d" }
+fr8029d-chip = { path = "../../chips/freqchip/fr802x/fr8029d", default-features = false }
 
 [features]
+default = ["gpio", "mic1", "touchkey"]
+gpio = ["fr8029d-chip/gpio"]
+mic1 = ["fr8029d-chip/saradc"]
+touchkey = ["gpio", "fr8029d-chip/touchkey"]
 i2c0 = ["fr8029d-chip/i2c0"]
 
 [lints]

@@ -13,7 +13,15 @@ def require(value, message):
         raise ValueError(message)
 
 
-def inspect(path, rtos):
+def image_args():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("bare", type=Path)
+    parser.add_argument("freertos", type=Path)
+    parser.add_argument("--profile", choices=("heartbeat", "i2c", "jedec", "full"), default="full")
+    return parser.parse_args()
+
+
+def inspect(path, rtos, profile):
     require(path.is_file(), f"missing linked image {path}")
     with path.open("rb") as stream:
         elf = ELFFile(stream)
@@ -51,9 +59,14 @@ def inspect(path, rtos):
                     for p in loads), "missing initialized data load")
         require(end <= symbols["__sbss"] <= symbols["fr26_heartbeat"] < symbols["__ebss"] <= STACK,
                 "invalid BSS layout")
-        for name in ("fr26_jedec_request", "fr26_jedec_status", "fr26_jedec_id"):
-            require(name in symbols and symbols["__sbss"] <= symbols[name] < symbols["__ebss"],
-                    f"missing debugger JEDEC mailbox word {name}")
+        for feature, names in (("i2c", ("fr26_bus_request", "fr26_bus_ready")),
+                               ("jedec", ("fr26_jedec_request", "fr26_jedec_status", "fr26_jedec_id"))):
+            for name in names:
+                enabled = profile in (feature, "full")
+                require((name in symbols) == enabled, f"{profile}: unexpected presence/absence of {name}")
+                if enabled:
+                    require(symbols["__sbss"] <= symbols[name] < symbols["__ebss"],
+                            f"{name} outside BSS")
         for name in ("xTaskCreateStatic", "vTaskStartScheduler", "vTaskDelay", "fr26_heartbeat_task"):
             require((name in symbols) == rtos, f"unexpected scheduler linkage for {name}")
         for name in ("fr26_heartbeat_stack", "fr26_idle_stack"):
@@ -65,9 +78,6 @@ def inspect(path, rtos):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("bare", type=Path)
-    parser.add_argument("freertos", type=Path)
-    args = parser.parse_args()
-    inspect(args.bare, False)
-    inspect(args.freertos, True)
+    args = image_args()
+    inspect(args.bare, False, args.profile)
+    inspect(args.freertos, True, args.profile)

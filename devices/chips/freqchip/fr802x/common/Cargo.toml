@@ -6,9 +6,15 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-critical-section = { workspace = true }
+critical-section = { workspace = true, optional = true }
 moteframe-i2c = { path = "../../../../../crates/moteframe-i2c", optional = true, features = ["controller"] }
 
 [features]
-i2c = ["dep:moteframe-i2c"]
-trng = []
+factory-trim = []
+gpio = []
+i2c = ["dep:critical-section", "dep:moteframe-i2c"]
+pmu = ["dep:critical-section"]
+pwm = ["gpio"]
+timer0 = []
+touchkey = ["gpio", "pmu"]
+trng = ["dep:critical-section"]

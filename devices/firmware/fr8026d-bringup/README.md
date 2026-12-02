@@ -1,6 +1,6 @@
 # FR8026D QFN32 SRAM 启动探针
 
-首板验收从两份可由 SWD 装入 SRAM 的固件开始。裸机版在循环中递增心跳。FreeRTOS 版使用 Cortex-M33 内核端口，创建一个静态心跳任务和一个空闲任务。两版都通过调试器显式启动双 I²C 初始化或只读 Flash 识别。
+首板验收从两份可由 SWD 装入 SRAM 的固件开始。裸机版在循环中递增心跳。FreeRTOS 版使用 Cortex-M33 内核端口，创建一个静态心跳任务和一个空闲任务。默认镜像保留双 I²C 初始化和只读 Flash 识别，两项都由调试器显式触发。裁剪镜像可单独选择其中一项，或只运行心跳。
 
 ## 离线构建与验证
 
@@ -8,23 +8,35 @@
 
 ```sh
 cargo test --locked --lib
-cargo build --release --locked --target thumbv8m.main-none-eabi --bin fr8026d-bare
-
 export FREERTOS_KERNEL_DIR=/path/to/FreeRTOS-Kernel
-cargo build --release --locked --target thumbv8m.main-none-eabi --features freertos --bins
-out="${CARGO_TARGET_DIR:-target}/thumbv8m.main-none-eabi/release"
-python3 check_images.py "$out/fr8026d-bare" "$out/fr8026d-freertos"
-python3 check_startup.py "$out/fr8026d-bare" "$out/fr8026d-freertos"
+sh check_profiles.sh
 ```
+
+脚本为每个配置分别构建裸机和 FreeRTOS，ELF 保存在 `${CARGO_TARGET_DIR:-target}/profiles/<配置>/thumbv8m.main-none-eabi/release/`。也可以单独编译某个镜像：
+
+| 配置 | 传给 Cargo 的外设选项 | 可用调试命令 |
+|---|---|---|
+| `heartbeat` | `--no-default-features` | 仅心跳 |
+| `i2c` | `--no-default-features --features i2c` | 心跳、双 I²C 初始化 |
+| `jedec` | `--no-default-features --features jedec` | 心跳、只读 Flash 识别 |
+| `full` | 默认 | 心跳、双 I²C 初始化、只读 Flash 识别 |
+
+例如，裸机纯心跳用 `cargo build --release --locked --target thumbv8m.main-none-eabi --no-default-features --bin fr8026d-bare`。FreeRTOS 心跳加 I²C 用 `cargo build --release --locked --target thumbv8m.main-none-eabi --no-default-features --features freertos,i2c --bin fr8026d-freertos`。
 
 `check_images.py` 使用 pyelftools 0.32 核对可加载段、异常向量、初始化数据、BSS、栈预留及调度器链接。`check_startup.py` 另需 Unicorn 2.1.4 和允许 JIT 执行的主机。它先用 `0xA5` 填满 SRAM，再按 ELF 的物理装载地址载入代码，执行两个复位入口。两版各测一次继承 `SLEEPONEXIT` 和 `SEVONPEND` 的情形，核对启动后仅清除前者。仿真覆盖时钟不符时的拒绝、裸机心跳、双 I²C 初始化、任一路引脚解锁失败时的状态回报，以及 JEDEC 成功、配置拒绝、超时和无效 ID 四种结果。超时后心跳继续。FreeRTOS 检查执行到启动首个任务的 SVC 指令，并核对 SysTick 重装值 23,999。实际任务切换和中断时序留待首板验证。
 
-| Release 镜像 | 装入 SRAM 的有效载荷 | 运行时 `.data` | `.bss`（含任务栈） | 主栈 MSP 预留 |
-|---|---:|---:|---:|---:|
-| 裸机 | 1,788 B | 4 B | 24 B | 2,048 B |
-| FreeRTOS | 4,932 B | 8 B | 2,372 B | 2,048 B |
+| 配置 | 运行时 | SRAM 镜像有效载荷 | `.data` | `.bss` | 静态 RAM 合计 |
+|---|---|---:|---:|---:|---:|
+| 纯心跳 | 裸机 | 644 B | 4 B | 4 B | 8 B |
+| 心跳 + I²C | 裸机 | 1,436 B | 4 B | 12 B | 16 B |
+| 默认完整探针 | 裸机 | 1,788 B | 4 B | 24 B | 28 B |
+| 纯心跳 | FreeRTOS | 3,792 B | 8 B | 2,356 B | 2,364 B |
+| 心跳 + I²C | FreeRTOS | 4,580 B | 8 B | 2,364 B | 2,372 B |
+| 默认完整探针 | FreeRTOS | 4,932 B | 8 B | 2,372 B | 2,380 B |
 
-有效载荷取各 `PT_LOAD` 段的文件字节数之和，含 `.data` 初值。FreeRTOS 的心跳任务及空闲任务各预留 1,024 B，已计入该行的 BSS。MSP 单独预留。更改工具链、特性或依赖后可重新运行 ELF 检查；实际栈水位需要在板上测量。
+同一运行时内，加入双 I²C 初始化使裸机镜像增加 792 B，FreeRTOS 镜像增加 788 B，两版静态 RAM 都增加 8 B。此处测量的 I²C 代码仅供首板调试器初始化两路控制器。接入传感器读写后需重新链接测量。
+
+有效载荷取各 `PT_LOAD` 段的文件字节数之和，含 `.data` 初值。FreeRTOS 的心跳任务及空闲任务各预留 1,024 B，已计入该行的 BSS。各镜像的 MSP 均单独预留 2,048 B。更改工具链、特性或依赖后可重新运行 ELF 检查；实际栈水位需要在板上测量。
 
 ## SRAM 布局与进入方式
 
@@ -42,7 +54,7 @@ python3 check_startup.py "$out/fr8026d-bare" "$out/fr8026d-freertos"
 
 ## 调试器操作
 
-先观察心跳递增，再按 ELF 符号名读写下表的 32 位 SRAM 变量。每种请求每次复位最多执行一次。
+先观察心跳递增，再按 ELF 符号名读写下表的 32 位 SRAM 变量。各镜像仅导出所选功能的调试符号。每种请求每次复位最多执行一次。
 
 | 符号 | 含义 |
 |---|---|

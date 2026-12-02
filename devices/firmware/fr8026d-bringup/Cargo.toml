@@ -8,11 +8,14 @@ publish = false
 [workspace]
 
 [features]
+default = ["i2c", "jedec"]
+i2c = ["dep:critical-section", "fr8026d-chip/i2c"]
+jedec = ["fr8026d-chip/jedec"]
 freertos = []
 
 [target.'cfg(target_arch = "arm")'.dependencies]
-fr8026d-chip = { path = "../../chips/freqchip/fr802x/fr8026d", features = ["i2c"] }
-critical-section = { version = "=1.2.0", features = ["restore-state-bool"] }
+fr8026d-chip = { path = "../../chips/freqchip/fr802x/fr8026d", default-features = false, optional = true }
+critical-section = { version = "=1.2.0", optional = true, features = ["restore-state-bool"] }
 
 [[bin]]
 name = "fr8026d-bare"

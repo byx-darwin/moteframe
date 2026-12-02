@@ -3,14 +3,8 @@
 use core::ptr::{read_volatile, write_volatile};
 
 const GPIO_A: usize = 0x5001_0000;
-const GPIO_B: usize = 0x5011_0000;
-const GPIO_C: usize = 0x5021_0000;
 const PORT_A: usize = 0xe005_2000;
-const PORT_B: usize = PORT_A + 0x30;
-const PORT_C: usize = PORT_A + 2 * 0x30;
 const APB0_GATES: usize = 0xe005_3024;
-const APB1_GATES: usize = 0xe005_3030;
-const APB2_GATES: usize = 0xe005_303c;
 
 fn write(address: usize, value: u32) {
     // SAFETY: Each caller supplies an aligned FR802x GPIO or system register.
@@ -53,7 +47,15 @@ pub unsafe fn set_output(pin: u8, high: bool) {
     write(GPIO_A + if high { 0x10 } else { 0x14 }, 1 << pin);
 }
 
+#[cfg(feature = "touchkey")]
 pub(crate) fn isolate_capacitive_inputs(port_b: u32, port_c: u32) {
+    const GPIO_B: usize = 0x5011_0000;
+    const GPIO_C: usize = 0x5021_0000;
+    const PORT_B: usize = PORT_A + 0x30;
+    const PORT_C: usize = PORT_A + 2 * 0x30;
+    const APB1_GATES: usize = 0xe005_3030;
+    const APB2_GATES: usize = 0xe005_303c;
+
     if port_b != 0 {
         isolate_port(GPIO_B, PORT_B, APB1_GATES, port_b);
     }
@@ -62,6 +64,7 @@ pub(crate) fn isolate_capacitive_inputs(port_b: u32, port_c: u32) {
     }
 }
 
+#[cfg(feature = "touchkey")]
 fn isolate_port(gpio: usize, pads: usize, gate: usize, mask: u32) {
     update(gate, 0, 1 << 2);
     update(gpio, 0, mask);

@@ -6,13 +6,20 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-critical-section = { workspace = true }
-fr802x-common = { path = "../common" }
+critical-section = { workspace = true, optional = true }
+fr802x-common = { path = "../common", optional = true }
 
 [features]
+default = ["factory-trim", "gpio", "pwm", "saradc", "timer0", "touchkey"]
+factory-trim = ["fr802x-common/factory-trim"]
+gpio = ["fr802x-common/gpio"]
+pwm = ["gpio", "fr802x-common/pwm"]
+saradc = ["fr802x-common/pmu"]
+timer0 = ["fr802x-common/timer0"]
+touchkey = ["gpio", "fr802x-common/touchkey"]
 boot-watchdog = []
 i2c0 = ["fr802x-common/i2c"]
 qspi = []
-radio = []
+radio = ["factory-trim", "dep:critical-section"]
 radio-xip = ["radio"]
 trng = ["fr802x-common/trng"]

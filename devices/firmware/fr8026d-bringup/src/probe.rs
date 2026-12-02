@@ -1,17 +1,19 @@
+#[cfg(any(feature = "i2c", feature = "jedec"))]
+use core::sync::atomic::Ordering::Release;
 use core::{
     arch::{asm, global_asm},
     panic::PanicInfo,
-    sync::atomic::{
-        AtomicU32,
-        Ordering::{Relaxed, Release},
-    },
+    sync::atomic::{AtomicU32, Ordering::Relaxed},
 };
+#[cfg(feature = "i2c")]
 use fr8026d_chip::i2c::{I2c0, I2c1};
 
 global_asm!(include_str!("startup.s"));
 
 const INIT: u32 = 0x4652_3236;
+#[cfg(feature = "i2c")]
 const BUS_REQUEST: u32 = 0x4932_4321;
+#[cfg(feature = "jedec")]
 const JEDEC_REQUEST: u32 = 0x4a45_4449;
 
 // These symbols provide the debugger interface in both images.
@@ -23,24 +25,32 @@ pub static fr26_phase: AtomicU32 = AtomicU32::new(INIT);
 pub static fr26_heartbeat: AtomicU32 = AtomicU32::new(0);
 #[unsafe(no_mangle)]
 /// SRAM command for explicitly arming the two prequalified bus routes.
+#[cfg(feature = "i2c")]
 pub static fr26_bus_request: AtomicU32 = AtomicU32::new(0);
 #[unsafe(no_mangle)]
 /// 0 unarmed, 1 both initialized, 2 unsupported clock, 3 pin unlock failed.
+#[cfg(feature = "i2c")]
 pub static fr26_bus_ready: AtomicU32 = AtomicU32::new(0);
 
 /// Writing JEDEC_REQUEST opts in to one read-only identification per reset.
 #[unsafe(no_mangle)]
+#[cfg(feature = "jedec")]
 pub static fr26_jedec_request: AtomicU32 = AtomicU32::new(0);
 /// 0 idle, 1 reading, 2 valid, 3 controller not ready, 4 timeout, 5 invalid ID.
 #[unsafe(no_mangle)]
+#[cfg(feature = "jedec")]
 pub static fr26_jedec_status: AtomicU32 = AtomicU32::new(0);
 /// Successful JEDEC reply, with the manufacturer in the least significant byte.
 #[unsafe(no_mangle)]
+#[cfg(feature = "jedec")]
 pub static fr26_jedec_id: AtomicU32 = AtomicU32::new(0);
 
+#[cfg(feature = "i2c")]
 struct SingleCore;
+#[cfg(feature = "i2c")]
 critical_section::set_impl!(SingleCore);
 
+#[cfg(feature = "i2c")]
 // SAFETY: This image runs on one core. All firmware critical sections mask
 // interrupts and restore PRIMASK to its previous value, including nested calls.
 unsafe impl critical_section::Impl for SingleCore {
@@ -82,14 +92,16 @@ fn clock_registers() -> (u32, u32) {
 
 /// Holds the bus controllers for the lifetime of the single polling context.
 pub struct Probe {
+    #[cfg(feature = "i2c")]
     buses: Option<(I2c0, I2c1)>,
 }
 
 impl core::fmt::Debug for Probe {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Probe")
-            .field("buses_ready", &self.buses.is_some())
-            .finish()
+        let mut probe = f.debug_struct("Probe");
+        #[cfg(feature = "i2c")]
+        probe.field("buses_ready", &self.buses.is_some());
+        probe.finish()
     }
 }
 
@@ -100,11 +112,15 @@ impl Probe {
     /// Before requesting JEDEC the operator must exclude DMA, XIP, debugger
     /// memory polling and other QSPI users until completion or confirmed idle.
     pub unsafe fn claim() -> Self {
-        Self { buses: None }
+        Self {
+            #[cfg(feature = "i2c")]
+            buses: None,
+        }
     }
 
     /// Service the optional board commands and advance the heartbeat.
     pub fn poll(&mut self) {
+        #[cfg(feature = "i2c")]
         if fr26_bus_ready.load(Relaxed) == 0 && fr26_bus_request.load(Relaxed) == BUS_REQUEST {
             let (sel, div) = clock_registers();
             if super::clock::supports_i2c_24_mhz(sel, div) {
@@ -122,6 +138,7 @@ impl Probe {
                 fr26_bus_ready.store(2, Release);
             }
         }
+        #[cfg(feature = "jedec")]
         if fr26_jedec_status.load(Relaxed) == 0 && fr26_jedec_request.load(Relaxed) == JEDEC_REQUEST
         {
             use fr8026d_chip::flash::{self, Error};

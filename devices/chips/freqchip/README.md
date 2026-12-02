@@ -22,10 +22,12 @@ FR803x 移植的首个输入是具体订货料号、对应规格书及目标板�
 
 | 层级 | 当前代码 | 依据及验证范围 |
 |---|---|---|
-| FR802x 系列 | [`fr802x-common`](fr802x/common/src/lib.rs) 的 TIMER0、PMU 字节访问、GPIO 和 TouchKey 扫描 | 联合参考手册 V1.5 和 SDK v0.3.6 的 FR802x 寄存器定义。FR8029D EVB 已完成自动板测，其他型号接入时需核对时钟、中断、封装引脚和对应寄存器。 |
+| FR802x 系列 | [`fr802x-common`](fr802x/common/src/lib.rs) 的 I²C、TRNG、工厂校准解析、GPIO、PMU、PWM、TIMER0 和 TouchKey | 联合参考手册 V1.5 和 SDK v0.3.6 的 FR802x 寄存器定义。FR8029D EVB 已完成自动板测，其他型号接入时需核对时钟、中断、封装引脚和对应寄存器。 |
 | FR8029D 型号 | [`fr8029d-chip`](fr802x/fr8029d/src/lib.rs) 的射频、SARADC、QSPI 和 I²C0 | 射频校准、基带描述符、接收时序和 P25Q80 的约束沿用 FR8029D 实测配置。I²C0 依 SDK v0.3.6 对照寄存器及轮询次序，完成离线回归和两版构建，待接传感器做板测。 |
 | FR8026D 型号 | [芯片入口](fr802x/fr8026d/src/lib.rs)提供 I²C0（PB0/PB1）、I²C1（PB2/PB3）、只读 Flash 识别、随机数和工厂校准记录校验 | 依据 QFN32 RD V1.1、GPIO 复用表 20260624、联合手册 V1.5 与 SDK v0.3.6。两种运行时从 SRAM 链接；ROM 启动、Flash 写入/保护、射频校准应用以及 BLE 链路需新型号证据与板测。 |
 | FR803x 系列 | 型号能力资料 | 具体订货料号与板测仍待补齐。 |
+
+`fr802x-common` 默认不开启外设。产品通过型号或板级 crate 选择功能。TouchKey 自动引入 GPIO 和 PMU，PWM 引入 GPIO，I²C 引入 `moteframe-i2c`。FR8029D 的 MIC1 启用 SARADC 所需的 PMU，射频启用工厂校准解析，加密 BLE 启用 TRNG。FR8029D 型号和板级 crate 的默认功能保留原有公开接口，精简固件依赖时使用 `default-features = false`。FR8026D 可独立选择运行时和首板外设，见[镜像配置与大小](../../firmware/fr8026d-bringup/README.md#离线构建与验证)。
 
 FR802x 的 I²C 事务、超时和总线恢复逻辑共用一份。FR8029D 保留 PA0/PA1 的现有入口。FR8026D QFN32 选用 PB0/PB1 和 PB2/PB3，两路按各自的时钟门、引脚组和控制器状态恢复。SDK v0.3.6 的 `fr802x.h` 将 I²C0、I²C1 分别映射到 `0x50030000`、`0x50130000`；联合手册 V1.5 第 9.4.1 节列出的基址与 SDK 不同。这两个地址及 PB 引脚复用列入 FR8026D 首板验证。
 

@@ -6,8 +6,11 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
+default = ["factory-trim", "jedec"]
+factory-trim = ["fr802x-common/factory-trim"]
+jedec = []
 i2c = ["fr802x-common/i2c"]
 trng = ["fr802x-common/trng"]
 
 [dependencies]
-fr802x-common = { path = "../common" }
+fr802x-common = { path = "../common", optional = true }

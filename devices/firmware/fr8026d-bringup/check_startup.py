@@ -1,13 +1,11 @@
 """Exercise the linked reset paths before board bring-up. Requires unicorn 2.1.4 and pyelftools."""
-import argparse
 import struct
-from pathlib import Path
 
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_MCLASS, UC_MODE_THUMB
 from unicorn.arm_const import UC_ARM_REG_MSP, UC_ARM_REG_PC, UC_CPU_ARM_CORTEX_M33
 
-from check_images import require
+from check_images import image_args, require
 
 SRAM, VTOR, SYSTICK, CLOCK = 0x20000000, 0xE000ED08, 0xE000E010, 0xE0053000
 
@@ -68,8 +66,9 @@ def exercise(path, rtos, clock_select, inherited_scr=0):
             "startup must clear inherited SLEEPONEXIT and preserve other SCR bits")
     require(word(VTOR) == 0x20002000, "startup did not install VTOR")
     require(0x20007800 < core.reg_read(UC_ARM_REG_MSP) <= 0x20008000, "MSP outside reservation")
-    require(word(symbols["fr26_bus_ready"]) == word(symbols["fr26_bus_request"]) == 0,
-            "unrequested bus initialization")
+    if "fr26_bus_ready" in symbols:
+        require(word(symbols["fr26_bus_ready"]) == word(symbols["fr26_bus_request"]) == 0,
+                "unrequested bus initialization")
     if clock_select:
         require(phase == 0xB002 and word(symbols["fr26_heartbeat"]) == 0,
                 "unsupported clock must stop before entering the runtime")
@@ -150,18 +149,17 @@ def exercise_jedec(path, expected):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("bare", type=Path)
-    parser.add_argument("freertos", type=Path)
-    args = parser.parse_args()
+    args = image_args()
     for path, rtos in ((args.bare, False), (args.freertos, True)):
         for clock_select in (0, 1):
             exercise(path, rtos, clock_select)
         exercise(path, rtos, 0, SLEEPONEXIT | SEVONPEND)
-    for divider in (0, 1 << 8, 1 << 10):
-        exercise_bus(args.bare, divider)
-    for stuck_lock in (1, 8):
-        exercise_bus(args.bare, 0, stuck_lock)
-    for status in (2, 3, 4, 5):
-        exercise_jedec(args.bare, status)
-    print("Cortex-M33 model: both reset paths, clock rejection, bare heartbeat, dual I2C, JEDEC outcomes and FreeRTOS first-task SVC passed.")
+    if args.profile in ("i2c", "full"):
+        for divider in (0, 1 << 8, 1 << 10):
+            exercise_bus(args.bare, divider)
+        for stuck_lock in (1, 8):
+            exercise_bus(args.bare, 0, stuck_lock)
+    if args.profile in ("jedec", "full"):
+        for status in (2, 3, 4, 5):
+            exercise_jedec(args.bare, status)
+    print(f"Cortex-M33 model: {args.profile} passed for bare startup and FreeRTOS first-task SVC.")

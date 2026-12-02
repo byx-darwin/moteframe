@@ -9,11 +9,17 @@ pub mod i2c;
 #[cfg(feature = "qspi")]
 pub mod qspi;
 pub mod radio;
+#[cfg(feature = "saradc")]
 pub mod saradc;
 
-#[cfg(target_arch = "arm")]
-pub use fr802x_common::{gpio, pwm};
-pub use fr802x_common::{timer0, touchkey};
+#[cfg(all(feature = "gpio", target_arch = "arm"))]
+pub use fr802x_common::gpio;
+#[cfg(all(feature = "pwm", target_arch = "arm"))]
+pub use fr802x_common::pwm;
+#[cfg(feature = "timer0")]
+pub use fr802x_common::timer0;
+#[cfg(feature = "touchkey")]
+pub use fr802x_common::touchkey;
 
 #[cfg(all(feature = "trng", target_arch = "arm"))]
 pub use fr802x_common::trng;

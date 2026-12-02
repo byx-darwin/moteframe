@@ -6,6 +6,7 @@ pub(crate) fn supports_24_mhz(soc_clk_sel: u32, soc_clk_div: u32) -> bool {
 
 // Require both peripheral bridges at divide-by-one before enabling the two
 // masters. Other APB divisors remain usable by the SRAM-only heartbeat.
+#[cfg(any(feature = "i2c", test))]
 pub(crate) fn supports_i2c_24_mhz(sel: u32, div: u32) -> bool {
     supports_24_mhz(sel, div) && div & 0xf00 == 0
 }

@@ -1,6 +1,7 @@
 //! FR8029D modem, baseband and packet RAM.
 
 pub mod records;
+#[cfg(feature = "factory-trim")]
 pub mod trim;
 
 /// Base address of the 16 KiB baseband packet RAM window.
