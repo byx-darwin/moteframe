@@ -1,5 +1,14 @@
 //! Select the FR8029D memory layout and build the opt-in `FreeRTOS` kernel.
 #[cfg(all(
+    feature = "wearable-product-ota",
+    not(feature = "wearable-secure-probe"),
+    any(feature = "ble-gatt-ota", feature = "ble-gatt-ota-ab")
+))]
+compile_error!(
+    "Product OTA requires authenticated GATT ingress; select the maintenance OTA image separately."
+);
+
+#[cfg(all(
     feature = "mic1-acquisition",
     any(feature = "ble-gatt-ota", feature = "ble-gatt-ota-ab")
 ))]
@@ -17,6 +26,11 @@ compile_error!("Select one layout-v2 application slot per build");
 ))]
 compile_error!("Layout-v1 OTA and configuration firmware require the v1 application entry");
 
+#[cfg(all(feature = "wearable-guest-probe", feature = "ota-v1"))]
+compile_error!(
+    "The unprovisioned wearable bench profile cannot expose the OTA maintenance service"
+);
+
 use std::{
     env,
     error::Error,
@@ -25,6 +39,10 @@ use std::{
 };
 
 const FREERTOS_REVISION: &str = "0adc196d4bd52a2d91102b525b0aafc1e14a2386";
+
+#[cfg(feature = "wearable-secure-probe")]
+#[path = "build/wearable_fixture.rs"]
+mod wearable_fixture;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let target = env::var("TARGET")?;
@@ -42,6 +60,26 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("the probe requires --target thumbv8m.main-none-eabi".into());
     }
     validate_touch_profile()?;
+    #[cfg(feature = "wearable-secure-probe")]
+    {
+        println!("cargo:rerun-if-env-changed=FR29_WEARABLE_CREDENTIAL");
+        let requested =
+            env::var_os("FR29_WEARABLE_CREDENTIAL").ok_or("missing private device fixture")?;
+        let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing private build directory")?);
+        // Include enclosing checkouts when building from a project-local worktree.
+        let repo = manifest_dir
+            .ancestors()
+            .filter(|p| p.join(".git").exists())
+            .last()
+            .unwrap_or_else(|| manifest_dir.ancestors().nth(3).unwrap_or(&manifest_dir));
+        let fixture = wearable_fixture::validate(Path::new(&requested), &out, repo)?;
+        println!("cargo:rerun-if-changed={}", fixture.display());
+        println!(
+            "cargo:rustc-env=FR29_WEARABLE_CREDENTIAL_FILE={}",
+            fixture.display()
+        );
+        println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__gatt_wearable_secure=1");
+    }
 
     #[cfg(feature = "ble-gatt-ota")]
     pin_ota_image()?;
@@ -50,6 +88,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let script = manifest_dir.join("link.x");
     println!("cargo:rerun-if-changed=link.x");
     if startup_probe {
+        if cfg!(feature = "wearable-vector-probe") {
+            println!("cargo:rustc-link-arg-bin=fr8029d-bringup=--defsym=__wide_sram_probe=1");
+        }
         link_probe(
             "fr8029d-bringup",
             &script,
@@ -72,6 +113,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         let advertising_in_sram =
             !gatt_xip && (connect_probe || env::var_os("CARGO_FEATURE_BLE_ADV_COLD_XIP").is_none());
         if gatt_board {
+            if cfg!(feature = "wearable-guest-probe") {
+                println!(
+                    "cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__gatt_wearable_guest=1"
+                );
+            }
             if cfg!(feature = "m4-peripherals") {
                 println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__gatt_m4=1");
             }
@@ -187,12 +233,17 @@ fn build_freertos(manifest_dir: &Path) -> Result<(), Box<dyn Error>> {
         } else if cfg!(feature = "ble-gatt-ota") {
             command.arg("-DFR29_OTA_XIP=1");
         }
+        if cfg!(feature = "wearable-secure-probe") {
+            command.arg("-DFR29_WEARABLE_SECURE=1");
+        }
         if event_driven {
             command.arg("-DFR29_EVENT_DRIVEN=1");
             if env::var_os("CARGO_FEATURE_BLE_GATT_XIP").is_none() {
                 command.arg("-DFR29_EVENT_SRAM=1");
                 if cfg!(feature = "ble-gatt-dle") {
                     command.arg("-DFR29_DLE_SRAM=1");
+                } else if cfg!(feature = "wearable-guest-probe") {
+                    command.arg("-DFR29_WEARABLE_EVENT_SRAM=1");
                 }
             }
         }

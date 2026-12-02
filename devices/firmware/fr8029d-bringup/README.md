@@ -99,6 +99,107 @@ SRAM 版 ELF 只有一个可加载段，向量与代码位于 `0x20003000..0x200
 
 QSPI 的两次 JEDEC ID 读取一致，字节顺序为 `85 60 14`，对应 Puya P25Q80 系列的 8 Mbit（1 MiB）Flash。状态寄存器读数 `SR1=0x7c`、`SR2=0x02` 对应该系列保护表的全片写保护。记录位于本地 `target/sram/flash-status-openocd.log`。 [Puya P25Q80U 数据手册](https://www.puyasemi.com/download_path/%E6%95%B0%E6%8D%AE%E6%89%8B%E5%86%8C/Flash/P25Q80U_Datasheet_V1.8.pdf)
 
+### 穿戴协议修订 2 的 SRAM 验证
+
+在本目录单独构建有线测试镜像。它通过真实的协议端点运行手册 §14 的公开认证向量，使用固定的台架业务数据检查设备、活动、健康、历史、查找和 OTA 权限回复。全程通过 SWD 读取结果，射频保持关闭。每轮使用新的输出目录，脚本会保存前后各 1 MiB Flash、复位并核对驻留固件。
+
+```sh
+cargo build --locked --offline --release --features wearable-vector-probe \
+  --target thumbv8m.main-none-eabi --bin fr8029d-bringup
+rust_host=$(rustc -vV | sed -n 's/^host: //p')
+"$(rustc --print sysroot)/lib/rustlib/$rust_host/bin/rust-objcopy" -O binary \
+  target/thumbv8m.main-none-eabi/release/fr8029d-bringup target/wearable-vectors.bin
+openocd -f tools/fr8029d_openocd.cfg -f tools/gatt_notify_sram_trial.tcl \
+  -f tools/wearable_vector_sram_trial.tcl \
+  -c 'run_wearable_vectors target/wearable-vectors.bin target/wearable-wired-run' -c shutdown
+```
+
+无线访客镜像保留独立的台架回显服务。修订 2 测试服务使用 `2F8029F0-7FF7-48B0-A64E-D6EBC735B251`，控制写、控制通知、数据通知依次使用 F1、F2、F3 尾号（首个 UUID 字段）。测试厂家 ID 为 `FFFF`，随后为修订字节和 6 B 台架设备标识。此镜像没有配置设备根密钥，读取真实连接的加密状态及控制通知订阅状态。未加密连接可订阅控制通知、写入控制请求，数据订阅返回 ATT 0x08，业务数据保持关闭。SDK v0.3.6 提供独立的 TRNG 驱动和 SMP 加密状态事件；当前 Rust 控制器支持的加密能力见本页板端链路说明。
+
+```sh
+cargo build --locked --offline --release --target thumbv8m.main-none-eabi \
+  --features wearable-guest-probe,ble-gatt-board,ble-gatt-event-driven,ble-gatt-mac-probe \
+  --bin fr8029d-ble-adv
+python3 -B tools/gatt_notify_memory.py pack \
+  target/thumbv8m.main-none-eabi/release/fr8029d-ble-adv target/wearable-guest.tcl
+openocd -f tools/fr8029d_openocd.cfg -f target/wearable-guest.tcl \
+  -f tools/gatt_notify_sram_trial.tcl \
+  -c 'run_notify_trial 100 target/wearable-guest-before.bin 2' -c shutdown
+```
+
+看到 `NOTIFY_ADVERTISING` 后，在另一个终端运行 `swift ../../scripts/ble_wearable_guest.swift`。FreeRTOS 构建把 `ble-gatt-board` 换成 `ble-gatt-freertos`，Mac 命令加 `--freertos`。这两份台架镜像的地址分别以 CE、CF 结尾，GATT 表包含穿戴测试服务和独立回显。常规固件继续提供 SDK 的 FFF0 服务。
+
+同一台 Mac 对裸机和 FreeRTOS 的 SRAM 镜像各完成两次连接。每次都发现三个穿戴特征，订阅控制通知，写入挑战和电量查询。两笔 ATT 写都有应答，随后 5 秒控制通知保持静默。Mac 另向回显特征写入本轮专属值并逐字节核对通知，J-Link 各记录了两个连接的 Notify ACK。数据特征的订阅拒绝单独验证，Mac 工具可加 `--check-data-denial`，要求订阅保持关闭，并记录 CoreBluetooth 返回的安全错误。裸机和 FreeRTOS 各有两条连接完成这项补测，板端发送描述符均为 ATT Error Response（写入句柄 `0x0013`，错误 `0x08`）；Mac App 均收到 `CBATTErrorDomain` 的 `0x0F`，随后独立回显正常。
+
+| 访客台架镜像 | SRAM 镜像载荷 | 实测栈预留 / 触及 / 剩余 | XIP 构建载荷 | XIP 静态 RAM |
+| --- | ---: | --- | ---: | ---: |
+| 裸机 | 67,880 B | MSP 19,200 / 13,268 / **5,932 B** | 68,432 B | 600 B |
+| FreeRTOS | 71,052 B | BLE 任务 16,896 / 13,312 / **3,584 B** | 71,460 B | 944 B |
+
+FreeRTOS 的 IRQ 主栈另剩 368 B，Idle 栈剩 944 B。表中水位取两组共四次连接中的最大触及值；常规访客测试中 BLE 任务剩余 3,620 B，增加受保护数据订阅拒绝后剩余 3,584 B。XIP 两列取 `ble-gatt-xip-compact,ble-gatt-event-driven` 的链接结果。独立有线探针通过 17 项协议检查，认证向量使用公开测试密钥和注入的链路状态。完成两版无线测试后，驻留的 SDK v0.3.6 处于运行态，前后 1 MiB 全片 SHA-256 均为 `072524958e690a560a70e50ef64ac6d3992aaa8c908ff240d7042cc0d577b5ed`，写保护读回 `SR1=0x7C`、`SR2=0x02`。访客镜像用于未授权访问检查。认证和升级授权使用下面的加密连接配置。
+
+### 穿戴协议的加密连接验收
+
+`wearable-secure-probe` 生成名为 `FR29-SMP` 的 XIP 测试固件。TrouBLE 使用 LE Secure Connections Just Works 配对，FR8029D 的 TRNG 给配对和 App 挑战提供随机数，基带处理链路 AES-CCM。每次连接重新配对，临时 LTK 随连接释放。Just Works 不提供抗中间人认证。App 身份由设备单独校验安装实例的 AES-CMAC 证明。F1 控制写和 F2 通知订阅均要求链路加密。
+
+此配置的电量回复是 80%、未充电的台架值。OTA E1 使用布局 v1 的真实接收器。每次写入都检查当前安装实例的升级权限，接收器按构建时许可的长度、CRC-32 和 SHA-256 核验镜像。该配置的实测范围不含布局 v2 的 A/B 回退。
+
+在仓库根目录执行以下命令。`FR29_OTA_IMAGE` 应指向已经核准、适合本板布局 v1 的下一版应用文件。含测试根密钥的固件和凭据保存在工作树外的私有目录。
+
+```sh
+lab=$(mktemp -d)
+export CARGO_TARGET_DIR="$lab/build"
+cargo build --manifest-path devices/Cargo.toml --locked --offline \
+  -p moteframe-wearable-protocol --example bench_credentials
+helper="$CARGO_TARGET_DIR/debug/examples/bench_credentials"
+"$helper" provision "$lab/credentials"
+export FR29_WEARABLE_CREDENTIAL="$lab/credentials/board.bin"
+cargo build --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml \
+  --locked --offline --release --target thumbv8m.main-none-eabi \
+  --bin fr8029d-ble-adv --features wearable-secure-probe
+swiftc -warnings-as-errors devices/scripts/ble_wearable_secure.swift -o "$lab/central"
+"$lab/central" --self-test
+```
+
+FreeRTOS 使用相同凭据和升级镜像，指定 `FREERTOS_KERNEL_DIR`，并增加 `ble-gatt-freertos`。分别启动两版后，通过下面的命令验收，在 Mac 弹出该设备的配对请求时点「配对」。Mac 按广播中的测试设备标识选择目标。使用 `finish-retry` 时分别为首次连接和重连确认配对。
+
+```sh
+"$lab/central" both "$lab/credentials/ordinary.app" "$lab/credentials/upgrade.app" \
+  "$helper" "$FR29_OTA_IMAGE"
+"$lab/central" finish-retry "$lab/credentials/upgrade.app" "$helper" "$FR29_OTA_IMAGE"
+```
+
+`finish-retry` 在 App 层忽略第一次成功的 FINISH 回调，主动断开；重连时重新完成配对和 App 认证，只重发 FINISH。工具要求第二次收到成功的 ATT 写响应，且第二条连接没有 BEGIN 或 DATA。
+
+同一条连接依次检查认证前拒绝 OTA、普通安装通过认证并读取电量但升级被拒绝、有升级权限的安装以新挑战重新认证后完成 BEGIN、DATA 和 FINISH。每次 App 认证都核对控制通知的 CRC 和命令，FINISH 要收到带响应写的成功回执。链路侧可从对应 ELF 定位 `FR29_ENCRYPTION_OBSERVATIONS`，独立核对对端首个通过 MIC 的响应、最后回复的 ACK 和提交给 Host 的加密事件。实机结束后恢复 SDK，分别核验保护寄存器和整个 1 MiB 的内容。
+
+**2026-12-02 实机结果。** 同一台 Mac 分别与裸机和 FreeRTOS 的 Flash 版完成配对和链路加密。每版均在认证前拒绝 OTA。普通 App 凭据认证后读到台架电量 80%、未充电，升级请求被拒绝。切换到有升级权限的凭据并重新认证后，每版均传完 5,120 B 镜像，Mac 收到 FINISH 成功回复。J-Link 核对两版的链路加密完成事件、设备接收器提交计数、暂存镜像及 ROM 安装头，FlashEnv 和配置 A/B 逐字节与备份一致。FreeRTOS 本轮首次传完。裸机首轮在 Mac 已确认 1,995 B、等待至 2,052 B 时超时，FINISH 提交计数为 0。重连后重新配对和认证，从字节 0 重传成功。两版的射频调度看门狗重启计数和硬件 MIC 错误计数均为 0。裸机首次超时的具体原因尚未定位。
+
+结束后重新连接 J-Link，独立回读 SDK v0.3.6 全部 1,048,576 B，与测试前备份逐字节一致，SHA-256 为 `072524958e690a560a70e50ef64ac6d3992aaa8c908ff240d7042cc0d577b5ed`。写保护为 `SR1=0x7C`、`SR2=0x02`，SDK 已恢复运行。
+
+### 216 KiB 加密 OTA 的 FINISH 重试
+
+同一台 Mac 分别连接裸机和 FreeRTOS 的 `wearable-secure-probe,ble-gatt-dle` Flash 版，FreeRTOS 另启用 `ble-gatt-freertos`。验收镜像由已知可启动的应用加确定性填充构成，共 221,184 B。两版均在 App 认证前拒绝 OTA，认证后读到台架电量 80%。每版上传 926 次 DATA，每次最多 239 B；设备发布安装头后，Mac 工具故意忽略第一次成功回调，再断开、重新配对并通过新的 App 挑战。第二条连接只写一次 FINISH，重发 DATA 为零。J-Link 在各版分别计到一次 BEGIN、两次成功 FINISH。
+
+| 运行时 | 首条 DATA 到末条 DATA 应答（秒） | 首次 FINISH（秒） | 重连后的 FINISH（秒） |
+| --- | ---: | ---: | ---: |
+| 裸机 | 141.977 | 7.425 | 7.425 |
+| FreeRTOS | 142.007 | 8.700 | 9.240 |
+
+两版均命中 ROM 搬运后的应用入口。J-Link 物理回读的暂存区与安装目标区逐字节等于验收镜像，搬运前后的 FlashEnv 和配置 A/B 共 24,576 B 与原始备份一致。FreeRTOS 经过两次认证及 FINISH 后，BLE 任务栈余量为 18,912 B（预留 44,032 B），空闲任务剩 944 B。以上为 2026-12-02 的复测结果；早一轮 FreeRTOS 在首次加密订阅时收到 ATT 认证不足，重新连接后通过。另有两轮成功上传在台架的栈取样或 ROM 入口取样时提前恢复 SDK，其蓝牙结果单独留档。最终恢复 SDK v0.3.6，独立 1 MiB 回读与测试前备份逐字节一致，写保护为 `SR1=0x7C`、`SR2=0x02`。
+
+### 裸机加密 OTA 的跨页写入
+
+2026-12-02，裸机首次超时发生在 App 已收到前 1,995 B 的写回复后。下一条 DATA 从偏移 1,995 开始，长 57 B，截至偏移 2,052（不含）。Mac 蓝牙守护进程于 07:38:33.062879 收到客户端的写入调用，约 765 ms 后记录连续 23 次接收不同步。App 未收到这条写入的成功回调。原记录中既没有逐包的板端偏移，也没有保留对应的 HCI 帧，无法确认原请求到板或原响应离板。
+
+两项回归复现了可导致接收窗口错过的条件。第一个用例在射频窗口不足时提交该 DATA，旧实现仍向暂存页 `0x42700` 写 256 B。安全配置现按实际射频截止时间安排写入，普通页预留 5 ms，擦扇区并写首个页预留 28 ms，等待时保留原请求并重新检查授权。第二个用例模拟同一连接事件内首包 CRC 出错后收到有效重传。旧实现会把下一次窗口推迟 1.25 ms。现在用首个已同步包的时刻定位锚点，收到有效包才刷新连接监督计时。上述两项均通过离线回归，历史故障的具体触发原因仍未确定。
+
+台架可在构建时设置 `FR29_OTA_TRACE_OFFSET=1995`，由 J-Link 在断连后读取 `OTA_DATA_FOCUS`。其中分别保留包到达、处理结果和 ATT 响应进入本机发送队列的时刻。Mac 验收程序设置 `FR29_TRACE_OTA_DATA=1` 后按偏移记录请求和 CoreBluetooth 回复，便于与板端核对。
+
+仅加诊断的旧版在对照轮完成了全部 90 条 DATA，偏移 1,995 的写入在 89.9 ms 后收到回复，FINISH 成功，ROM 搬运的 5,120 B 经实物回读一致。修复版第一次尝试在 macOS 配对阶段结束，板端未收到 DATA。
+
+随后使用同一台 Mac 和同一份裸机修复镜像完成连续三轮加密 OTA。每轮从 SDK 基准重新安装该接收端，经 BLE 上传同一个 5,120 B 验收镜像。每轮 90 条 DATA 均收到带响应写入的成功回调，FINISH 成功。偏移 1,995 的 57 B 在三轮均到达板端，Mac 收到回复分别耗时 148.4、149.7、225.3 ms。从板端收到这一包到 ATT 回复进入本机发送队列，三轮分别为 8、8、8 ms。每轮暂存区与 ROM 搬运目的区逐字节匹配验收镜像，FlashEnv 和配置 A/B 共 24,576 B 与初始备份一致。末轮恢复 SDK v0.3.6，1 MiB 全片回读与备份逐字节一致，写保护回读为 `SR1=0x7C`、`SR2=0x02`。
+
 ## 启动和内存
 
 FR8029D 板型由板主确认。只读 SWD 记录中的 CPUID `0x410fd210` 对应 Cortex-M33，运行中的 VTOR 为 `0x10002000`。原固件向量内的 MSP 为 `0x2000b058`，Thumb 入口为 `0x10002121`。ROM 的 `0x7420..0x744c` 将应用向量地址写入 VTOR，取首字写入 MSP，再通过 `0x7574..0x757c` 跳转第二个向量。Flash XIP 取样在 `+1 MiB` 处镜像，链接上限与后来通过 JEDEC ID 确认的 1 MiB 容量一致。采集记录在本地 `target/fr802x-readonly/fr8029d-board-20261124-d67yknib`。

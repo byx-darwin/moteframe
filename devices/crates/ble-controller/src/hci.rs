@@ -50,6 +50,8 @@ pub(crate) struct HciState<B: LinkBackend> {
     pub scan: Option<AdvertisingData>,
     pub event_mask: u64,
     pub le_mask: u64,
+    #[cfg(feature = "encryption")]
+    pub rpa_timeout: u16,
 }
 fn register_waker(slot: &RefCell<Option<Waker>>, waker: &Waker) {
     // Clone/drop callbacks may reenter the adapter. Both run outside the borrow.
@@ -155,6 +157,8 @@ impl<B: LinkBackend> HciController<B> {
                 scan: None,
                 event_mask: 0x0000_1fff_ffff_ffff,
                 le_mask: 1,
+                #[cfg(feature = "encryption")]
+                rpa_timeout: 900,
             }),
             #[cfg(feature = "external-wake")]
             external_wake: false,
@@ -296,6 +300,9 @@ impl<B: LinkBackend> HciController<B> {
         &self,
         cmd: &C,
     ) -> Result<CommandReply, cmd::Error<HciError<B::Error>>> {
+        #[cfg(feature = "encryption")]
+        let mut bytes = zeroize::Zeroizing::new([0; 64]);
+        #[cfg(not(feature = "encryption"))]
         let mut bytes = [0; 64];
         let len = cmd.params().size();
         if len > bytes.len() {
@@ -425,6 +432,13 @@ impl<B: LinkBackend> Hci for HciController<B> {
                         break;
                     };
                     if buf.encode(&event, state.event_mask, state.le_mask) {
+                        #[cfg(feature = "encryption")]
+                        if matches!(event, crate::ControllerEvent::EncryptionEnabled { .. }) {
+                            state
+                                .core
+                                .backend_mut()
+                                .encryption_observed(crate::EncryptionObservation::EnabledEvent);
+                        }
                         return Ok(true);
                     }
                 }

@@ -49,6 +49,8 @@ pub mod ota_ab_flash;
 #[cfg(any(feature = "ota-v1", feature = "boot-supervisor"))]
 mod ota_policy;
 pub mod phy;
+#[cfg(feature = "wearable-guest-probe")]
+mod wearable_guest;
 pub use fr8029d_chip::radio::trim as radio_trim;
 #[cfg(feature = "ble-gatt-probe")]
 pub mod wake;

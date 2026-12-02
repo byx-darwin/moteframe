@@ -13,6 +13,9 @@ use fr8029d_bringup::{Snapshot, XIP_ENTRY};
 
 global_asm!(include_str!("startup.s"));
 
+#[cfg(feature = "wearable-vector-probe")]
+mod wearable_vectors;
+
 const CPUID: usize = 0xe000_ed00;
 const QSPI0_CONFIG: usize = 0xe00a_4000;
 const QSPI0_SIZE: usize = 0xe00a_4014;
@@ -25,7 +28,7 @@ const DIAGNOSTIC_MAGIC: u32 = if cfg!(feature = "ram-probe") {
 const DIAGNOSTIC_VERSION: u32 = 1;
 
 unsafe extern "C" {
-    static mut __diagnostics_start: [u32; 8];
+    static mut __diagnostics_start: [u32; 64];
 }
 
 #[unsafe(no_mangle)]
@@ -51,6 +54,11 @@ extern "C" fn fr8029d_probe_main(boot_vtor: u32) -> ! {
             snapshot.qspi_size = read_volatile(QSPI0_SIZE as *const u32);
             snapshot.qspi_remap = read_volatile(QSPI0_REMAP as *const u32);
         }
+    }
+
+    #[cfg(feature = "wearable-vector-probe")]
+    if snapshot.classify() as u32 == 1 {
+        wearable_vectors::run(diagnostics);
     }
 
     let fields = [

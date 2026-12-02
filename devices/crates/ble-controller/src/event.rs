@@ -31,6 +31,22 @@ impl HciBuffer {
         self.bytes[3..3 + payload.len()].copy_from_slice(payload);
         self.len = 3 + payload.len();
     }
+    #[cfg(feature = "encryption")]
+    fn encryption_enabled(&mut self, handle: u16, refresh: bool, event_mask: u64) -> bool {
+        let [lo, hi] = handle.to_le_bytes();
+        if refresh {
+            if event_mask & (1 << 47) == 0 {
+                return false;
+            }
+            self.packet(0x30, &[0, lo, hi]);
+        } else {
+            if event_mask & (1 << 7) == 0 {
+                return false;
+            }
+            self.packet(0x08, &[0, lo, hi, 1]);
+        }
+        true
+    }
     pub(crate) fn encode(
         &mut self,
         event: &ControllerEvent,
@@ -57,6 +73,21 @@ impl HciBuffer {
                 p[14..16].copy_from_slice(&parameters.latency().to_le_bytes());
                 p[16..18].copy_from_slice(&parameters.timeout().to_le_bytes());
                 self.packet(0x3e, &p);
+            }
+            #[cfg(feature = "encryption")]
+            ControllerEvent::LongTermKeyRequest { id, reference } => {
+                if event_mask & (1 << 61) == 0 || le_mask & (1 << 4) == 0 {
+                    return false;
+                }
+                let mut payload = [0; 13];
+                payload[0] = 5;
+                payload[1..3].copy_from_slice(&id.handle().to_le_bytes());
+                payload[3..].copy_from_slice(reference.as_le_bytes());
+                self.packet(0x3e, &payload);
+            }
+            #[cfg(feature = "encryption")]
+            ControllerEvent::EncryptionEnabled { id, refresh } => {
+                return self.encryption_enabled(id.handle(), refresh, event_mask);
             }
             ControllerEvent::Acl { id, frame } => {
                 let flags = if frame.kind() == FrameKind::Start {

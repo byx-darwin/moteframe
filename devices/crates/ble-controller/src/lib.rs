@@ -20,6 +20,8 @@ mod controller;
 #[cfg(feature = "data-length")]
 pub use backend::LengthResponseStatus;
 pub use backend::{Advertisement, LinkBackend, LinkEvent, Peer, TxAdmission};
+#[cfg(feature = "encryption")]
+pub use backend::{EncryptionObservation, EncryptionTransition, LongTermKeyReference};
 pub use controller::{ConnectionId, Controller, ControllerError, ControllerEvent, Version};
 mod command;
 mod event;
@@ -29,3 +31,8 @@ pub use event::HciBuffer;
 #[cfg(any(feature = "external-wake", feature = "data-length"))]
 pub use hci::HciControllerRef;
 pub use hci::{HciController, HciError};
+
+#[cfg(feature = "smp-trace")]
+mod smp_trace;
+#[cfg(feature = "smp-trace")]
+pub use smp_trace::{SmpCommand, SmpObservation};

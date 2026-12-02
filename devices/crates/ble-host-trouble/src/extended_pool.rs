@@ -4,7 +4,12 @@ use core::cell::Cell;
 use embassy_sync::blocking_mutex::CriticalSectionMutex;
 use static_cell::ConstStaticCell;
 
-const MTU: usize = 251;
+// Four-byte L2CAP header, one SMP opcode, and both P-256 coordinates.
+const MTU: usize = if cfg!(feature = "extended-mtu") {
+    251
+} else {
+    69
+};
 const BUFFERS: usize = 4;
 
 struct Slot {
@@ -19,7 +24,7 @@ static SLOTS: [Slot; BUFFERS] = [const {
     }
 }; BUFFERS];
 
-/// Fixed-capacity Host pool for a 247-byte ATT MTU.
+/// Fixed-capacity Host pool for LE Secure Connections or extended ATT.
 #[derive(Debug)]
 pub struct HostPacketPool;
 
@@ -88,11 +93,16 @@ mod tests {
         assert!(packets.iter().all(Option::is_some));
         assert!(HostPacketPool::allocate().is_none());
         for packet in packets.iter_mut().flatten() {
-            assert_eq!(packet.as_ref().len(), 251);
+            assert_eq!(packet.as_ref().len(), super::MTU);
             packet.as_mut().fill(0x55);
         }
         packets[1] = None;
         assert!(HostPacketPool::allocate().is_some_and(|p| p.as_ref().iter().all(|b| *b == 0)));
-        assert!(packets.iter().flatten().all(|p| p.as_ref()[250] == 0x55));
+        assert!(
+            packets
+                .iter()
+                .flatten()
+                .all(|p| p.as_ref()[super::MTU - 1] == 0x55)
+        );
     }
 }

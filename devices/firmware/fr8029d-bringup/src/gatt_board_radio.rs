@@ -34,6 +34,13 @@ use fr8029d_chip::radio::records::{
 };
 #[cfg(feature = "ble-gatt-event-driven")]
 use {super::gatt_board_wake, fr8029d_bringup::wake::RadioDeadline};
+#[cfg(feature = "ble-gatt-encryption")]
+use {
+    ble_controller::EncryptionTransition,
+    fr8029d_chip::radio::encryption::{
+        KEY_OFFSET, LINK_CONTROL, MIC_BYTES, RX_ENABLE, RX_MIC_ERROR, TX_ENABLE, session_record,
+    },
+};
 
 #[cfg(feature = "ble-gatt-dle")]
 use {
@@ -67,6 +74,8 @@ enum BoardEvent {
         session: u32,
         rx_two_m: bool,
         length_response: bool,
+        #[cfg(feature = "ble-gatt-encryption")]
+        authenticated: bool,
     },
     Acknowledged(u32),
     Disconnected(u8),
@@ -76,6 +85,25 @@ enum BoardEvent {
 
 #[cfg(not(feature = "ble-gatt-dle"))]
 use ble_controller::LinkEvent as BoardEvent;
+
+// Bench counters only. Controller observations occupy words 0..6; the
+// remaining words are hardware-confirmed RX, TX_DONE, key installation,
+// MIC failure, successful TRNG call and failed TRNG call, respectively.
+#[cfg(feature = "ble-gatt-encryption")]
+#[unsafe(no_mangle)]
+static FR29_ENCRYPTION_OBSERVATIONS: [core::sync::atomic::AtomicU32; 12] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; 12];
+
+// Single controller writer. Word 0 publishes the number of completed records.
+#[cfg(feature = "wearable-secure-probe")]
+#[unsafe(no_mangle)]
+static FR29_SMP_OBSERVATIONS: [core::sync::atomic::AtomicU32; 17] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; 17];
+
+#[cfg(feature = "ble-gatt-encryption")]
+fn observed(index: usize) {
+    FR29_ENCRYPTION_OBSERVATIONS[index].fetch_add(1, Ordering::Relaxed);
+}
 
 pub(super) const ADAPTIVE_PHY: bool = !cfg!(feature = "ble-gatt-1m-only");
 const HALF_CLOCK: u32 = CLOCK_MASK.div_ceil(2);
@@ -93,7 +121,19 @@ const NOTIFY_ACK_HIGH: usize = 35;
 // Maintenance and ordinary applications expose different GATT databases.
 // Keep their probe identities distinct so centrals rediscover the OTA characteristic.
 #[cfg(not(feature = "ble-gatt-ota-ab"))]
-const ADDRESS_SUFFIX: u8 = if cfg!(feature = "ble-gatt-ota") {
+const ADDRESS_SUFFIX: u8 = if cfg!(feature = "wearable-secure-probe") {
+    if cfg!(feature = "ble-gatt-freertos") {
+        0xd1
+    } else {
+        0xd0
+    }
+} else if cfg!(feature = "wearable-guest-probe") {
+    if cfg!(feature = "ble-gatt-freertos") {
+        0xcf
+    } else {
+        0xce
+    }
+} else if cfg!(feature = "ble-gatt-ota") {
     if cfg!(feature = "ble-gatt-freertos") {
         0xc6
     } else {
@@ -126,6 +166,7 @@ const LAST_ATT_RX: usize = 55;
 const LAST_ATT_TX: usize = 56;
 const RADIO_TIMEOUTS: usize = 61;
 const NOTIFY_ACK_TOKEN: usize = 62;
+const RX_CRC_ERROR: u16 = 0x0008;
 const RX_REPEATED: u16 = 0x0040;
 
 fn received_pdu(status: u16, header: u16) -> Option<(FrameKind, bool)> {
@@ -144,8 +185,8 @@ fn received_pdu(status: u16, header: u16) -> Option<(FrameKind, bool)> {
 }
 
 #[cfg(feature = "ble-gatt-dle")]
-fn is_length_response(packet: &HeldRx) -> bool {
-    let len = usize::from(packet.header >> 8);
+fn is_length_response(packet: &HeldRx, len: u8) -> bool {
+    let len = usize::from(len);
     packet.link_id == u16::from(LINK_ID)
         && received_pdu(packet.status, packet.header) == Some((FrameKind::Control, true))
         && len >= 2
@@ -209,7 +250,7 @@ mod tests {
         Ok(radio)
     }
 
-    #[cfg(feature = "ble-gatt-dle")]
+    #[cfg(any(feature = "ble-gatt-dle", feature = "ble-gatt-encryption"))]
     fn ready_rx(index: usize, kind: u8, status: u16, coarse: u32, payload: &[u8]) {
         use super::*;
         use fr8029d_bringup::advertising::{RX_OFFSET, RX_WORDS};
@@ -362,10 +403,13 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(all(
-        feature = "mic1-acquisition",
-        feature = "ble-gatt-xip",
-        not(feature = "ble-gatt-dle")
+    #[cfg(any(
+        all(feature = "ble-gatt-encryption", feature = "ble-gatt-event-driven"),
+        all(
+            feature = "mic1-acquisition",
+            feature = "ble-gatt-xip",
+            not(feature = "ble-gatt-dle")
+        )
     ))]
     #[test]
     fn preempted_slot_skips_instead_of_starting_a_completion_watchdog() -> Result<(), u32> {
@@ -591,6 +635,142 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "ble-gatt-encryption")]
+    #[test]
+    fn cipher_transitions_keep_busy_descriptor_and_retransmission_mode() -> Result<(), u32> {
+        use super::*;
+        use ble_controller::EncryptionTransition::*;
+        let mut radio = connected_fixture()?;
+        assert!(radio.install_session_key(&[0x55; 16], &[0x66; 8])?);
+        let ctrl = |opcode| LinkFrame::new(FrameKind::Control, &[opcode]).map_err(|_| 20u32);
+        let descriptor = PACKET_RAM + usize::from(TX_OFFSET);
+        let mode = || halfword(CONTROL + 2) & 6;
+        assert_eq!(mode(), 0);
+        assert_eq!(
+            radio.transmit_encryption_control(1, ctrl(5)?, StartReceive)?,
+            TxAdmission::Committed
+        );
+        assert_eq!(mode(), 2);
+        assert_eq!(halfword(descriptor + TX_HEADER), 0x0103);
+        assert_eq!(halfword(CONTROL + 0x3c), 0x5555);
+        assert_eq!(
+            radio.transmit_encryption_control(2, ctrl(6)?, StartTransmit)?,
+            TxAdmission::Busy
+        );
+        assert_eq!(mode(), 2);
+        assert_eq!(halfword(descriptor + TX_HEADER), 0x0103);
+        set_halfword(descriptor, halfword(descriptor) | TX_DONE);
+        radio.connection_ended(0)?;
+        assert_eq!(
+            radio.transmit_encryption_control(2, ctrl(6)?, StartTransmit)?,
+            TxAdmission::Committed
+        );
+        assert_eq!(mode(), 6);
+        assert_eq!(halfword(descriptor + TX_HEADER), 0x0503);
+        let ack = |radio: &mut Radio| {
+            set_halfword(descriptor, halfword(descriptor) | TX_DONE);
+            radio.connection_ended(0)
+        };
+        ack(&mut radio)?;
+        assert_eq!(
+            radio.transmit_encryption_control(3, ctrl(11)?, PauseReceive)?,
+            TxAdmission::Committed
+        );
+        assert_eq!(mode(), 4);
+        assert_eq!(halfword(descriptor + TX_HEADER), 0x0503);
+        assert_eq!(
+            radio.transmit_encryption_control(4, ctrl(4)?, PauseTransmit)?,
+            TxAdmission::Busy
+        );
+        assert_eq!(mode(), 4);
+        ack(&mut radio)?;
+        assert_eq!(
+            radio.transmit_encryption_control(4, ctrl(4)?, PauseTransmit)?,
+            TxAdmission::Committed
+        );
+        assert_eq!(mode(), 0);
+        assert_eq!(halfword(descriptor + TX_HEADER), 0x0103);
+        radio.stop()?;
+        assert_eq!(mode(), 0);
+        assert_eq!(halfword(CONTROL + 0x3c), 0);
+        Ok(())
+    }
+
+    #[cfg(feature = "ble-gatt-encryption")]
+    #[test]
+    fn only_crc_valid_new_packets_with_a_mic_are_authenticated() -> Result<(), u32> {
+        use super::*;
+        let mut radio = connected_fixture()?;
+        ready_rx(0, 3, 0, 1, &[8]);
+        radio.connection_ended(1)?;
+        assert!(matches!(radio.poll()?, Some(LinkEvent::Connected(..))));
+        assert!(matches!(radio.poll()?, Some(LinkEvent::Received(_))));
+        assert!(radio.install_session_key(&[1; 16], &[2; 8])?);
+        let start = LinkFrame::new(FrameKind::Control, &[5]).map_err(|_| 20u32)?;
+        radio.transmit_encryption_control(11, start, EncryptionTransition::StartReceive)?;
+        // The descriptor holds decrypted payload; its length still includes MIC.
+        ready_rx(1, 3, 0, 2, &[6, 0xaa, 0xbb, 0xcc, 0xdd]);
+        radio.connection_ended(2)?;
+        assert!(
+            matches!(radio.poll()?,Some(LinkEvent::Authenticated(frame)) if frame.payload()==[6])
+        );
+        ready_rx(2, 3, RX_REPEATED, 3, &[6, 0xaa, 0xbb, 0xcc, 0xdd]);
+        radio.connection_ended(3)?;
+        assert!(radio.events.is_empty());
+        // Empty PDUs carry no MIC, do not authenticate Host traffic, and do
+        // not advance either packet counter. Hardware exchanges these itself.
+        ready_rx(3, 1, 0, 4, &[]);
+        radio.connection_ended(4)?;
+        assert!(radio.events.is_empty());
+        ready_rx(4, 3, 0x10, 5, &[6, 0, 0, 0, 0]);
+        radio.connection_ended(4)?;
+        assert!(matches!(radio.poll()?, Some(LinkEvent::Disconnected(0x3d))));
+        assert_eq!(halfword(CONTROL + 0x3c), 0);
+        Ok(())
+    }
+
+    #[cfg(all(feature = "ble-gatt-dle", feature = "ble-gatt-encryption"))]
+    #[test]
+    fn encrypted_airtime_reserves_the_mic_with_asymmetric_phy_and_length() -> Result<(), u32> {
+        use super::*;
+        let mut radio = connected_fixture()?;
+        let link = radio.link.as_mut().ok_or(21u32)?;
+        link.limits = DataLength {
+            tx_octets: 251,
+            rx_octets: 251,
+            tx_time: 328,
+            rx_time: 328,
+        };
+        link.cipher.mode = RX_ENABLE | TX_ENABLE;
+        assert_eq!(link.tx_airtime().octets(), 27);
+        assert_eq!(link.rx_airtime(true).octets(), 67);
+        Ok(())
+    }
+
+    #[cfg(any(feature = "ble-gatt-dle", feature = "ble-gatt-encryption"))]
+    #[test]
+    fn a_valid_retry_in_the_same_event_does_not_move_the_next_receive_window() -> Result<(), u32> {
+        use super::*;
+
+        let mut radio = connected_fixture()?;
+        ready_rx(0, 1, 0, 1, &[]);
+        radio.connection_ended(1)?;
+        assert!(matches!(radio.poll()?, Some(LinkEvent::Connected(..))));
+
+        // 30 ms between event starts. The peer's first PDU is rejected;
+        // a valid packet follows 1.25 ms later, within the same event.
+        ready_rx(1, 2, 0x08, 97, &[1, 0, 4, 0, 0x12]);
+        ready_rx(2, 2, 0, 101, &[1, 0, 4, 0, 0x12]);
+        radio.connection_ended(103)?;
+        assert!(
+            matches!(radio.poll()?, Some(LinkEvent::Received(frame)) if frame.payload() == [1, 0, 4, 0, 0x12])
+        );
+        assert!(radio.events.is_empty());
+        let link = radio.link.as_ref().ok_or(21_u32)?;
+        assert_eq!(link.event.start.coarse, 193);
+        Ok(())
+    }
+
     #[test]
     fn repeated_data_can_track_the_anchor_but_is_never_delivered_twice() {
         assert_eq!(received_pdu(0x00, 0x0b02), Some((FrameKind::Start, true)));
@@ -616,8 +796,84 @@ enum LengthResponse {
     Received(u32),
 }
 
+#[cfg(feature = "ble-gatt-encryption")]
+#[derive(Default)]
+struct Cipher {
+    mode: u16,
+    staged: bool,
+    material: [u16; 18],
+}
+
+#[cfg(feature = "ble-gatt-encryption")]
+impl core::fmt::Debug for Cipher {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Cipher")
+            .field("mode", &self.mode)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "ble-gatt-encryption")]
+impl Cipher {
+    fn erase_material(&mut self) {
+        for word in &mut self.material {
+            // SAFETY: The field is exclusively borrowed and correctly aligned.
+            unsafe { core::ptr::write_volatile(word, 0) };
+        }
+        self.staged = false;
+    }
+
+    fn accept_nonempty(&self, air_len: u8) -> Option<u8> {
+        if self.mode & RX_ENABLE == 0 {
+            return Some(air_len);
+        }
+        let length = air_len.checked_sub(MIC_BYTES).filter(|n| *n != 0)?;
+        observed(6);
+        Some(length)
+    }
+
+    fn transition(&mut self, transition: EncryptionTransition) -> Result<(), u32> {
+        match transition {
+            EncryptionTransition::StartReceive if self.mode == 0 && self.staged => {
+                write_record(CONTROL + KEY_OFFSET, &self.material);
+                self.erase_material();
+                observed(8);
+                self.mode = RX_ENABLE;
+            }
+            EncryptionTransition::StartTransmit if self.mode == RX_ENABLE => self.mode |= TX_ENABLE,
+            EncryptionTransition::PauseReceive if self.mode == RX_ENABLE | TX_ENABLE => {
+                self.mode = TX_ENABLE;
+            }
+            EncryptionTransition::PauseTransmit if self.mode == TX_ENABLE => self.mode = 0,
+            _ => return Err(25),
+        }
+        let control = CONTROL + LINK_CONTROL;
+        set_halfword(
+            control,
+            (halfword(control) & !(RX_ENABLE | TX_ENABLE)) | self.mode,
+        );
+        Ok(())
+    }
+}
+
+#[cfg(feature = "ble-gatt-encryption")]
+impl Drop for Cipher {
+    fn drop(&mut self) {
+        self.erase_material();
+    }
+}
+
+#[cfg(feature = "ble-gatt-encryption")]
+fn clear_hardware_cipher() {
+    let control = CONTROL + LINK_CONTROL;
+    set_halfword(control, halfword(control) & !(RX_ENABLE | TX_ENABLE));
+    write_record(CONTROL + KEY_OFFSET, &[0; 18]);
+}
+
 #[derive(Debug)]
 struct Link {
+    #[cfg(feature = "ble-gatt-encryption")]
+    cipher: Cipher,
     request: ConnectionRequest,
     request_time: PacketTime,
     event: ConnectionEvent,
@@ -660,6 +916,8 @@ impl Link {
             }
         }
         Ok(Self {
+            #[cfg(feature = "ble-gatt-encryption")]
+            cipher: Cipher::default(),
             request,
             request_time,
             event,
@@ -751,6 +1009,14 @@ impl Link {
 
     #[cfg(feature = "ble-gatt-dle")]
     fn tx_airtime(&self) -> DataAirtime {
+        #[cfg(feature = "ble-gatt-encryption")]
+        if self.cipher.mode & TX_ENABLE != 0 {
+            return Self::encrypted_airtime(
+                self.limits.tx_octets,
+                self.limits.tx_time,
+                self.tx_two_m,
+            );
+        }
         DataAirtime::new(self.limits.tx_octets, self.limits.tx_time, self.tx_two_m)
     }
 
@@ -770,7 +1036,20 @@ impl Link {
 
     #[cfg(feature = "ble-gatt-dle")]
     fn rx_airtime(&self, two_m: bool) -> DataAirtime {
+        #[cfg(feature = "ble-gatt-encryption")]
+        if self.cipher.mode & RX_ENABLE != 0 {
+            return Self::encrypted_airtime(self.limits.rx_octets, self.limits.rx_time, two_m);
+        }
         DataAirtime::new(self.limits.rx_octets, self.limits.rx_time, two_m)
+    }
+
+    #[cfg(all(feature = "ble-gatt-dle", feature = "ble-gatt-encryption"))]
+    fn encrypted_airtime(octets: u16, time: u16, two_m: bool) -> DataAirtime {
+        // Find the payload permitted after reserving airtime for a four-octet
+        // MIC, then build the full slot duration with that MIC included.
+        let mic_us = u16::from(MIC_BYTES) * if two_m { 4 } else { 8 };
+        let max_payload = DataAirtime::new(octets, time.saturating_sub(mic_us), two_m).octets();
+        DataAirtime::new(u16::from(max_payload), time, two_m)
     }
 
     fn expired(&self, now: u32) -> bool {
@@ -886,7 +1165,7 @@ impl Radio {
         Ok(())
     }
 
-    fn connection_ended(&mut self, now: u32) -> Result<(), u32> {
+    fn report_link_updates(&mut self) -> Result<(), u32> {
         let link = self.link.as_mut().ok_or(21_u32)?;
         if link.parameters_changed {
             self.events
@@ -901,6 +1180,10 @@ impl Radio {
             self.events
                 .push(BoardEvent::Acknowledged(tx.token))
                 .map_err(|_| 22_u32)?;
+            #[cfg(feature = "ble-gatt-encryption")]
+            if link.cipher.mode & TX_ENABLE != 0 {
+                observed(7);
+            }
             if tx.is_echo {
                 diagnostic(NOTIFY_ACK_SESSION, self.session);
                 diagnostic(NOTIFY_ACK_TOKEN, tx.token);
@@ -910,9 +1193,16 @@ impl Radio {
             link.tx = None;
             increment(TX_ACKS);
         }
+        Ok(())
+    }
+
+    fn connection_ended(&mut self, now: u32) -> Result<(), u32> {
+        self.report_link_updates()?;
+        let link = self.link.as_mut().ok_or(21_u32)?;
         let mut repeated = false;
         let receiver = self.receiver.as_mut().ok_or(21_u32)?;
         let mut anchor = None;
+        let mut first_crc_time = None;
         for _ in 0..RX_COUNT {
             #[cfg(not(feature = "ble-gatt-dle"))]
             let packet = receiver.pop()?;
@@ -924,7 +1214,23 @@ impl Radio {
                 packet.payload.release(receiver);
                 continue;
             }
+            #[cfg(feature = "ble-gatt-encryption")]
+            let authenticated = link.cipher.mode & RX_ENABLE != 0;
+            // The ROM checks CRC/duplicate/receive errors before the MIC bit
+            // (0x28a82..0x28a9c). End a MIC-failed link before publishing any
+            // queued payload or TX completion from the same event.
+            #[cfg(feature = "ble-gatt-encryption")]
+            if authenticated && packet.status & (0x4f | RX_MIC_ERROR) == RX_MIC_ERROR {
+                observed(9);
+                return self.end_link(now, 0x3d);
+            }
             let Some((kind, new_payload)) = received_pdu(packet.status, packet.header) else {
+                // A synchronized PDU with a bad CRC can be retried within
+                // this event. Its timestamp locates the anchor, but only a
+                // subsequent valid PDU may refresh link supervision.
+                if packet.status & CONNECTED_RX_ERRORS == RX_CRC_ERROR {
+                    first_crc_time.get_or_insert(packet.time);
+                }
                 #[cfg(feature = "ble-gatt-dle")]
                 packet.payload.release(receiver);
                 continue;
@@ -937,13 +1243,17 @@ impl Radio {
                 self.session = self.session.saturating_add(1);
             }
             repeated |= !new_payload;
-            anchor.get_or_insert(
-                packet
-                    .time
-                    .data_anchor_for_phy(ADAPTIVE_PHY && link.phy.rx_two_m()),
-            );
+            anchor.get_or_insert_with(|| {
+                first_crc_time
+                    .unwrap_or(packet.time)
+                    .data_anchor_for_phy(ADAPTIVE_PHY && link.phy.rx_two_m())
+            });
             let length = packet.header.to_le_bytes()[1];
             if new_payload && length != 0 {
+                #[cfg(feature = "ble-gatt-encryption")]
+                let Some(length) = link.cipher.accept_nonempty(length) else {
+                    return self.end_link(now, 0x3d);
+                };
                 #[cfg(not(feature = "ble-gatt-dle"))]
                 let observation = {
                     let bytes = packet.payload.get(..usize::from(length)).ok_or(20_u32)?;
@@ -952,10 +1262,17 @@ impl Radio {
                     if kind == FrameKind::Start {
                         record_att(bytes, ATT_RX, LAST_ATT_RX);
                     }
+                    #[cfg(feature = "ble-gatt-encryption")]
+                    if authenticated {
+                        BoardEvent::Authenticated(frame)
+                    } else {
+                        BoardEvent::Received(frame)
+                    }
+                    #[cfg(not(feature = "ble-gatt-encryption"))]
                     BoardEvent::Received(frame)
                 };
                 #[cfg(feature = "ble-gatt-dle")]
-                let length_response = is_length_response(&packet);
+                let length_response = is_length_response(&packet, length);
                 #[cfg(feature = "ble-gatt-dle")]
                 let observation = BoardEvent::Received {
                     kind,
@@ -964,6 +1281,8 @@ impl Radio {
                     session: self.session,
                     rx_two_m: link.phy.rx_two_m(),
                     length_response,
+                    #[cfg(feature = "ble-gatt-encryption")]
+                    authenticated,
                 };
                 self.events.push(observation).map_err(|_| 22_u32)?;
                 #[cfg(feature = "ble-gatt-dle")]
@@ -992,6 +1311,24 @@ impl Radio {
         kind: FrameKind,
         header: [u8; 2],
         payload: &[u8],
+    ) -> Result<TxAdmission, u32> {
+        self.commit_descriptor(
+            token,
+            kind,
+            header,
+            payload,
+            #[cfg(feature = "ble-gatt-encryption")]
+            None,
+        )
+    }
+
+    fn commit_descriptor(
+        &mut self,
+        token: u32,
+        kind: FrameKind,
+        header: [u8; 2],
+        payload: &[u8],
+        #[cfg(feature = "ble-gatt-encryption")] transition: Option<EncryptionTransition>,
     ) -> Result<TxAdmission, u32> {
         #[cfg(feature = "ble-gatt-dle")]
         if self.link.is_none() && !self.events.is_empty() {
@@ -1023,10 +1360,25 @@ impl Radio {
         if next & TX_DONE == 0 {
             return Err(21);
         }
+        // The baseband owns retransmissions and increments its 39-bit counter
+        // only for a new nonempty PDU. This single descriptor cannot change
+        // mode until its TX_DONE bit is returned to the CPU.
+        #[cfg(feature = "ble-gatt-encryption")]
+        if let Some(transition) = transition {
+            link.cipher.transition(transition)?;
+        }
+        #[cfg(feature = "ble-gatt-encryption")]
+        let air_header = if link.cipher.mode & TX_ENABLE != 0 && !payload.is_empty() {
+            [header[0], header[1].checked_add(MIC_BYTES).ok_or(20_u32)?]
+        } else {
+            header
+        };
+        #[cfg(not(feature = "ble-gatt-encryption"))]
+        let air_header = header;
         for (index, &byte) in payload.iter().enumerate() {
             write8(PACKET_RAM + usize::from(TX_PAYLOAD_OFFSET) + index, byte);
         }
-        set_halfword(descriptor + TX_HEADER, u16::from_le_bytes(header));
+        set_halfword(descriptor + TX_HEADER, u16::from_le_bytes(air_header));
         set_halfword(descriptor + TX_PAYLOAD, TX_PAYLOAD_OFFSET);
         fence(Ordering::Release);
         set_halfword(descriptor, next & !TX_DONE);
@@ -1041,7 +1393,8 @@ impl Radio {
             len: header[1],
             token,
             offset,
-            is_echo: echo_fragment(&mut link.echo_remaining, kind, payload),
+            is_echo: !cfg!(feature = "ble-gatt-encryption")
+                && echo_fragment(&mut link.echo_remaining, kind, payload),
         });
         increment(TX_COMMITS);
         if kind == FrameKind::Start {
@@ -1050,6 +1403,10 @@ impl Radio {
         Ok(TxAdmission::Committed)
     }
 
+    #[cfg_attr(
+        all(feature = "ble-gatt-ota", not(feature = "wearable-secure-probe")),
+        inline(never)
+    )]
     fn service_radio(&mut self) -> Result<(), u32> {
         if !self.initialized {
             return Ok(());
@@ -1071,7 +1428,7 @@ impl Radio {
                 }
             } else if pending.expired(now) {
                 let now = self.restart_baseband()?;
-                self.end_link(now)?;
+                self.end_link(now, 0x08)?;
             }
         } else {
             self.schedule(now)?;
@@ -1095,6 +1452,8 @@ impl Radio {
                 session,
                 rx_two_m,
                 length_response,
+                #[cfg(feature = "ble-gatt-encryption")]
+                authenticated,
             } => {
                 if session != self.session {
                     return Err(21);
@@ -1103,6 +1462,14 @@ impl Radio {
                 // independently, so use the rate of the completed RX slot.
                 let link = self.link.as_mut().ok_or(21_u32)?;
                 link.queued_length_responses -= u8::from(length_response);
+                #[cfg(feature = "ble-gatt-encryption")]
+                let limit = if authenticated {
+                    Link::encrypted_airtime(link.limits.rx_octets, link.limits.rx_time, rx_two_m)
+                } else {
+                    DataAirtime::new(link.limits.rx_octets, link.limits.rx_time, rx_two_m)
+                }
+                .octets();
+                #[cfg(not(feature = "ble-gatt-encryption"))]
                 let limit = link.rx_airtime(rx_two_m).octets();
                 let receiver = self.receiver.as_mut().ok_or(21_u32)?;
                 if len > limit {
@@ -1110,8 +1477,15 @@ impl Radio {
                     return Err(20);
                 }
                 *out = LinkEvent::Received(LinkFrame::EMPTY);
-                let LinkEvent::Received(frame) = out else {
-                    unreachable!()
+                #[cfg(feature = "ble-gatt-encryption")]
+                if authenticated {
+                    *out = LinkEvent::Authenticated(LinkFrame::EMPTY);
+                }
+                let frame = match out {
+                    LinkEvent::Received(frame) => frame,
+                    #[cfg(feature = "ble-gatt-encryption")]
+                    LinkEvent::Authenticated(frame) => frame,
+                    _ => unreachable!(),
                 };
                 let copied = frame.read_payload(kind, len, |i| buffer.byte(i));
                 buffer.release(receiver);
@@ -1133,17 +1507,25 @@ impl Radio {
 
     fn expire_link(&mut self, now: u32) -> Result<(), u32> {
         if self.link.as_ref().is_some_and(|link| link.expired(now)) {
-            self.end_link(now)?;
+            self.end_link(now, 0x08)?;
         }
         Ok(())
     }
 
     #[cold]
     #[inline(never)]
-    fn end_link(&mut self, now: u32) -> Result<(), u32> {
+    fn end_link(&mut self, now: u32, reason: u8) -> Result<(), u32> {
         let established = self.link.as_ref().is_some_and(|link| link.anchor.is_some());
+        #[cfg(feature = "ble-gatt-encryption")]
+        if self.link.is_some() {
+            clear_hardware_cipher();
+        }
         self.link = None;
         if established {
+            #[cfg(all(feature = "ble-gatt-encryption", not(feature = "ble-gatt-dle")))]
+            if reason == 0x3d {
+                self.events.clear();
+            }
             #[cfg(feature = "ble-gatt-dle")]
             {
                 // No slot is in flight. Retire this epoch's held RX descriptors.
@@ -1161,7 +1543,7 @@ impl Radio {
             }
             self.advertisement = None;
             self.events
-                .push(BoardEvent::Disconnected(0x08))
+                .push(BoardEvent::Disconnected(reason))
                 .map_err(|_| 22_u32)?;
         } else if let Some(advertisement) = self.advertisement {
             self.start_advertising(now, &advertisement);
@@ -1218,6 +1600,7 @@ impl Radio {
                 );
                 #[cfg(any(
                     feature = "ble-gatt-ota-ab",
+                    all(feature = "ble-gatt-encryption", feature = "ble-gatt-event-driven"),
                     all(
                         feature = "mic1-acquisition",
                         feature = "ble-gatt-xip",
@@ -1247,6 +1630,7 @@ impl Radio {
                 };
                 #[cfg(not(any(
                     feature = "ble-gatt-ota-ab",
+                    all(feature = "ble-gatt-encryption", feature = "ble-gatt-event-driven"),
                     all(
                         feature = "mic1-acquisition",
                         feature = "ble-gatt-xip",
@@ -1287,6 +1671,87 @@ impl Radio {
 
 impl LinkBackend for Radio {
     type Error = u32;
+
+    #[cfg(feature = "wearable-secure-probe")]
+    fn smp_observed(&mut self, event: ble_controller::SmpObservation) {
+        use ble_controller::{SmpCommand, SmpObservation};
+        let word = |direction: u32, cmd: SmpCommand| {
+            direction << 30
+                | u32::from(cmd.opcode.min(0x0f)) << 24
+                | u32::from(cmd.failure) << 16
+                | u32::from(cmd.length)
+        };
+        let record = match event {
+            SmpObservation::Received(cmd) => word(1, cmd),
+            SmpObservation::Transmitted(cmd) => word(2, cmd),
+            SmpObservation::Disconnected(reason) => 3 << 30 | u32::from(reason) << 16,
+        };
+        let count = FR29_SMP_OBSERVATIONS[0].load(Ordering::Relaxed);
+        let index = 1 + (count as usize & 15);
+        FR29_SMP_OBSERVATIONS[index].store(record, Ordering::Relaxed);
+        FR29_SMP_OBSERVATIONS[0].store(count.wrapping_add(1), Ordering::Release);
+    }
+
+    #[cfg(feature = "ble-gatt-encryption")]
+    fn encryption_observed(&mut self, event: ble_controller::EncryptionObservation) {
+        observed(event as usize);
+    }
+
+    #[cfg(feature = "ble-gatt-encryption")]
+    fn supports_encryption(&self) -> bool {
+        true
+    }
+
+    #[cfg(feature = "ble-gatt-encryption")]
+    fn fill_random(&mut self, bytes: &mut [u8]) -> Result<bool, u32> {
+        #[cfg(target_arch = "arm")]
+        {
+            let result = fr8029d_chip::trng::fill(bytes);
+            observed(if result.is_ok() { 10 } else { 11 });
+            result.map(|()| true).map_err(|_| 26)
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            bytes.fill(0);
+            Err(26)
+        }
+    }
+
+    #[cfg(feature = "ble-gatt-encryption")]
+    fn install_session_key(&mut self, key_le: &[u8; 16], iv_le: &[u8; 8]) -> Result<bool, u32> {
+        let cipher = &mut self.link.as_mut().ok_or(21_u32)?.cipher;
+        if cipher.staged || cipher.mode & RX_ENABLE != 0 {
+            return Err(25);
+        }
+        cipher.material = session_record(key_le, iv_le);
+        cipher.staged = true;
+        Ok(true)
+    }
+
+    #[cfg(feature = "ble-gatt-encryption")]
+    fn transmit_encryption_control(
+        &mut self,
+        token: u32,
+        frame: LinkFrame,
+        transition: EncryptionTransition,
+    ) -> Result<TxAdmission, u32> {
+        if frame.kind() != FrameKind::Control {
+            return Err(20);
+        }
+        let pdu = frame.as_pdu();
+        self.commit_descriptor(
+            token,
+            frame.kind(),
+            [pdu[0], pdu[1]],
+            frame.payload(),
+            Some(transition),
+        )
+    }
+
+    #[cfg(all(feature = "ble-gatt-encryption", not(feature = "ble-gatt-dle")))]
+    fn data_length_clock(&self) -> Option<u32> {
+        self.initialized.then(clock).flatten()
+    }
 
     fn supports_two_m(&self) -> bool {
         ADAPTIVE_PHY
@@ -1360,7 +1825,16 @@ impl LinkBackend for Radio {
                 .receiver
                 .as_ref()
                 .ok_or(21_u32)?
-                .ready_time(is_length_response)?
+                .ready_time(|packet| {
+                    let length = packet.header.to_le_bytes()[1];
+                    #[cfg(feature = "ble-gatt-encryption")]
+                    let length = if link.cipher.mode & RX_ENABLE != 0 {
+                        length.saturating_sub(MIC_BYTES)
+                    } else {
+                        length
+                    };
+                    is_length_response(packet, length)
+                })?
                 .map(|time| time.coarse),
             _ => None,
         };
@@ -1437,6 +1911,10 @@ impl LinkBackend for Radio {
                 }
                 Err(error) => return Err(error),
             }
+        }
+        #[cfg(feature = "ble-gatt-encryption")]
+        if self.link.is_some() {
+            clear_hardware_cipher();
         }
         self.receiver = None;
         self.advertisement = None;
@@ -1536,6 +2014,10 @@ impl LinkBackend for Radio {
     }
 }
 
+#[cfg_attr(
+    all(feature = "ble-gatt-ota", not(feature = "wearable-secure-probe")),
+    inline(never)
+)]
 fn record_att(payload: &[u8], counter: usize, last_opcode: usize) {
     if let [_, _, 4, 0, opcode, ..] = payload {
         increment(counter);

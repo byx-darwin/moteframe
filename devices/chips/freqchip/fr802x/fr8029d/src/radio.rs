@@ -42,3 +42,6 @@ mod tests {
         }
     }
 }
+
+/// Link encryption control and exchange-memory encodings.
+pub mod encryption;

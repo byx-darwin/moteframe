@@ -74,6 +74,10 @@ pub enum LinkEvent {
     Connected(Peer, ConnectionParameters),
     /// Newly received data; duplicates must have been removed by the backend.
     Received(LinkFrame),
+    /// Newly received nonempty plaintext whose link-layer MIC the backend verified.
+    /// Report an acknowledgement from this radio exchange before its received data.
+    #[cfg(feature = "encryption")]
+    Authenticated(LinkFrame),
     /// Previously committed transmit token acknowledged by the peer.
     Acknowledged(u32),
     /// Hardware connection has stopped, with an HCI reason code.
@@ -94,6 +98,56 @@ pub enum LengthResponseStatus {
     /// The radio has already ended this link and queued its disconnect reason.
     Disconnected(u8),
 }
+/// The ten HCI little-endian octets (Rand and EDIV) identifying a requested LTK.
+#[cfg(feature = "encryption")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct LongTermKeyReference(pub(crate) [u8; 10]);
+#[cfg(feature = "encryption")]
+impl LongTermKeyReference {
+    /// Eight random-number octets followed by the two-byte diversifier.
+    #[must_use]
+    pub const fn as_le_bytes(&self) -> &[u8; 10] {
+        &self.0
+    }
+}
+#[cfg(feature = "encryption")]
+impl core::fmt::Debug for LongTermKeyReference {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LongTermKeyReference")
+            .finish_non_exhaustive()
+    }
+}
+/// Non-secret evidence points for peripheral encryption diagnostics.
+#[cfg(feature = "encryption")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum EncryptionObservation {
+    /// A new, well-formed encryption request was accepted.
+    Request = 0,
+    /// Radio-verified central start response matched the outstanding request.
+    PeerVerified = 1,
+    /// The peer acknowledged the encrypted peripheral start response.
+    FinalAck = 2,
+    /// The HCI transport delivered an enabled or refreshed key event to the Host.
+    EnabledEvent = 3,
+    /// The link ended with reason 0x3D.
+    MicFailure = 4,
+    /// An encryption procedure timed out.
+    Timeout = 5,
+}
+/// Atomic cipher transition associated with one control descriptor.
+#[cfg(feature = "encryption")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EncryptionTransition {
+    /// Send clear `LL_START_ENC_REQ`; accept only MIC-verified nonempty responses.
+    StartReceive,
+    /// Send encrypted `LL_START_ENC_RSP`; encrypt subsequent nonempty transmissions.
+    StartTransmit,
+    /// Send encrypted `LL_PAUSE_ENC_RSP`; expect a clear `LL_PAUSE_ENC_RSP`.
+    PauseReceive,
+    /// Send clear `LL_ENC_RSP` after the pause handshake; stop using the old TX key.
+    PauseTransmit,
+}
 /// Radio backend with hardware-assisted timing, retransmission and SN/NESN.
 ///
 /// A radio-only chip needs an additional software link engine implementing this
@@ -104,6 +158,49 @@ pub enum LengthResponseStatus {
 pub trait LinkBackend: core::fmt::Debug {
     /// Hardware or access error.
     type Error: core::fmt::Debug;
+    /// Receive only completed SMP command metadata and the local HCI disconnect reason.
+    #[cfg(feature = "smp-trace")]
+    fn smp_observed(&mut self, _event: crate::SmpObservation) {}
+    /// Observe a milestone without disclosing keys, identifiers, or payloads.
+    #[cfg(feature = "encryption")]
+    fn encryption_observed(&mut self, _event: EncryptionObservation) {}
+    /// Implements LE peripheral encryption, key refresh, secure randomness, and a
+    /// native clock. Reset and stop must erase session material and cipher state.
+    #[cfg(feature = "encryption")]
+    fn supports_encryption(&self) -> bool {
+        false
+    }
+    /// Fills all bytes from a cryptographically secure source, including when idle.
+    /// # Errors
+    /// Report entropy-source failures. Return false if unsupported.
+    #[cfg(feature = "encryption")]
+    fn fill_random(&mut self, _bytes: &mut [u8]) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+    /// Stages a session key and IV in Bluetooth least-significant-octet-first order.
+    /// # Errors
+    /// Report a device failure; false indicates this operation is unavailable.
+    #[cfg(feature = "encryption")]
+    fn install_session_key(
+        &mut self,
+        _key_le: &[u8; 16],
+        _iv_le: &[u8; 8],
+    ) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+    /// Atomically commits the descriptor and cipher change. Retransmissions retain
+    /// the original mode, counter and bytes. Busy leaves both directions untouched.
+    /// # Errors
+    /// Report any partially programmed or ambiguous state as a device failure.
+    #[cfg(feature = "encryption")]
+    fn transmit_encryption_control(
+        &mut self,
+        _token: u32,
+        _frame: LinkFrame,
+        _transition: EncryptionTransition,
+    ) -> Result<TxAdmission, Self::Error> {
+        Ok(TxAdmission::Busy)
+    }
     /// Preferred maximum outgoing ACL payload per radio packet.
     ///
     /// The Controller splits longer packets into link-layer fragments, with

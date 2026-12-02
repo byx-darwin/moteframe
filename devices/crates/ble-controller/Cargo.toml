@@ -9,9 +9,13 @@ publish.workspace = true
 workspace = true
 
 [features]
+smp-trace = ["encryption"]
 external-wake = []
 data-length = []
+encryption = ["dep:aes", "dep:zeroize"]
 
 [dependencies]
+zeroize = { version = "=1.9.0", default-features = false, optional = true }
+aes = { version = "=0.9.4", default-features = false, features = ["zeroize"], optional = true }
 bt-hci.workspace = true
 embedded-io.workspace = true

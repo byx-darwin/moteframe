@@ -4,7 +4,7 @@ use ble_host_trouble::host::{
     att::{AttClient, AttReq},
     prelude::{
         AttErrorCode, AttributeTable, Characteristic, CharacteristicProp, Error, GattConnection,
-        GattConnectionEvent, GattEvent, PacketPool, PermissionLevel, Service,
+        GattConnectionEvent, GattEvent, PacketPool, Service,
     },
 };
 #[cfg(feature = "ota-ab")]
@@ -17,12 +17,21 @@ use moteframe_ble::{WriteBufferError, WriteSlot};
 pub const SERVICE_UUID: [u8; 16] = 0x2f80_29d0_7ff7_48b0_a64e_d6eb_c735_b251_u128.to_le_bytes();
 /// Custom read/write characteristic UUID in Bluetooth byte order.
 pub const VALUE_UUID: [u8; 16] = 0x2f80_29d1_7ff7_48b0_a64e_d6eb_c735_b251_u128.to_le_bytes();
-/// Four `MoteFrame` attributes followed by the eight SDK simple peripheral attributes.
-pub const ATTRIBUTE_COUNT: usize = 4 + 8;
+/// Bench echo attributes plus the SDK compatibility service in the normal profile.
+pub const ATTRIBUTE_COUNT: usize = if cfg!(feature = "wearable-guest-probe") {
+    4
+} else {
+    12
+};
+#[cfg(not(feature = "wearable-guest-probe"))]
 const SDK_SERVICE_UUID: u16 = 0xfff0;
+#[cfg(not(feature = "wearable-guest-probe"))]
 const SDK_VALUE_UUID: u16 = 0xfff3;
+#[cfg(not(feature = "wearable-guest-probe"))]
 const SDK_READ_ONLY_UUID: [u8; 16] = 0x0783_b03e_8535_b5a0_7140_a304_f4ff_5cba_u128.to_le_bytes();
+#[cfg(not(feature = "wearable-guest-probe"))]
 const USER_DESCRIPTION_UUID: u16 = 0x2901;
+#[cfg(not(feature = "wearable-guest-probe"))]
 const SDK_NOTIFICATION: &[u8] = &[1, 2, 3, 4, 5];
 /// Maximum application value at the default ATT MTU (23 minus opcode and handle).
 pub const VALUE_LEN: usize = 20;
@@ -59,12 +68,13 @@ pub enum OtaReply {
     /// The request could not be accepted.
     Rejected,
     /// The receiver retained its checkpoint after the Flash window timed out.
-    #[cfg(feature = "ota-ab")]
+    #[cfg(any(feature = "ota-ab", feature = "wearable-secure-probe"))]
     Retry,
 }
 
 pub(crate) enum Notification<'a> {
     Echo(&'a [u8]),
+    #[cfg(not(feature = "wearable-guest-probe"))]
     SdkSubscription,
 }
 
@@ -81,6 +91,7 @@ pub enum GattError {
 #[derive(Debug)]
 pub struct GattProfile {
     value: Characteristic<[u8]>,
+    #[cfg(not(feature = "wearable-guest-probe"))]
     sdk_value: Characteristic<[u8]>,
 }
 
@@ -121,26 +132,35 @@ impl GattProfile {
             .to_raw();
         service.build();
 
-        let mut sdk = table.add_service(Service::new(SDK_SERVICE_UUID));
-        let mut first =
-            sdk.add_characteristic_small(SDK_VALUE_UUID, properties, [0_u8, 1, 2, 3, 4]);
-        // The SDK exposes the C strings including their terminating zero byte.
-        first.add_descriptor_ro(
-            USER_DESCRIPTION_UUID,
-            PermissionLevel::Allowed,
-            b"Characteristic 1\0",
-        );
-        let sdk_value = first.build().to_raw();
-        let mut second =
-            sdk.add_characteristic_ro(SDK_READ_ONLY_UUID, &[0x11_u8, 0x22, 0x33, 0x44, 0x55]);
-        second.add_descriptor_ro(
-            USER_DESCRIPTION_UUID,
-            PermissionLevel::Allowed,
-            b"Characteristic 2\0",
-        );
-        second.build();
-        sdk.build();
-        Ok(Self { value, sdk_value })
+        #[cfg(not(feature = "wearable-guest-probe"))]
+        let sdk_value = {
+            use ble_host_trouble::host::prelude::PermissionLevel;
+            let mut sdk = table.add_service(Service::new(SDK_SERVICE_UUID));
+            let mut first =
+                sdk.add_characteristic_small(SDK_VALUE_UUID, properties, [0_u8, 1, 2, 3, 4]);
+            // The SDK exposes the C strings including their terminating zero byte.
+            first.add_descriptor_ro(
+                USER_DESCRIPTION_UUID,
+                PermissionLevel::Allowed,
+                b"Characteristic 1\0",
+            );
+            let sdk_value = first.build().to_raw();
+            let mut second =
+                sdk.add_characteristic_ro(SDK_READ_ONLY_UUID, &[0x11_u8, 0x22, 0x33, 0x44, 0x55]);
+            second.add_descriptor_ro(
+                USER_DESCRIPTION_UUID,
+                PermissionLevel::Allowed,
+                b"Characteristic 2\0",
+            );
+            second.build();
+            sdk.build();
+            sdk_value
+        };
+        Ok(Self {
+            value,
+            #[cfg(not(feature = "wearable-guest-probe"))]
+            sdk_value,
+        })
     }
 
     pub(crate) async fn notify<P: PacketPool>(
@@ -152,6 +172,7 @@ impl GattProfile {
         // connection's corresponding CCCD before sending on the ATT bearer.
         let (characteristic, value) = match notification {
             Notification::Echo(bytes) => (&self.value, bytes),
+            #[cfg(not(feature = "wearable-guest-probe"))]
             Notification::SdkSubscription => (&self.sdk_value, SDK_NOTIFICATION),
         };
         characteristic
@@ -234,7 +255,7 @@ impl GattProfile {
                     let reply = match decision {
                         OtaReply::Accepted => write.accept_unprocessed(),
                         OtaReply::Rejected => write.reject(AttErrorCode::VALUE_NOT_ALLOWED),
-                        #[cfg(feature = "ota-ab")]
+                        #[cfg(any(feature = "ota-ab", feature = "wearable-secure-probe"))]
                         OtaReply::Retry => write.reject(AttErrorCode::INSUFFICIENT_RESOURCES),
                     };
                     reply.map_err(GattError::Host)?.send().await;
@@ -249,27 +270,35 @@ impl GattProfile {
                         writes.push(handle, data).map_err(GattError::Slot)?;
                         Ok(GattProgress::Committed)
                     }
-                } else if Some(handle) == self.sdk_value.cccd_handle {
-                    match data {
-                        [0, 0] => Ok(GattProgress::Continue),
-                        [1, 0] => Ok(GattProgress::SdkSubscribed),
-                        [_, _] => Err(AttErrorCode::VALUE_NOT_ALLOWED),
-                        _ => Err(AttErrorCode::INVALID_ATTRIBUTE_VALUE_LENGTH),
-                    }
-                } else if handle == self.sdk_value.handle && data.len() > VALUE_LEN {
-                    Err(AttErrorCode::INVALID_ATTRIBUTE_VALUE_LENGTH)
                 } else {
+                    #[cfg(not(feature = "wearable-guest-probe"))]
+                    if Some(handle) == self.sdk_value.cccd_handle {
+                        match data {
+                            [0, 0] => Ok(GattProgress::Continue),
+                            [1, 0] => Ok(GattProgress::SdkSubscribed),
+                            [_, _] => Err(AttErrorCode::VALUE_NOT_ALLOWED),
+                            _ => Err(AttErrorCode::INVALID_ATTRIBUTE_VALUE_LENGTH),
+                        }
+                    } else if handle == self.sdk_value.handle && data.len() > VALUE_LEN {
+                        Err(AttErrorCode::INVALID_ATTRIBUTE_VALUE_LENGTH)
+                    } else {
+                        Ok(GattProgress::Continue)
+                    }
+                    #[cfg(feature = "wearable-guest-probe")]
                     Ok(GattProgress::Continue)
                 };
                 match progress {
                     Err(code) => (write.reject(code), GattProgress::Continue),
                     Ok(progress) => {
                         // The SDK acknowledges value writes without storing them.
+                        #[cfg(not(feature = "wearable-guest-probe"))]
                         let reply = if handle == self.sdk_value.handle {
                             write.accept_unprocessed()
                         } else {
                             write.accept()
                         };
+                        #[cfg(feature = "wearable-guest-probe")]
+                        let reply = write.accept();
                         if reply.is_err() && progress == GattProgress::Committed {
                             writes.clear();
                         }

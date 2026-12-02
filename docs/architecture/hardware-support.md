@@ -34,6 +34,22 @@ flowchart TD
 | FreeRTOS 共用桥接 | `devices/runtimes/freertos/` | 复用静态任务创建和通知。处理器端口、中断优先级和时钟由对应固件配置。 |
 | 产品固件 | `devices/firmware/<固件>/` | 组合板级驱动、运行方式和服务；按 Flash 容量、擦除粒度及 ROM 约束核对应用、配置、升级暂存和搬运范围 |
 
+### 穿戴协议与固件升级
+
+```mermaid
+flowchart LR
+    App["App"] -->|GATT| Bind["产品 BLE 适配"]
+    Bind --> Proto["moteframe-wearable-protocol<br/>认证、命令与授权"]
+    Proto -->|已授权的 OTA 请求| Engine["moteframe-ota<br/>传输、续传与完成确认"]
+    Engine -->|限时执行，完成或稍后继续| Adapter["产品安装与存储适配"]
+    Adapter --> FR["FR8029D · ROM 安装或 A/B"]
+    Adapter -.-> Other["其他平台 · 对应的 Flash 和启动器"]
+```
+
+穿戴协议决定 App 能发送哪些请求、需要什么权限，以及如何解释回复。产品在每条连接上提供真实的加密状态、订阅状态、随机数和设备凭据。升级引擎维护传输进度，接受安装策略提供的校验和发布结果。等待存储或射频时间不足时，调用方保留当前请求并在下一次有时间时继续。另一颗芯片可以采用不同页大小、Flash 区域和启动方式，沿用相同的 App 命令。修订 2 的 App 只在 4 KiB 的整倍数处续传。若新平台最小擦除单元为 64 KiB，App 与产品须选择双方都支持的 64 KiB 边界；选错边界时接收器拒绝该请求并保留暂停状态。
+
+接小页 Flash 时，将 `Receiver<M, I, PAGE, RETRY>` 的 `PAGE` 设为物理编程页，`RETRY` 设为该产品接受的最大 DATA 净载荷。接收器可跨多个可用时间窗口写完同一条请求；最后一页完成后才向 App 应答。能够在一次可用窗口内处理最坏情况整包的产品可选 `RETRY=0`。整包时间预算需计入末页填充、跨页编程和相应擦除。
+
 裸机和 FreeRTOS 可共用板级驱动及 GATT 服务，各自接入唤醒与超时等待。FR8029D 的 `0x40000`、`0x41000` 配置槽属于当前 1 MiB 产品布局。现有实现见 [FR8029D 固件和 BLE 架构](../../devices/firmware/fr8029d-bringup/README.md#fr8029d-的-ble-架构)。
 
 ## 首个参考实现

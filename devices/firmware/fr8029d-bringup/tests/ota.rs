@@ -74,6 +74,49 @@ fn reconnect_can_replay_only_the_unconfirmed_sector() {
 }
 
 #[test]
+fn rom_data_waits_for_erase_and_page_windows_without_advancing_the_offset() {
+    use core::task::Poll;
+
+    let data = image(5120);
+    let mut nor = Nor::new();
+    let mut rx = Receiver::new(&mut nor, fr8029d_bringup::ota::manifest(&data).unwrap());
+    rx.receive(&begin(5120, crc32(&data))).unwrap();
+    for (index, chunk) in data[..2052].chunks(57).enumerate() {
+        let offset = index * 57;
+        let frame = data_frame(offset, chunk);
+        let window = match offset {
+            0 => 0, // These first 57 bytes only enter the RAM buffer.
+            228 => {
+                // The first buffered page also needs a 4 KiB sector erase.
+                assert_eq!(
+                    rx.poll_receive_with_budget(&frame, |us| us <= 5_000),
+                    Poll::Pending
+                );
+                28_000
+            }
+            1995 => {
+                // At 2048 bytes this frame programs a page in the existing sector.
+                assert_eq!(
+                    rx.poll_receive_with_budget(&frame, |us| us <= 1_000),
+                    Poll::Pending
+                );
+                5_000
+            }
+            _ => 5_000,
+        };
+        assert_eq!(
+            rx.poll_receive_with_budget(&frame, |us| us <= window),
+            Poll::Ready(Ok(()))
+        );
+    }
+    let start = STAGING.start as usize;
+    assert_eq!(nor.erased, [STAGING.start]);
+    assert_eq!(nor.mutations, 9); // One erase and eight page programs.
+    assert_eq!(&nor.bytes[start..start + 2048], &data[..2048]);
+    assert_eq!(&nor.bytes[start + 2048..start + 2052], &[0xff; 4]);
+}
+
+#[test]
 fn old_begin_restarts_and_a_reboot_has_no_resume_checkpoint() {
     let mut nor = Nor::new();
     let data = image(257);
@@ -236,4 +279,262 @@ fn maximum_image_survives_repeated_cuts_during_first_middle_and_last_copy() {
     assert!(model_boot(&mut nor, None));
     assert_eq!(&nor.bytes[APP.start as usize..APP.end as usize], &data);
     nor.check_neighbors();
+}
+
+#[cfg(feature = "wearable-product-ota")]
+mod product_fixture {
+    use moteframe_wearable_protocol::{
+        business::BusinessBackend,
+        endpoint::{DataQueue, Grant, Product},
+        history::HistoryBackend,
+    };
+    pub(super) struct ProductBoard(pub(super) bool);
+    impl BusinessBackend for ProductBoard {}
+    impl HistoryBackend for ProductBoard {}
+    impl Product for ProductBoard {
+        fn end_session(&mut self) {}
+        fn stop_raw_sampling(&mut self) {}
+        fn discard_queued_data(&mut self, _: DataQueue) {}
+        fn permitted(&self, id: &[u8; 16], grant: Grant) -> bool {
+            self.0 && id == &[1; 16] && grant == Grant::Upgrade
+        }
+    }
+}
+
+#[cfg(feature = "wearable-product-ota")]
+#[test]
+fn product_write_checks_live_grant_before_every_media_access() {
+    use core::task::Poll;
+    use moteframe_wearable_protocol::{
+        Frame, SoftwareAuth, device_proof,
+        endpoint::{Endpoint, Link},
+        installation_key,
+    };
+    use product_fixture::ProductBoard;
+    let data = image(257);
+    let start = begin(257, crc32(&data));
+    let mut product = ProductBoard(false);
+    let mut ep = Endpoint::new();
+    let mut medium = Nor::new();
+    {
+        let mut rx = Receiver::new(&mut medium, fr8029d_bringup::ota::manifest(&data).unwrap());
+        assert_eq!(
+            rx.poll_product_write(&ep, &product, &start, |_| panic!("guest storage")),
+            Poll::Ready(Err(Error::Invalid))
+        );
+        ep.update(
+            &mut product,
+            Link {
+                encrypted: true,
+                control_notify: true,
+                data_notify: false,
+                att_mtu: 23,
+                value_limit: 20,
+            },
+        );
+        let mut auth = SoftwareAuth::new([2; 6], [3; 16], || Ok([4; 16]));
+        let key = installation_key(&[3; 16], &[2; 6], &[1; 16]);
+        for (op, bytes) in [
+            (1, [1; 16]),
+            (2, device_proof(&key, &[2; 6], &[1; 16], &[4; 16])),
+        ] {
+            ep.control(
+                &mut product,
+                &mut auth,
+                0,
+                Frame::new(0, op, &bytes).unwrap().as_bytes(),
+                |reply| {
+                    assert_eq!(reply[2], 0);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            rx.poll_product_write(&ep, &product, &start, |_| panic!("no grant")),
+            Poll::Ready(Err(Error::Invalid))
+        );
+        product.0 = true;
+        assert_eq!(
+            rx.poll_product_write(&ep, &product, &start, |_| true),
+            Poll::Ready(Ok(()))
+        );
+        for (idx, chunk) in data.chunks(15).enumerate() {
+            let frame = data_frame(idx * 15, chunk);
+            assert_eq!(
+                rx.poll_product_write(&ep, &product, &frame, |_| true),
+                Poll::Ready(Ok(()))
+            );
+        }
+        product.0 = false;
+        assert_eq!(
+            rx.poll_product_write(&ep, &product, &[3], |_| panic!("revoked")),
+            Poll::Ready(Err(Error::Invalid))
+        );
+        product.0 = true;
+        assert_eq!(
+            rx.poll_product_write(&ep, &product, &[3], |_| true),
+            Poll::Pending
+        );
+        product.0 = false;
+        assert_eq!(
+            rx.poll_product_write(&ep, &product, &[3], |_| panic!("revoked mid-scan")),
+            Poll::Ready(Err(Error::Invalid))
+        );
+        product.0 = true;
+        while rx
+            .poll_product_write(&ep, &product, &[3], |_| true)
+            .map(Result::unwrap)
+            .is_pending()
+        {}
+        ep.disconnect(&mut product);
+        rx.suspend();
+        assert_eq!(
+            rx.poll_product_write(&ep, &product, &[3], |_| panic!("stale link")),
+            Poll::Ready(Err(Error::Invalid))
+        );
+    }
+    assert_eq!(medium.word(MARKER), MAGIC);
+    medium.check_neighbors();
+}
+
+/// Log medium calls to check the actual I/O performed in each FINISH poll.
+struct ObservedNor {
+    nor: core::cell::RefCell<Nor>,
+    reads: core::cell::Cell<usize>,
+}
+
+impl fr8029d_bringup::ota::Medium for &ObservedNor {
+    fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Error> {
+        self.reads.set(self.reads.get() + 1);
+        (&mut *self.nor.borrow_mut()).read(offset, bytes)
+    }
+    fn erase(&mut self, offset: u32) -> Result<(), Error> {
+        (&mut *self.nor.borrow_mut()).erase(offset)
+    }
+    fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Error> {
+        (&mut *self.nor.borrow_mut()).program(offset, bytes)
+    }
+}
+
+#[test]
+fn rom_finish_requires_a_window_for_each_bounded_step() {
+    use core::task::Poll;
+    let observed = ObservedNor {
+        nor: core::cell::RefCell::new(Nor::new()),
+        reads: core::cell::Cell::new(0),
+    };
+    let data = image(8192 + 257); // Requires erasing the final padding sector.
+    let trusted = fr8029d_bringup::ota::manifest(&data).unwrap();
+    let mut rx = Receiver::new(&observed, trusted);
+    rx.receive(&begin(8449, crc32(&data))).unwrap();
+    rx.receive(&data_frame(0, &data)).unwrap();
+
+    for replay in [false, true] {
+        let initial_mutations = observed.nor.borrow().mutations;
+        let mut polls = 0;
+        loop {
+            let reads = observed.reads.get();
+            let mutations = observed.nor.borrow().mutations;
+            assert_eq!(rx.poll_receive_with_budget(&[3], |_| false), Poll::Pending);
+            assert_eq!(observed.reads.get(), reads, "denied read window");
+            assert_eq!(
+                observed.nor.borrow().mutations,
+                mutations,
+                "denied write window"
+            );
+            let result = rx.poll_receive_with_budget(&[3], |us| {
+                assert!((1..=28_000).contains(&us));
+                true
+            });
+            let nor = observed.nor.borrow();
+            assert!(
+                observed.reads.get() - reads <= 2,
+                "image scan did not yield"
+            );
+            assert!(
+                nor.mutations - mutations <= 1,
+                "multiple NOR commands in one poll"
+            );
+            polls += 1;
+            assert!(polls < 150, "scan failed to make progress");
+            if let Poll::Ready(outcome) = result {
+                outcome.unwrap();
+                assert_eq!(nor.word(MARKER), MAGIC);
+                break;
+            }
+            if !replay {
+                assert_ne!(nor.word(MARKER), MAGIC);
+            }
+        }
+        assert!(polls >= 32, "64 pages need at least 32 windows");
+        if replay {
+            assert_eq!(observed.nor.borrow().mutations, initial_mutations);
+        }
+        rx.suspend();
+    }
+}
+
+#[test]
+fn rom_finish_reconnect_accepts_only_the_exact_published_image_without_mutation() {
+    let data = image(257);
+    let trusted = fr8029d_bringup::ota::manifest(&data).unwrap();
+    let mut nor = Nor::new();
+    download(&mut nor, &data, Sha256::digest(&data).into()).unwrap();
+    let mutations = nor.mutations;
+    let replay = |nor: &mut Nor, pin| {
+        let result = Receiver::new(&mut *nor, pin).receive(&[3]);
+        assert_eq!(nor.mutations, mutations);
+        result
+    };
+    assert_eq!(replay(&mut nor, trusted), Ok(()));
+    let mut foreign = trusted;
+    foreign[8] ^= 1; // Same length and CRC, different approved SHA-256.
+    assert_eq!(replay(&mut nor, foreign), Err(Error::Invalid));
+    for address in [
+        MARKER,
+        INFO,
+        INFO + 4,
+        INFO + 44,
+        STAGING.start + 64,
+        STAGING.start + 4096,
+    ] {
+        nor.bytes[address as usize] ^= 1;
+        assert!(
+            replay(&mut nor, trusted).is_err(),
+            "accepted modified {address:#x}"
+        );
+        nor.bytes[address as usize] ^= 1;
+    }
+    nor.check_neighbors();
+}
+
+#[test]
+fn a_disconnect_after_the_rom_prefix_cannot_publish_or_ack_an_incomplete_record() {
+    use core::task::Poll;
+    let observed = ObservedNor {
+        nor: core::cell::RefCell::new(Nor::new()),
+        reads: core::cell::Cell::new(0),
+    };
+    let data = image(257);
+    let pin = fr8029d_bringup::ota::manifest(&data).unwrap();
+    let mut rx = Receiver::new(&observed, pin);
+    rx.receive(&begin(257, crc32(&data))).unwrap();
+    rx.receive(&data_frame(0, &data)).unwrap();
+    for _ in 0..64 {
+        assert_eq!(rx.poll_receive(&[3]), Poll::Pending);
+        if observed.nor.borrow().word(INFO + 8) == 257 {
+            break;
+        }
+    }
+    assert_eq!(observed.nor.borrow().word(INFO + 8), 257);
+    assert_eq!(observed.nor.borrow().word(MARKER), u32::MAX);
+    let mutations = observed.nor.borrow().mutations;
+    rx.suspend();
+    assert_eq!(rx.receive(&[3]), Err(Error::Invalid));
+    assert_eq!(observed.nor.borrow().mutations, mutations);
+    rx.receive(&resume_frame(&data, 0)).unwrap();
+    rx.receive(&data_frame(0, &data)).unwrap();
+    rx.receive(&[3]).unwrap();
+    assert_eq!(observed.nor.borrow().word(MARKER), MAGIC);
 }

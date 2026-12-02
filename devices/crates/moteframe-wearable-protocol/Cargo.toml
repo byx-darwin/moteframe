@@ -1,0 +1,16 @@
+[package]
+name = "moteframe-wearable-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+description = "Bounded wearable BLE application protocol, basic revision 2"
+
+[lints]
+workspace = true
+
+[dependencies]
+aes = {version = "=0.9.4", default-features = false, features = ["zeroize"]}
+cmac = {version = "=0.8.0", default-features = false, features = ["zeroize"]}
+zeroize = {version = "=1.9.0", default-features = false}

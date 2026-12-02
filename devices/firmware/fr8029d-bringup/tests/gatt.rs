@@ -155,7 +155,11 @@ fn pump_until(pump: &mut impl FnMut(), done: impl Fn() -> bool) {
 #[test]
 fn test_should_leave_a_short_attribute_table_untouched() {
     let mut storage = [0; fr8029d_bringup::gatt::VALUE_LEN];
-    let mut table: AttributeTable<'_, NoopRawMutex, 11> = AttributeTable::new();
+    let mut table: AttributeTable<
+        '_,
+        NoopRawMutex,
+        { fr8029d_bringup::gatt::ATTRIBUTE_COUNT - 1 },
+    > = AttributeTable::new();
     assert!(GattProfile::add(&mut table, &mut storage).is_err());
     assert_eq!(table.len(), 0);
 }
@@ -242,12 +246,19 @@ fn test_should_discover_read_and_commit_only_complete_write_requests() {
         23
     };
     radio.exchange(&mut pump, &[0x02, 64, 0], &[0x03, mtu, 0]);
+    // With no SDK service following the echo, the Host ends this primary group at FFFF.
+    let [end_lo, end_hi] = if cfg!(feature = "wearable-guest-probe") {
+        u16::MAX
+    } else {
+        4
+    }
+    .to_le_bytes();
     radio.exchange(
         &mut pump,
         &[0x10, 1, 0, 0xff, 0xff, 0x00, 0x28],
         &[
-            0x11, 20, 1, 0, 4, 0, 0x51, 0xb2, 0x35, 0xc7, 0xeb, 0xd6, 0x4e, 0xa6, 0xb0, 0x48, 0xf7,
-            0x7f, 0xd0, 0x29, 0x80, 0x2f,
+            0x11, 20, 1, 0, end_lo, end_hi, 0x51, 0xb2, 0x35, 0xc7, 0xeb, 0xd6, 0x4e, 0xa6, 0xb0,
+            0x48, 0xf7, 0x7f, 0xd0, 0x29, 0x80, 0x2f,
         ],
     );
     radio.exchange(
@@ -473,11 +484,13 @@ fn expected_commit(value: &[u8]) -> GattReport {
     })
 }
 
+#[cfg(not(feature = "wearable-guest-probe"))]
 fn check_sdk_service(radio: &ScriptedRadio, pump: &mut impl FnMut()) {
+    let [end_lo, end_hi] = u16::MAX.to_le_bytes();
     radio.exchange(
         pump,
         &[0x10, 11, 0, 0xff, 0xff, 0x00, 0x28],
-        &[0x11, 6, 11, 0, 0xff, 0xff, 0xf0, 0xff],
+        &[0x11, 6, 11, 0, end_lo, end_hi, 0xf0, 0xff],
     );
     radio.exchange(
         pump,
@@ -505,6 +518,7 @@ fn check_sdk_service(radio: &ScriptedRadio, pump: &mut impl FnMut()) {
     radio.exchange(pump, &[0x0a, 13, 0], &[0x0b, 0, 1, 2, 3, 4]);
 }
 
+#[cfg(not(feature = "wearable-guest-probe"))]
 fn subscribe_sdk(radio: &ScriptedRadio, pump: &mut impl FnMut()) {
     for (cccd, error) in [
         (&[1][..], 0x0d),
@@ -521,6 +535,33 @@ fn subscribe_sdk(radio: &ScriptedRadio, pump: &mut impl FnMut()) {
         radio.0.borrow_mut().replies.pop_front().unwrap(),
         [0x1b, 13, 0, 1, 2, 3, 4, 5]
     );
+}
+
+fn check_optional_service(radio: &ScriptedRadio, pump: &mut impl FnMut()) {
+    #[cfg(not(feature = "wearable-guest-probe"))]
+    check_sdk_service(radio, pump);
+    #[cfg(feature = "wearable-guest-probe")]
+    {
+        // The guest service follows the independent echo and has no legacy SDK attributes.
+        let mut service = vec![0x11, 20, 11, 0, 0xff, 0xff];
+        service.extend(0x2f80_29f0_7ff7_48b0_a64e_d6eb_c735_b251_u128.to_le_bytes());
+        radio.exchange(pump, &[0x10, 11, 0, 0xff, 0xff, 0, 0x28], &service);
+        radio.exchange(pump, &[0x12, 16, 0, 1, 0], &[0x13]);
+        radio.exchange(pump, &[0x12, 19, 0, 1, 0], &[0x01, 0x12, 19, 0, 8]);
+        radio.exchange(pump, &[0x12, 13, 0, 1, 2, 0x1b], &[0x13]);
+        for _ in 0..16 {
+            pump();
+        }
+        assert!(radio.0.borrow().replies.is_empty());
+    }
+    #[cfg(not(feature = "wearable-guest-probe"))]
+    {
+        subscribe_sdk(radio, pump);
+        let mut sdk_write = vec![0x12, 13, 0];
+        sdk_write.extend(0..20);
+        radio.exchange(pump, &sdk_write, &[0x13]);
+        radio.exchange(pump, &[0x0a, 13, 0], &[0x0b, 0, 1, 2, 3, 4]);
+    }
 }
 
 fn exercise_runner(event_driven: bool) {
@@ -550,12 +591,7 @@ fn exercise_runner(event_driven: bool) {
     check_advertisement(&radio);
     radio.event(LinkEvent::Connected(peer, parameters));
     pump_until(&mut pump, || reports.borrow().len() == 2);
-    check_sdk_service(&radio, &mut pump);
-    subscribe_sdk(&radio, &mut pump);
-    let mut sdk_write = vec![0x12, 13, 0];
-    sdk_write.extend(0..20);
-    radio.exchange(&mut pump, &sdk_write, &[0x13]);
-    radio.exchange(&mut pump, &[0x0a, 13, 0], &[0x0b, 0, 1, 2, 3, 4]);
+    check_optional_service(&radio, &mut pump);
     radio.exchange(&mut pump, &[0x0a, 10, 0], &[0x0b, 0, 0]);
     radio.exchange(&mut pump, &[0x0a, 3, 0], b"\x0bFR29-GATT");
     radio.exchange(&mut pump, &[0x0a, 9, 0], &[0x0b, 0, 0, 0, 0, 0, 0, 0, 0]);
@@ -576,9 +612,12 @@ fn exercise_runner(event_driven: bool) {
         radio.0.borrow_mut().replies.pop_front().unwrap(),
         [0x1b, 9, 0, 9, 8, 7, 6, 5, 4, 3, 2]
     );
-    radio.exchange(&mut pump, &[0x12, 14, 0, 0, 0], &[0x13]);
-    radio.exchange(&mut pump, &[0x0a, 10, 0], &[0x0b, 1, 0]);
-    subscribe_sdk(&radio, &mut pump);
+    #[cfg(not(feature = "wearable-guest-probe"))]
+    {
+        radio.exchange(&mut pump, &[0x12, 14, 0, 0, 0], &[0x13]);
+        radio.exchange(&mut pump, &[0x0a, 10, 0], &[0x0b, 1, 0]);
+        subscribe_sdk(&radio, &mut pump);
+    }
     radio.exchange(&mut pump, &[0x12, 10, 0, 0, 0], &[0x13]);
     radio.exchange(&mut pump, &[0x12, 9, 0, 1, 1, 2, 3, 5, 8, 13, 21], &[0x13]);
     radio.exchange(&mut pump, &[0x12, 10, 0, 1, 0], &[0x13]);
@@ -586,9 +625,12 @@ fn exercise_runner(event_driven: bool) {
     pump_until(&mut pump, || reports.borrow().len() == 7);
     radio.event(LinkEvent::Connected(peer, parameters));
     pump_until(&mut pump, || reports.borrow().len() == 8);
-    radio.exchange(&mut pump, &[0x0a, 14, 0], &[0x0b, 0, 0]);
-    subscribe_sdk(&radio, &mut pump);
-    radio.exchange(&mut pump, &[0x12, 14, 0, 0, 0], &[0x13]);
+    #[cfg(not(feature = "wearable-guest-probe"))]
+    {
+        radio.exchange(&mut pump, &[0x0a, 14, 0], &[0x0b, 0, 0]);
+        subscribe_sdk(&radio, &mut pump);
+        radio.exchange(&mut pump, &[0x12, 14, 0, 0, 0], &[0x13]);
+    }
     radio.exchange(&mut pump, &[0x0a, 10, 0], &[0x0b, 0, 0]);
     radio.exchange(&mut pump, &[0x0a, 9, 0], &[0x0b, 1, 1, 2, 3, 5, 8, 13, 21]);
     radio.exchange(&mut pump, &[0x12, 9, 0, 0, 1, 2, 3, 4, 5, 6, 7], &[0x13]);

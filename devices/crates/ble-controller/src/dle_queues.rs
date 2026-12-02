@@ -124,6 +124,14 @@ impl<F> ControllerEvent<F> {
                 id,
                 frame: map(frame)?,
             },
+            #[cfg(feature = "encryption")]
+            Self::LongTermKeyRequest { id, reference } => {
+                ControllerEvent::LongTermKeyRequest { id, reference }
+            }
+            #[cfg(feature = "encryption")]
+            Self::EncryptionEnabled { id, refresh } => {
+                ControllerEvent::EncryptionEnabled { id, refresh }
+            }
             Self::Completed { id, packets } => ControllerEvent::Completed { id, packets },
             Self::Connected {
                 id,

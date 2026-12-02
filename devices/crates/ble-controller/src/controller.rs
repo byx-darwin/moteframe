@@ -13,6 +13,11 @@ use crate::{
     DataLength, LengthResponseStatus,
     data_length::{LengthState, Procedure},
 };
+#[cfg(feature = "encryption")]
+#[path = "encryption.rs"]
+mod encryption;
+#[cfg(feature = "encryption")]
+use encryption::Encryption;
 /// Bluetooth version identity supplied by the integrator, never a product service.
 #[derive(Clone, Copy, Debug)]
 pub struct Version {
@@ -35,6 +40,8 @@ impl Version {
 type EventFrame = ();
 #[cfg(not(feature = "data-length"))]
 type EventFrame = LinkFrame;
+#[cfg(not(feature = "data-length"))]
+const EVENT_CAPACITY: usize = 16 + cfg!(feature = "encryption") as usize;
 
 /// A connection handle plus local generation, preventing stale queued work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +67,22 @@ pub enum ControllerEvent<F = LinkFrame> {
         peer: Peer,
         /// Applied timing.
         parameters: ConnectionParameters,
+    },
+    /// The remote requested encryption with the supplied HCI-order key reference.
+    #[cfg(feature = "encryption")]
+    LongTermKeyRequest {
+        /// Connection requesting the key.
+        id: ConnectionId,
+        /// Eight random-number octets followed by the little-endian diversifier.
+        reference: crate::LongTermKeyReference,
+    },
+    /// A fresh or refreshed cipher has completed its authenticated handshake.
+    #[cfg(feature = "encryption")]
+    EncryptionEnabled {
+        /// Active, encrypted connection.
+        id: ConnectionId,
+        /// A previously encrypted link refreshed its session key.
+        refresh: bool,
     },
     /// Host ACL fragment received from the active connection.
     Acl {
@@ -156,12 +179,20 @@ pub struct Controller<B: LinkBackend> {
     #[cfg(feature = "data-length")]
     tx: TxQueue,
     #[cfg(not(feature = "data-length"))]
-    events: OwnedQueue<ControllerEvent, 16>,
+    events: OwnedQueue<ControllerEvent, EVENT_CAPACITY>,
     #[cfg(feature = "data-length")]
     events: EventQueue,
     inflight: Option<Inflight>,
     pending_acl: u8,
     version_sent: bool,
+    #[cfg(feature = "smp-trace")]
+    smp_tx: crate::smp_trace::Fragments,
+    #[cfg(feature = "smp-trace")]
+    smp_rx: crate::smp_trace::Fragments,
+    #[cfg(feature = "encryption")]
+    encryption: Encryption,
+    #[cfg(feature = "encryption")]
+    pub(crate) ltk_masked: bool,
     #[cfg(feature = "data-length")]
     lengths: LengthState,
     #[cfg(feature = "data-length")]
@@ -190,6 +221,14 @@ impl<B: LinkBackend> Controller<B> {
             inflight: None,
             pending_acl: 0,
             version_sent: false,
+            #[cfg(feature = "smp-trace")]
+            smp_tx: crate::smp_trace::Fragments::EMPTY,
+            #[cfg(feature = "smp-trace")]
+            smp_rx: crate::smp_trace::Fragments::EMPTY,
+            #[cfg(feature = "encryption")]
+            encryption: Encryption::new(),
+            #[cfg(feature = "encryption")]
+            ltk_masked: false,
             #[cfg(feature = "data-length")]
             lengths: LengthState::new(DataLength::MAX),
             #[cfg(feature = "data-length")]
@@ -214,8 +253,12 @@ impl<B: LinkBackend> Controller<B> {
     pub(crate) fn le_features(&self) -> [u8; 8] {
         let capable = u8::from(self.backend.supports_two_m());
         let dle = self.supports_data_length();
+        #[cfg(feature = "encryption")]
+        let cipher = u8::from(self.supports_encryption());
+        #[cfg(not(feature = "encryption"))]
+        let cipher = 0;
         [
-            (capable | u8::from(dle)) << 3 | (u8::from(dle) << 5),
+            (capable | u8::from(dle)) << 3 | (u8::from(dle) << 5) | cipher,
             capable,
             0,
             0,
@@ -281,6 +324,15 @@ impl<B: LinkBackend> Controller<B> {
         self.inflight = None;
         self.pending_acl = 0;
         self.version_sent = false;
+        #[cfg(feature = "smp-trace")]
+        {
+            self.smp_tx = crate::smp_trace::Fragments::EMPTY;
+            self.smp_rx = crate::smp_trace::Fragments::EMPTY;
+        }
+        #[cfg(feature = "encryption")]
+        {
+            self.encryption = Encryption::new();
+        }
         #[cfg(feature = "data-length")]
         {
             self.lengths = LengthState::new(self.suggested_length);
@@ -372,6 +424,10 @@ impl<B: LinkBackend> Controller<B> {
         self.check()?;
         if self.connection != Some(id) {
             return Err(ControllerError::State);
+        }
+        #[cfg(feature = "encryption")]
+        if self.encryption.busy() {
+            return self.end(0x16);
         }
         if self.tx.is_full() {
             // The descriptor already in flight retains its token. Unsent ACLs
@@ -612,7 +668,23 @@ impl<B: LinkBackend> Controller<B> {
     }
     fn end(&mut self, reason: u8) -> Result<(), ControllerError<B::Error>> {
         if let Some(id) = self.connection {
-            self.backend.stop().map_err(ControllerError::Backend)?;
+            #[cfg(feature = "encryption")]
+            match reason {
+                0x3d => self
+                    .backend
+                    .encryption_observed(crate::EncryptionObservation::MicFailure),
+                0x22 if self.encryption.busy() => self
+                    .backend
+                    .encryption_observed(crate::EncryptionObservation::Timeout),
+                _ => {}
+            }
+            if let Err(error) = self.backend.stop() {
+                self.state = RunState::Faulted;
+                return Err(ControllerError::Backend(error));
+            }
+            #[cfg(feature = "smp-trace")]
+            self.backend
+                .smp_observed(crate::SmpObservation::Disconnected(reason));
             self.clear_link();
             self.emit(ControllerEvent::Disconnected { id, reason })?;
         }
@@ -653,6 +725,13 @@ impl<B: LinkBackend> Controller<B> {
             LinkEvent::Acknowledged(token) => {
                 if let Some(inflight) = self.inflight.filter(|i| i.token == token) {
                     self.inflight = None;
+                    #[cfg(feature = "encryption")]
+                    {
+                        self.encryption_ack(token)?;
+                        if self.connection.is_none() {
+                            return Ok(());
+                        }
+                    }
                     if inflight.terminate {
                         return self.end(0x16);
                     }
@@ -667,32 +746,9 @@ impl<B: LinkBackend> Controller<B> {
                 }
                 Ok(())
             }
-            LinkEvent::Received(ref frame) => {
-                if let Some(id) = self.connection {
-                    if frame.kind() == FrameKind::Control {
-                        match self.receive_control(frame.payload()) {
-                            Err(ControllerError::Capacity) if self.tx.is_full() => {
-                                // We cannot retain this mandatory reply. Stop only this
-                                // link; advance reserved a Host event for its disconnect.
-                                return self.end(0x16);
-                            }
-                            result => result?,
-                        }
-                    } else if !frame.payload().is_empty() {
-                        #[cfg(feature = "data-length")]
-                        if frame.payload().len() > usize::from(self.lengths.effective.rx_octets) {
-                            return Err(ControllerError::Protocol);
-                        }
-                        #[cfg(feature = "data-length")]
-                        self.events
-                            .push_acl(id, *frame)
-                            .map_err(|_| ControllerError::Capacity)?;
-                        #[cfg(not(feature = "data-length"))]
-                        self.emit(ControllerEvent::Acl { id, frame: *frame })?;
-                    }
-                }
-                Ok(())
-            }
+            LinkEvent::Received(ref frame) => self.receive_frame(frame, false),
+            #[cfg(feature = "encryption")]
+            LinkEvent::Authenticated(ref frame) => self.receive_frame(frame, true),
             LinkEvent::Disconnected(reason) => self.end(reason),
             LinkEvent::PhyUpdated(tx, rx) => {
                 if let Some(id) = self.connection {
@@ -707,6 +763,47 @@ impl<B: LinkBackend> Controller<B> {
                 Ok(())
             }
         }
+    }
+    fn receive_frame(
+        &mut self,
+        frame: &LinkFrame,
+        authenticated: bool,
+    ) -> Result<(), ControllerError<B::Error>> {
+        #[cfg(not(feature = "encryption"))]
+        let _ = authenticated;
+        #[cfg(feature = "encryption")]
+        if self.connection.is_some() && self.receive_encryption(frame, authenticated)? {
+            return Ok(());
+        }
+        if let Some(id) = self.connection {
+            if frame.kind() == FrameKind::Control {
+                match self.receive_control(frame.payload()) {
+                    Err(ControllerError::Capacity) if self.tx.is_full() => {
+                        // We cannot retain this mandatory reply. Stop only this
+                        // link; advance reserved a Host event for its disconnect.
+                        return self.end(0x16);
+                    }
+                    result => result?,
+                }
+            } else if !frame.payload().is_empty() {
+                #[cfg(feature = "data-length")]
+                if frame.payload().len() > usize::from(self.lengths.effective.rx_octets) {
+                    return Err(ControllerError::Protocol);
+                }
+                #[cfg(feature = "data-length")]
+                self.events
+                    .push_acl(id, *frame)
+                    .map_err(|_| ControllerError::Capacity)?;
+                #[cfg(not(feature = "data-length"))]
+                self.emit(ControllerEvent::Acl { id, frame: *frame })?;
+                #[cfg(feature = "smp-trace")]
+                if let Some(cmd) = self.smp_rx.observe(frame.kind(), frame.payload()) {
+                    self.backend
+                        .smp_observed(crate::SmpObservation::Received(cmd));
+                }
+            }
+        }
+        Ok(())
     }
     fn queue_local_control(&mut self) -> Result<(), ControllerError<B::Error>> {
         #[cfg(feature = "data-length")]
@@ -748,6 +845,11 @@ impl<B: LinkBackend> Controller<B> {
             .map_err(ControllerError::Backend)?
             == TxAdmission::Committed
         {
+            #[cfg(feature = "smp-trace")]
+            if let Some(cmd) = self.smp_tx.observe(fragment.kind, fragment.payload) {
+                self.backend
+                    .smp_observed(crate::SmpObservation::Transmitted(cmd));
+            }
             self.token = token;
             self.inflight = Some(Inflight {
                 token,
@@ -773,12 +875,23 @@ impl<B: LinkBackend> Controller<B> {
         sample.wrapping_sub(start) & 0x0fff_ffff
     }
 
+    fn normal_events_full(&self) -> bool {
+        #[cfg(not(feature = "data-length"))]
+        {
+            self.events.len() >= 16
+        }
+        #[cfg(feature = "data-length")]
+        {
+            self.events.is_full()
+        }
+    }
+
     fn advance(&mut self) -> Result<(), ControllerError<B::Error>> {
         // Leave room for the Host observation, including a local disconnect.
         #[cfg(feature = "data-length")]
         let mut event = LinkEvent::Disconnected(0);
         for _ in 0..8 {
-            if self.events.is_full() {
+            if self.normal_events_full() {
                 #[cfg(feature = "data-length")]
                 self.backend
                     .service_backpressure()
@@ -806,6 +919,10 @@ impl<B: LinkBackend> Controller<B> {
             && let Some(reason) = self.length_end_reason(start)?
         {
             return self.end(reason);
+        }
+        #[cfg(feature = "encryption")]
+        if self.encryption.busy() {
+            return self.drive_encryption();
         }
         if self.connection.is_some() && !self.tx.is_full() {
             self.queue_local_control()?;
@@ -840,6 +957,11 @@ impl<B: LinkBackend> Controller<B> {
                     .map_err(ControllerError::Backend)?
                     == TxAdmission::Committed
                 {
+                    #[cfg(feature = "smp-trace")]
+                    if let Some(cmd) = self.smp_tx.observe(frame.kind(), frame.payload()) {
+                        self.backend
+                            .smp_observed(crate::SmpObservation::Transmitted(cmd));
+                    }
                     self.token = token;
                     // Retain the original Host credit on the last fragment. A
                     // Busy result leaves the original packet intact for retry.
@@ -863,10 +985,14 @@ impl<B: LinkBackend> Controller<B> {
     /// Any backend/protocol uncertainty latches until successful reset.
     pub fn service(&mut self) -> Result<(), ControllerError<B::Error>> {
         self.check()?;
-        let result = self.advance();
-        if result.is_err() {
+        if let Err(error) = self.advance() {
+            #[cfg(feature = "encryption")]
+            if self.state != RunState::Faulted && self.encryption.active() {
+                return Err(self.cipher_access_failure(error));
+            }
             self.state = RunState::Faulted;
+            return Err(error);
         }
-        result
+        Ok(())
     }
 }

@@ -27,6 +27,18 @@ struct State {
     adv: usize,
     fail_advertise: bool,
     radio_active: bool,
+    #[cfg(feature = "encryption")]
+    random_calls: u8,
+    #[cfg(feature = "encryption")]
+    clock: u32,
+    #[cfg(feature = "encryption")]
+    key: Option<([u8; 16], [u8; 8])>,
+    #[cfg(feature = "encryption")]
+    transitions: Vec<EncryptionTransition>,
+    #[cfg(feature = "encryption")]
+    milestones: Vec<EncryptionObservation>,
+    #[cfg(feature = "smp-trace")]
+    smp: Vec<SmpObservation>,
     stops: usize,
 }
 #[derive(Clone, Debug, Default)]
@@ -36,7 +48,52 @@ impl LinkBackend for Backend {
     fn supports_data_length(&self) -> bool {
         self.0.borrow().lengths.is_some()
     }
-    #[cfg(feature = "data-length")]
+    #[cfg(feature = "smp-trace")]
+    fn smp_observed(&mut self, event: SmpObservation) {
+        self.0.borrow_mut().smp.push(event);
+    }
+    #[cfg(feature = "encryption")]
+    fn encryption_observed(&mut self, event: EncryptionObservation) {
+        self.0.borrow_mut().milestones.push(event);
+    }
+    #[cfg(feature = "encryption")]
+    fn supports_encryption(&self) -> bool {
+        true
+    }
+    #[cfg(feature = "encryption")]
+    fn fill_random(&mut self, out: &mut [u8]) -> Result<bool, ()> {
+        let mut state = self.0.borrow_mut();
+        state.random_calls += 1;
+        if out.len() == 12 {
+            out.copy_from_slice(&encryption_tests::PERIPHERAL_PART);
+        } else {
+            out.fill(state.random_calls);
+        }
+        Ok(true)
+    }
+    #[cfg(feature = "encryption")]
+    fn install_session_key(&mut self, key: &[u8; 16], iv: &[u8; 8]) -> Result<bool, ()> {
+        self.0.borrow_mut().key = Some((*key, *iv));
+        Ok(true)
+    }
+    #[cfg(feature = "encryption")]
+    fn transmit_encryption_control(
+        &mut self,
+        token: u32,
+        frame: LinkFrame,
+        direction: EncryptionTransition,
+    ) -> Result<TxAdmission, ()> {
+        let result = self.transmit(token, frame)?;
+        if result == TxAdmission::Committed {
+            self.0.borrow_mut().transitions.push(direction);
+        }
+        Ok(result)
+    }
+    #[cfg(feature = "encryption")]
+    fn data_length_clock(&self) -> Option<u32> {
+        Some(self.0.borrow().clock)
+    }
+    #[cfg(all(feature = "data-length", not(feature = "encryption")))]
     fn data_length_clock(&self) -> Option<u32> {
         Some(0)
     }
@@ -735,4 +792,357 @@ fn host_suggestions_survive_disconnect_and_reset_to_the_hci_default() {
     }
     run(Reset::new().exec(&h)).unwrap();
     assert_eq!(h.command(0x2023, &[]).unwrap().as_slice(), &[251, 0, 72, 8]);
+}
+
+#[cfg(feature = "encryption")]
+mod encryption_tests {
+    use super::*;
+    #[test]
+    fn security_host_boot_accepts_rpa_timeout_and_gets_fresh_randomness() {
+        let (host, _) = setup();
+        assert!(host.command(0x202e, &900_u16.to_le_bytes()).is_ok());
+        assert!(host.command(0x202e, &0_u16.to_le_bytes()).is_err());
+        assert!(host.command(0x202e, &0xa1b9_u16.to_le_bytes()).is_err());
+        let first = run(bt_hci::cmd::le::LeRand::new().exec(&host)).unwrap();
+        let second = run(bt_hci::cmd::le::LeRand::new().exec(&host)).unwrap();
+        assert_ne!(first, second);
+    }
+
+    // Bluetooth Core 6.0, Vol 6, Part C, section 1: encryption start sample data.
+    const ENC_REQ: [u8; 23] = [
+        3, 0x90, 0x78, 0x56, 0x34, 0x12, 0xef, 0xcd, 0xab, 0x74, 0x24, 0x13, 0x02, 0xf1, 0xe0,
+        0xdf, 0xce, 0xbd, 0xac, 0x24, 0xab, 0xdc, 0xba,
+    ];
+    pub(super) const PERIPHERAL_PART: [u8; 12] = [
+        0x79, 0x68, 0x57, 0x46, 0x35, 0x24, 0x13, 0x02, 0xbe, 0xba, 0xaf, 0xde,
+    ];
+    fn receive_plain(backend: &Backend, payload: &[u8]) {
+        backend.0.borrow_mut().events.push_back(LinkEvent::Received(
+            LinkFrame::new(FrameKind::Control, payload).unwrap(),
+        ));
+    }
+    fn encryption_connection() -> (HciController<Backend>, Backend) {
+        let (host, backend) = setup();
+        advertise(&host);
+        backend
+            .0
+            .borrow_mut()
+            .events
+            .push_back(LinkEvent::Connected(
+                Peer::new([7; 6], true),
+                ConnectionParameters::new(24, 0, 72).unwrap(),
+            ));
+        let mut buf = host.alloc_buf().unwrap();
+        let _ = run(host.read(&mut buf)).unwrap();
+        (host, backend)
+    }
+    #[test]
+    fn sample_encryption_request_emits_response_and_correct_ltk_request() {
+        let (host, backend) = encryption_connection();
+        receive_plain(&backend, &ENC_REQ);
+        host.service().unwrap();
+        let state = backend.0.borrow();
+        assert_eq!(
+            state.sent[0].1.payload(),
+            [&[4][..], &PERIPHERAL_PART].concat()
+        );
+        drop(state);
+        let mut buf = host.alloc_buf().unwrap();
+        let bt_hci::ControllerToHostPacket::Event(event) = run(host.read(&mut buf)).unwrap() else {
+            panic!("expected LTK request");
+        };
+        assert_eq!(event.kind, bt_hci::event::EventKind::Le);
+        assert_eq!(event.data, [&[5, 1, 0][..], &ENC_REQ[1..11]].concat());
+    }
+
+    // Vol 6, Part C exposes the LTK and session key in Bluetooth byte order.
+    const LTK: [u8; 16] = [
+        0xbf, 0x01, 0xfb, 0x9d, 0x4e, 0xf3, 0xbc, 0x36, 0xd8, 0x74, 0xf5, 0x39, 0x41, 0x38, 0x68,
+        0x4c,
+    ];
+    const SESSION_KEY: [u8; 16] = [
+        0x66, 0xc6, 0xc2, 0x27, 0x8e, 0x3b, 0x8e, 0x05, 0x3e, 0x7e, 0xa3, 0x26, 0x52, 0x1b, 0xad,
+        0x99,
+    ];
+    const IV: [u8; 8] = [0x24, 0xab, 0xdc, 0xba, 0xbe, 0xba, 0xaf, 0xde];
+    fn ack_last(b: &Backend) {
+        let mut state = b.0.borrow_mut();
+        let token = state.sent.last().unwrap().0;
+        state.events.push_back(LinkEvent::Acknowledged(token));
+    }
+    fn expect_event(host: &HciController<Backend>, kind: bt_hci::event::EventKind, data: &[u8]) {
+        let mut buf = host.alloc_buf().unwrap();
+        let bt_hci::ControllerToHostPacket::Event(event) = run(host.read(&mut buf)).unwrap() else {
+            panic!("expected event");
+        };
+        assert_eq!((event.kind, event.data), (kind, data));
+    }
+    fn expect_idle(host: &HciController<Backend>) {
+        let mut buf = host.alloc_buf().unwrap();
+        let mut read = pin!(host.read(&mut buf));
+        assert!(
+            read.as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+    }
+    fn begin(host: &HciController<Backend>, b: &Backend) {
+        receive_plain(b, &ENC_REQ);
+        expect_event(
+            host,
+            bt_hci::event::EventKind::Le,
+            &[&[5, 1, 0][..], &ENC_REQ[1..11]].concat(),
+        );
+    }
+    fn start_rx(host: &HciController<Backend>, b: &Backend) {
+        begin(host, b);
+        assert!(host.command(0x201a, &[&[2, 0][..], &LTK].concat()).is_err());
+        assert_eq!(
+            host.command(0x201a, &[&[1, 0][..], &LTK].concat())
+                .unwrap()
+                .as_slice(),
+            &[1, 0]
+        );
+        assert_eq!(b.0.borrow().key, Some((SESSION_KEY, IV)));
+        assert!(host.command(0x201b, &[1, 0]).is_err());
+        ack_last(b);
+        host.service().unwrap();
+        assert_eq!(b.0.borrow().sent.last().unwrap().1.payload(), &[5]);
+        assert_eq!(
+            b.0.borrow().transitions.last(),
+            Some(&EncryptionTransition::StartReceive)
+        );
+    }
+    fn receive_verified(b: &Backend, kind: FrameKind, data: &[u8]) {
+        b.0.borrow_mut().events.push_back(LinkEvent::Authenticated(
+            LinkFrame::new(kind, data).unwrap(),
+        ));
+    }
+    fn finish(host: &HciController<Backend>, b: &Backend, refresh: bool) {
+        ack_last(b);
+        receive_verified(b, FrameKind::Control, &[6]);
+        host.service().unwrap();
+        assert_eq!(b.0.borrow().sent.last().unwrap().1.payload(), &[6]);
+        assert_eq!(
+            b.0.borrow().transitions.last(),
+            Some(&EncryptionTransition::StartTransmit)
+        );
+        expect_idle(host);
+        ack_last(b);
+        if refresh {
+            expect_event(
+                host,
+                bt_hci::event::EventKind::EncryptionKeyRefreshComplete,
+                &[0, 1, 0],
+            );
+        } else {
+            expect_event(
+                host,
+                bt_hci::event::EventKind::EncryptionChangeV1,
+                &[0, 1, 0, 1],
+            );
+        }
+    }
+    #[test]
+    fn sample_key_matches_and_only_confirmed_encryption_releases_acl() {
+        let (host, b) = encryption_connection();
+        start_rx(&host, &b);
+        let packet = AclPacket::new(
+            ConnHandle::new(1),
+            AclPacketBoundary::FirstNonFlushable,
+            AclBroadcastFlag::PointToPoint,
+            &[1, 0, 4, 0, 0x0a],
+        );
+        run(host.write_acl_data(&packet)).unwrap();
+        host.service().unwrap();
+        assert_eq!(b.0.borrow().sent.len(), 2);
+        finish(&host, &b, false);
+        assert_eq!(
+            b.0.borrow().milestones,
+            [
+                EncryptionObservation::Request,
+                EncryptionObservation::PeerVerified,
+                EncryptionObservation::FinalAck,
+                EncryptionObservation::EnabledEvent,
+            ]
+        );
+        assert_eq!(b.0.borrow().sent.last().unwrap().1.payload(), packet.data());
+        receive_verified(&b, FrameKind::Start, packet.data());
+        let mut buf = host.alloc_buf().unwrap();
+        assert!(
+            matches!(run(host.read(&mut buf)).unwrap(), bt_hci::ControllerToHostPacket::Acl(acl) if acl.data() == packet.data())
+        );
+        receive_plain(&b, &[2, 0x13]);
+        expect_event(
+            &host,
+            bt_hci::event::EventKind::DisconnectionComplete,
+            &[0, 1, 0, 0x3d],
+        );
+    }
+    #[test]
+    fn rejects_clear_start_response_and_unexpected_data_during_handshake() {
+        for after_start in [false, true] {
+            let (host, b) = encryption_connection();
+            if after_start {
+                start_rx(&host, &b);
+                receive_plain(&b, &[6]);
+            } else {
+                begin(&host, &b);
+                b.0.borrow_mut().events.push_back(LinkEvent::Received(
+                    LinkFrame::new(FrameKind::Start, &[1, 0, 4, 0, 1]).unwrap(),
+                ));
+            }
+            expect_event(
+                &host,
+                bt_hci::event::EventKind::DisconnectionComplete,
+                &[0, 1, 0, 0x3d],
+            );
+            assert_eq!(b.0.borrow().stops, 1);
+        }
+    }
+    #[test]
+    fn masked_or_missing_keys_produce_a_clear_reject_and_preserve_the_link() {
+        for masked in [false, true] {
+            let (host, b) = encryption_connection();
+            if masked {
+                host.command(0x2001, &0_u64.to_le_bytes()).unwrap();
+                receive_plain(&b, &ENC_REQ);
+                host.service().unwrap();
+            } else {
+                begin(&host, &b);
+                assert_eq!(host.command(0x201b, &[1, 0]).unwrap().as_slice(), &[1, 0]);
+            }
+            ack_last(&b);
+            host.service().unwrap();
+            assert_eq!(b.0.borrow().sent.last().unwrap().1.payload(), &[0x0d, 6]);
+            ack_last(&b);
+            host.service().unwrap();
+            expect_idle(&host);
+            assert_eq!(b.0.borrow().stops, 0);
+            assert!(b.0.borrow().key.is_none());
+        }
+    }
+    #[test]
+    fn times_out_waiting_for_the_host_across_native_clock_rollover() {
+        let (host, b) = encryption_connection();
+        b.0.borrow_mut().clock = 0x0fff_ff00;
+        begin(&host, &b);
+        b.0.borrow_mut().clock = (0x0fff_ff00 + 128_000) & 0x0fff_ffff;
+        expect_event(
+            &host,
+            bt_hci::event::EventKind::DisconnectionComplete,
+            &[0, 1, 0, 0x22],
+        );
+        assert!(host.command(0x201a, &[&[1, 0][..], &LTK].concat()).is_err());
+    }
+    #[test]
+    fn pause_requires_authenticated_request_and_refresh_before_resuming_acl() {
+        let (host, b) = encryption_connection();
+        start_rx(&host, &b);
+        finish(&host, &b, false);
+        receive_verified(&b, FrameKind::Control, &[0x0a]);
+        host.service().unwrap();
+        assert_eq!(
+            b.0.borrow().transitions.last(),
+            Some(&EncryptionTransition::PauseReceive)
+        );
+        ack_last(&b);
+        receive_plain(&b, &[0x0b]);
+        start_rx(&host, &b);
+        assert!(
+            b.0.borrow()
+                .transitions
+                .contains(&EncryptionTransition::PauseTransmit)
+        );
+        finish(&host, &b, true);
+    }
+    #[cfg(feature = "external-wake")]
+    #[test]
+    fn uncertain_radio_observation_stops_and_faults_the_encrypted_link() {
+        let (host, b) = encryption_connection();
+        start_rx(&host, &b);
+        b.0.borrow_mut().poll_error = Some(());
+        assert!(host.service().is_err());
+        assert_eq!(b.0.borrow().stops, 1);
+        assert!(host.command(0x2018, &[]).is_err());
+    }
+
+    #[cfg(feature = "external-wake")]
+    #[test]
+    fn busy_final_reply_does_not_enable_encryption_or_release_acl() {
+        let (host, b) = encryption_connection();
+        start_rx(&host, &b);
+        ack_last(&b);
+        b.0.borrow_mut().tx_backpressured = true;
+        receive_verified(&b, FrameKind::Control, &[6]);
+        expect_idle(&host);
+        assert_eq!(
+            b.0.borrow().transitions,
+            [EncryptionTransition::StartReceive]
+        );
+        b.0.borrow_mut().tx_backpressured = false;
+        host.service().unwrap();
+        expect_idle(&host);
+        ack_last(&b);
+        expect_event(
+            &host,
+            bt_hci::event::EventKind::EncryptionChangeV1,
+            &[0, 1, 0, 1],
+        );
+    }
+    #[cfg(feature = "smp-trace")]
+    #[test]
+    fn stages_fragmented_smp_records_only_on_radio_admission_and_complete_reception() {
+        let (host, b) = encryption_connection();
+        let send = |boundary, bytes: &[u8]| {
+            let packet = AclPacket::new(
+                ConnHandle::new(1),
+                boundary,
+                AclBroadcastFlag::PointToPoint,
+                bytes,
+            );
+            run(host.write_acl_data(&packet)).unwrap();
+        };
+        send(AclPacketBoundary::FirstNonFlushable, &[2, 0, 6, 0]);
+        host.service().unwrap();
+        send(AclPacketBoundary::Continuing, &[0x0b, 0x08]);
+        host.service().unwrap();
+        assert!(b.0.borrow().smp.is_empty());
+        ack_last(&b);
+        host.service().unwrap();
+        for (kind, data) in [
+            (FrameKind::Start, &[2, 0, 6, 0, 5][..]),
+            (FrameKind::Continuation, &[0x03][..]),
+        ] {
+            b.0.borrow_mut()
+                .events
+                .push_back(LinkEvent::Received(LinkFrame::new(kind, data).unwrap()));
+            host.service().unwrap();
+        }
+        b.0.borrow_mut()
+            .events
+            .push_back(LinkEvent::Disconnected(0x13));
+        // The DLE host queue owns two RX ACLs. Flush queued HCI data before
+        // polling the waiting disconnect.
+        for _ in 0..4 {
+            let mut buf = host.alloc_buf().unwrap();
+            let _ = run(host.read(&mut buf)).unwrap();
+        }
+        assert_eq!(
+            b.0.borrow().smp,
+            [
+                SmpObservation::Transmitted(SmpCommand {
+                    opcode: 0x0b,
+                    length: 2,
+                    failure: 0
+                }),
+                SmpObservation::Received(SmpCommand {
+                    opcode: 0x05,
+                    length: 2,
+                    failure: 0x03
+                }),
+                SmpObservation::Disconnected(0x13),
+            ]
+        );
+    }
 }

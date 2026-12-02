@@ -1,21 +1,18 @@
 //! Slot-bound installer for the shared resumable OTA receiver.
 use core::task::{Poll, ready};
-use sha2::{Digest, Sha256};
+use moteframe_ota::ImageScan;
 
-use super::{Error, Install, Medium, PAGE, Receiver, SECTOR, word};
+use super::{
+    CoreReceiver, ERASE_US, Error, FrNor, Install, Medium, PAGE, PROGRAM_US, Receiver, word,
+};
 use crate::{
     boot_journal::{self, Record},
     boot_policy::{BootAction, BootState, Image, Slot},
-    ota_policy::crc_update,
 };
 
 // Historical board traces put the current journal read at about 2.7 ms.
 const JOURNAL_READ_US: u32 = 5_000;
 const VERIFY_US: u32 = 12_000;
-// Puya P25Q80U Table 5-4: 20 ms maximum for one sector erase and 3 ms
-// for one page program. Allow time for the commands and protection changes.
-const ERASE_US: u32 = 23_000;
-const PROGRAM_US: u32 = 5_000;
 // An append reloads the current record, checks all 4 KiB of the erased
 // sector (in small reads), and verifies both programs.
 const JOURNAL_APPEND_US: u32 = ERASE_US + 2 * PROGRAM_US + 12_000;
@@ -28,22 +25,21 @@ pub struct AbInstall {
     scan: Option<SlotScan>,
 }
 
-impl<M> Receiver<M, AbInstall> {
+impl<M: Medium + boot_journal::Medium> Receiver<M, AbInstall> {
     /// Pin the download to the approved bytes and the opposite application slot.
     ///
     /// The board supplies the executing slot from its linked entry and must
     /// serialize writes to the boot journal and application slots.
     pub const fn new_ab(medium: M, running: Slot, trusted: [u8; 40]) -> Self {
-        Self {
+        Self(CoreReceiver::with_policy(
             medium,
-            install: AbInstall {
+            AbInstall {
                 running,
                 start_generation: None,
                 scan: None,
             },
             trusted,
-            transfer: None,
-        }
+        ))
     }
 }
 
@@ -183,7 +179,8 @@ impl AbInstall {
     }
 }
 
-impl<M: Medium + boot_journal::Medium> Install<M> for AbInstall {
+impl<M: Medium + boot_journal::Medium> Install<M, { PAGE as usize }> for AbInstall {
+    type Geometry = FrNor;
     fn poll_begin(
         &mut self,
         medium: &mut M,
@@ -195,24 +192,6 @@ impl<M: Medium + boot_journal::Medium> Install<M> for AbInstall {
             self.scan = None;
         }
         result
-    }
-
-    fn data_fits(
-        &self,
-        received: u32,
-        end: u32,
-        size: u32,
-        permit_work: &mut impl FnMut(u32) -> bool,
-    ) -> bool {
-        let before = received / PAGE;
-        let after = if end == size {
-            end.div_ceil(PAGE)
-        } else {
-            end / PAGE
-        };
-        let pages = after - before;
-        let sectors = after.div_ceil(SECTOR / PAGE) - before.div_ceil(SECTOR / PAGE);
-        pages == 0 || permit_work(pages * PROGRAM_US + sectors * ERASE_US)
     }
 
     fn first_page(&self, trusted: &[u8; 40], page: &[u8; PAGE as usize]) -> Result<(), Error> {
@@ -251,18 +230,14 @@ enum ScanPurpose {
 #[derive(Debug)]
 struct SlotScan {
     identity: (ScanPurpose, u32),
-    digest: Sha256,
-    crc: u32,
-    offset: u32,
+    image: ImageScan,
 }
 
 impl SlotScan {
     fn new(identity: (ScanPurpose, u32)) -> Self {
         Self {
             identity,
-            digest: Sha256::new(),
-            crc: u32::MAX,
-            offset: 0,
+            image: ImageScan::new(),
         }
     }
 
@@ -274,31 +249,21 @@ impl SlotScan {
         page: &mut [u8; PAGE as usize],
     ) -> Poll<Result<u32, Error>> {
         // The board reserves time for two page reads and their checksums.
-        let end = (self.offset + 2 * PAGE).min(image.length());
         let base = image.slot().physical_range().start;
-        while self.offset < end {
-            // Failure to read is not evidence the staged image is corrupt.
-            medium
-                .read(base + self.offset, page)
+        for _ in 0..2 {
+            let first = self.image.offset() == 0;
+            self.image
+                .read_page(medium, base, image.length(), page)
                 .map_err(|_| Error::Media)?;
-            if self.offset == 0 {
+            if first {
                 image
                     .validate_vectors(word(page), word(&page[4..]))
                     .map_err(|_| Error::Invalid)?;
             }
-            let len = (end - self.offset).min(PAGE);
-            self.digest.update(&page[..len as usize]);
-            self.crc = crc_update(self.crc, &page[..len as usize]);
-            self.offset += len;
+            if self.image.offset() >= image.length() {
+                return Poll::Ready(self.image.verify(&image.sha256()));
+            }
         }
-        if end < image.length() {
-            return Poll::Pending;
-        }
-        let digest = core::mem::take(&mut self.digest).finalize();
-        Poll::Ready(if digest[..] == image.sha256() {
-            Ok(!self.crc)
-        } else {
-            Err(Error::Invalid)
-        })
+        Poll::Pending
     }
 }

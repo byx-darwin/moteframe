@@ -8,6 +8,8 @@ publish = false
 [workspace]
 
 [dependencies]
+moteframe-ota = { path = "../../crates/moteframe-ota", optional = true, features = ["sha256"] }
+moteframe-wearable-protocol = { path = "../../crates/moteframe-wearable-protocol", optional = true }
 fr8029d-chip = { path = "../../chips/freqchip/fr802x/fr8029d" }
 sha2 = { version = "=0.10.9", optional = true, default-features = false }
 moteframe-storage = { path = "../../../crates/moteframe-storage", optional = true, features = ["config-store"] }
@@ -26,6 +28,7 @@ moteframe-i2c = { path = "../../../crates/moteframe-i2c", optional = true, featu
 fr8029d-evb = { path = "../../boards/fr8029d-evb", optional = true }
 
 [build-dependencies]
+moteframe-ota = { path = "../../crates/moteframe-ota", optional = true, features = ["sha256"] }
 sha2 = { version = "=0.10.9", optional = true, default-features = false }
 
 [dev-dependencies]
@@ -33,22 +36,27 @@ critical-section = { version = "=1.2.0", default-features = false, features = ["
 embassy-time = { version = "=0.5.1", default-features = false, features = ["std", "generic-queue-8"] }
 
 [features]
-ota-v1 = ["dep:sha2"]
+ota-v1 = ["dep:sha2", "dep:moteframe-ota"]
+wearable-product-ota = ["ota-v1", "dep:moteframe-wearable-protocol"]
 ota-ab = ["ota-v1", "boot-supervisor"]
-ble-gatt-ota = ["ota-v1", "qspi-config", "ble-gatt-xip-compact", "ble-gatt-event-driven"]
+ble-gatt-ota = ["ota-v1", "sha2/force-soft-compact", "qspi-config", "ble-gatt-xip-compact", "ble-gatt-event-driven"]
 ble-gatt-ota-ab = ["ota-ab", "ble-gatt-xip-compact", "ble-gatt-event-driven"]
-boot-supervisor = ["dep:sha2", "fr8029d-chip/boot-watchdog", "fr8029d-chip/qspi"]
+boot-supervisor = ["dep:sha2", "dep:moteframe-ota", "fr8029d-chip/boot-watchdog", "fr8029d-chip/qspi"]
 boot-slot-a = ["boot-supervisor", "ble-gatt-xip", "ble-gatt-event-driven"]
 boot-slot-b = ["boot-supervisor", "ble-gatt-xip", "ble-gatt-event-driven"]
 qspi-config = ["dep:moteframe-storage", "fr8029d-chip/qspi"]
 probe = []
 ram-probe = ["probe"]
+wearable-vector-probe = ["ram-probe", "dep:moteframe-wearable-protocol"]
 ble-adv-probe = ["fr8029d-chip/radio"]
 ble-adv-cold = ["ble-adv-probe"]
 ble-adv-cold-xip = ["ble-adv-cold", "fr8029d-chip/radio-xip"]
 ble-connect-probe = ["ble-adv-cold"]
 ble-gatt-probe = ["dep:heapless", "dep:ble-controller", "dep:ble-host-trouble", "dep:bt-hci", "dep:embassy-sync", "dep:embassy-time", "dep:moteframe-ble"]
 ble-gatt-board = ["ble-connect-probe", "ble-gatt-probe", "dep:critical-section", "dep:embassy-time-driver"]
+ble-gatt-encryption = ["ble-gatt-probe", "fr8029d-chip/trng", "ble-controller/encryption"]
+wearable-secure-probe = ["wearable-product-ota", "ble-gatt-ota", "ble-host-trouble/smp", "ble-gatt-encryption", "ble-controller/smp-trace"]
+wearable-guest-probe = ["ble-gatt-probe", "dep:moteframe-wearable-protocol"]
 ble-gatt-mac-probe = ["ble-gatt-probe"]
 ble-gatt-xip = ["ble-gatt-board", "ble-adv-cold-xip", "fr8029d-chip/qspi"]
 ble-gatt-xip-compact = ["ble-gatt-xip"]

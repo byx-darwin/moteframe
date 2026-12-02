@@ -86,7 +86,7 @@ REVIEWED_HANDBOOKS = {
 }
 BINARY_SUFFIXES = {".bin", ".lib", ".a", ".elf", ".hex", ".pdf", ".doc", ".docx", ".png", ".jpg", ".zip", ".7z", ".rar", ".pem", ".key"}
 DEVICE_FIRMWARE = {"fr8029d-bringup"}
-SHARED_DEVICE_CRATES = {"ble-controller", "ble-host-trouble"}
+SHARED_DEVICE_CRATES = {"ble-controller", "ble-host-trouble", "moteframe-ota", "moteframe-wearable-protocol"}
 DEVICE_ARTIFACT_DIRS = {
     "target", "output", "__pycache__", "evidence", "vendor", "vendor-sdk",
     "captures", "dumps", "stock", "secrets", "backups",
@@ -94,7 +94,8 @@ DEVICE_ARTIFACT_DIRS = {
 DEVICE_TOP_LEVEL = {
     "devices/.gitignore", "devices/Cargo.toml", "devices/Cargo.lock", "devices/README.md",
     "devices/scripts/ble_connect.swift", "devices/scripts/ble_sdk_compat.swift", "devices/scripts/ble_mic1.swift",
-    "devices/scripts/ble_ota.swift", "devices/scripts/ble_m4.swift",
+    "devices/scripts/ble_ota.swift", "devices/scripts/ble_m4.swift", "devices/scripts/ble_wearable_guest.swift",
+    "devices/scripts/ble_wearable_secure.swift",
     "devices/boards/fr8029d-evb/Cargo.toml", "devices/boards/fr8029d-evb/src/lib.rs",
     "devices/chips/freqchip/fr802x/common/Cargo.toml",
     "devices/chips/freqchip/fr802x/common/src/gpio.rs",
@@ -103,8 +104,10 @@ DEVICE_TOP_LEVEL = {
     "devices/chips/freqchip/fr802x/common/src/pmu.rs",
     "devices/chips/freqchip/fr802x/common/src/pwm.rs",
     "devices/chips/freqchip/fr802x/common/src/timer0.rs",
+    "devices/chips/freqchip/fr802x/fr8029d/src/radio/encryption.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/radio/records.rs",
     "devices/chips/freqchip/fr802x/fr8029d/Cargo.toml",
+    "devices/chips/freqchip/fr802x/fr8029d/src/trng.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/boot_watchdog.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/i2c.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/i2c/hardware.rs",

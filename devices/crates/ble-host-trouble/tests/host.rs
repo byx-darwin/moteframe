@@ -24,6 +24,20 @@ struct State {
 struct Backend(Rc<RefCell<State>>);
 impl LinkBackend for Backend {
     type Error = ();
+    // This offline transport supplies public test input for TrouBLE initialization.
+    #[cfg(feature = "smp")]
+    fn fill_random(&mut self, bytes: &mut [u8]) -> Result<bool, ()> {
+        bytes.fill(0x39);
+        Ok(true)
+    }
+    #[cfg(feature = "smp")]
+    fn supports_encryption(&self) -> bool {
+        true
+    }
+    #[cfg(feature = "smp")]
+    fn data_length_clock(&self) -> Option<u32> {
+        Some(0)
+    }
     fn reset(&mut self) -> Result<(), ()> {
         self.0.borrow_mut().events.clear();
         Ok(())
@@ -194,7 +208,7 @@ fn test_should_run_upstream_host_mtu_read_write_subscription_notification_and_di
         .filter(|f| f.kind() == FrameKind::Start)
         .map(|f| &f.payload()[4..])
         .collect();
-    let mtu = if cfg!(feature = "extended-mtu") {
+    let mtu = if cfg!(any(feature = "extended-mtu", feature = "smp")) {
         64
     } else {
         23
@@ -263,4 +277,144 @@ fn test_should_propagate_malformed_link_control_through_the_actual_host_runner()
         faulted,
         "malformed control did not reach the actual Host error boundary"
     );
+}
+
+#[cfg(feature = "smp")]
+fn inject_smp(backend: &Backend, command: &[u8]) {
+    let mut l2cap = vec![u8::try_from(command.len()).unwrap(), 0, 6, 0];
+    l2cap.extend_from_slice(command);
+    for (i, part) in l2cap.chunks(27).enumerate() {
+        let kind = if i == 0 {
+            FrameKind::Start
+        } else {
+            FrameKind::Continuation
+        };
+        backend
+            .0
+            .borrow_mut()
+            .events
+            .push_back(LinkEvent::Received(LinkFrame::new(kind, part).unwrap()));
+    }
+}
+
+/// A real upstream responder must receive and return the 65-byte SMP public key
+/// over the default 27-byte Controller ACL. The link stays clear in this test.
+#[cfg(feature = "smp")]
+#[test]
+fn exchanges_secure_connections_public_keys_over_short_acl_fragments() {
+    let backend = Backend::default();
+    let hci = HciController::new(Controller::new(backend.clone(), Version::new(8, 0xffff, 1)));
+    let mut resources = Resources::new();
+    let stack = build(
+        hci,
+        &mut resources,
+        RandomAddress::new([1, 2, 3, 4, 5, 0xc0]).unwrap(),
+    );
+    let mut runner = stack.runner();
+    let mut peripheral = stack.peripheral();
+    let connected = Cell::new(false);
+    let mut run = pin!(runner.run());
+    let mut app = pin!(async {
+        let advertising = peripheral
+            .advertise(
+                &AdvertisementParameters::default(),
+                Advertisement::ConnectableScannableUndirected {
+                    adv_data: &[2, 1, 6],
+                    scan_data: &[],
+                },
+            )
+            .await
+            .unwrap();
+        let link = advertising.accept().await.unwrap();
+        assert!(!link.security_level().unwrap().encrypted());
+        link.request_security().unwrap();
+        connected.set(true);
+        std::future::pending::<()>().await;
+        drop(link);
+    });
+    let advertised = Cell::new(false);
+    let mut requested = false;
+    let mut public_sent = false;
+    for _ in 0..512 {
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(run.as_mut().poll(&mut cx).is_pending());
+        assert!(app.as_mut().poll(&mut cx).is_pending());
+        if backend.0.borrow().advertised && !advertised.replace(true) {
+            backend
+                .0
+                .borrow_mut()
+                .events
+                .push_back(LinkEvent::Connected(
+                    Peer::new([7; 6], true),
+                    ConnectionParameters::new(24, 0, 72).unwrap(),
+                ));
+        }
+        let seen = |opcode| {
+            backend.0.borrow().sent.iter().any(|f| {
+                f.kind() == FrameKind::Start && f.payload().get(2..5) == Some(&[6, 0, opcode])
+            })
+        };
+        if connected.get() && seen(0x0b) && !requested {
+            inject_smp(&backend, &[1, 3, 0, 0x08, 16, 0, 0]);
+            requested = true;
+        }
+        if requested && !public_sent && seen(2) {
+            // SEC 2 P-256 generator in SMP (little-endian) coordinate order.
+            let mut key = vec![0x0c];
+            for coord in [
+                "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+                "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+            ] {
+                for i in (0..32).rev() {
+                    key.push(u8::from_str_radix(&coord[2 * i..2 * i + 2], 16).unwrap());
+                }
+            }
+            inject_smp(&backend, &key);
+            public_sent = true;
+        }
+        if public_sent && seen(0x0c) {
+            let s = backend.0.borrow();
+            let start = s
+                .sent
+                .iter()
+                .position(|f| {
+                    f.kind() == FrameKind::Start && f.payload().get(2..5) == Some(&[6, 0, 12])
+                })
+                .unwrap();
+            if let Some(tail) = s.sent.get(start + 1..start + 3) {
+                assert!(tail.iter().all(|p| p.kind() == FrameKind::Continuation));
+                assert_eq!(
+                    s.sent[start..start + 3]
+                        .iter()
+                        .map(|p| p.payload().len())
+                        .sum::<usize>(),
+                    69
+                );
+                return;
+            }
+        }
+    }
+    panic!("upstream pairing did not return a fragmented public key");
+}
+
+#[cfg(feature = "smp")]
+#[test]
+fn holds_nonbonded_ltk_until_the_controller_can_request_it() {
+    let controller = HciController::new(Controller::new(
+        Backend::default(),
+        Version::new(8, 0xffff, 1),
+    ));
+    let mut resources = Resources::new();
+    let stack = build(
+        controller,
+        &mut resources,
+        RandomAddress::new([1, 2, 3, 4, 5, 0xc0]).unwrap(),
+    );
+    let ephemeral = BondInformation::new(
+        Identity::from(Address::random([7; 6])),
+        LongTermKey::new(1),
+        SecurityLevel::Encrypted,
+        false,
+    );
+    assert!(stack.add_bond_information(ephemeral).is_ok());
 }

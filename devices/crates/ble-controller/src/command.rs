@@ -149,6 +149,56 @@ impl<B: LinkBackend> HciState<B> {
             }
         }
     }
+    fn set_event_mask(&mut self, opcode: u16, p: &[u8]) -> Result<(), Status> {
+        length(p, 8)?;
+        let mask = u64::from_le_bytes([p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]]);
+        if opcode == 0x0c01 {
+            self.event_mask = mask;
+        } else {
+            self.le_mask = mask;
+        }
+        #[cfg(feature = "encryption")]
+        {
+            self.core.ltk_masked = self.event_mask & (1 << 61) == 0 || self.le_mask & (1 << 4) == 0;
+        }
+        Ok(())
+    }
+    #[cfg(feature = "encryption")]
+    fn encryption_command(
+        &mut self,
+        opcode: u16,
+        p: &[u8],
+    ) -> Result<CommandReply, cmd::Error<HciError<B::Error>>> {
+        match opcode {
+            0x2018 => {
+                length(p, 0)?;
+                let mut bytes = [0; 8];
+                Self::core_result(self.core.random_bytes(&mut bytes))?;
+                Ok(CommandReply::new(&bytes))
+            }
+            0x201a | 0x201b => {
+                length(p, if opcode == 0x201a { 18 } else { 2 })?;
+                let id = self
+                    .core
+                    .connection()
+                    .filter(|id| id.handle() == word(p, 0))
+                    .ok_or(Status::UNKNOWN_CONN_IDENTIFIER)?;
+                let key = p[2..].try_into().ok();
+                Self::core_result(self.core.provide_ltk(key))?;
+                Ok(CommandReply::new(&id.handle().to_le_bytes()))
+            }
+            0x202e => {
+                length(p, 2)?;
+                let timeout = word(p, 0);
+                if !(1..=0xa1b8).contains(&timeout) {
+                    return Err(Status::INVALID_HCI_PARAMETERS.into());
+                }
+                self.rpa_timeout = timeout;
+                Ok(CommandReply::new(&[]))
+            }
+            _ => Err(Status::UNKNOWN_CMD.into()),
+        }
+    }
     #[allow(
         clippy::inline_always,
         reason = "Specialize fixed HCI opcodes without retaining the universal command frame"
@@ -173,15 +223,14 @@ impl<B: LinkBackend> HciState<B> {
                 self.scan = None;
                 self.event_mask = 0x0000_1fff_ffff_ffff;
                 self.le_mask = 1;
+                #[cfg(feature = "encryption")]
+                {
+                    self.core.ltk_masked = true;
+                    self.rpa_timeout = 900;
+                }
             }
             0x0c01 | 0x2001 => {
-                length(p, 8)?;
-                let mask = u64::from_le_bytes([p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]]);
-                if opcode == 0x0c01 {
-                    self.event_mask = mask;
-                } else {
-                    self.le_mask = mask;
-                }
+                self.set_event_mask(opcode, p)?;
             }
             0x2002 => {
                 length(p, 0)?;
@@ -199,6 +248,10 @@ impl<B: LinkBackend> HciState<B> {
             #[cfg(feature = "data-length")]
             0x2022..=0x2024 | 0x202f if self.core.supports_data_length() => {
                 return self.data_length_command(opcode, p);
+            }
+            #[cfg(feature = "encryption")]
+            0x2018 | 0x201a | 0x201b | 0x202e if self.core.supports_encryption() => {
+                return self.encryption_command(opcode, p);
             }
             0x200f => {
                 length(p, 0)?;

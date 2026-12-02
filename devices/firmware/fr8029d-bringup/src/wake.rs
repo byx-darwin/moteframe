@@ -118,6 +118,45 @@ pub fn connection_work_fits(now: PacketTime, radio: Option<RadioDeadline>, budge
         >= 2 * u64::from(budget_us) + u64::from(now.elapsed_half_us())
 }
 
+/// What the foreground should do after polling one OTA storage step.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OtaWindowAction {
+    /// Return the receiver's result, waking it immediately if it is still pending.
+    Continue,
+    /// A connection or completion IRQ will provide another opportunity.
+    WaitForRadio,
+    /// Suspend this transfer and ask the client to retry.
+    Retry,
+}
+
+/// Only consecutive polls denied a radio window count toward the 24-second timeout.
+/// A missing clock sample is polled again without changing a previously observed wait.
+#[must_use]
+#[inline]
+pub fn ota_window_action(
+    wait_from: &mut Option<u32>,
+    blocked: Option<(Option<PacketTime>, Option<RadioDeadline>)>,
+) -> OtaWindowAction {
+    let Some((now, radio)) = blocked else {
+        *wait_from = None;
+        return OtaWindowAction::Continue;
+    };
+    let Some(now) = now else {
+        return OtaWindowAction::Continue;
+    };
+    if matches!(
+        radio,
+        Some(RadioDeadline::Connection { .. } | RadioDeadline::Completion { .. })
+    ) {
+        let start = *wait_from.get_or_insert(now.coarse);
+        if (now.coarse.wrapping_sub(start) & CLOCK_MASK) < 24 * 3_200 {
+            return OtaWindowAction::WaitForRadio;
+        }
+    }
+    *wait_from = None;
+    OtaWindowAction::Retry
+}
+
 /// Coalesces wakeups between foreground passes. The source retains the work.
 #[derive(Debug, Default)]
 pub struct WakeSignal(AtomicBool);

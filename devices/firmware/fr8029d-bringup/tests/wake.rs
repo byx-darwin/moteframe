@@ -4,7 +4,10 @@
 use fr8029d_bringup::{
     advertising::CLOCK_MASK,
     connection::PacketTime,
-    wake::{RadioDeadline, SlotWatchdog, WakeSignal, connection_work_fits, next_delay_us},
+    wake::{
+        OtaWindowAction, RadioDeadline, SlotWatchdog, WakeSignal, connection_work_fits,
+        next_delay_us, ota_window_action,
+    },
 };
 
 fn clock(coarse: u32) -> PacketTime {
@@ -50,6 +53,59 @@ fn flash_work_needs_enough_time_before_the_next_connection_submission() {
     });
     assert!(!connection_work_fits(clock(32), active, 1));
     assert!(!connection_work_fits(clock(0), None, 1));
+}
+
+#[test]
+fn finish_may_keep_progressing_for_longer_than_the_radio_wait_timeout() {
+    let mut wait = None;
+    let radio = Some(RadioDeadline::Connection { start: 8, lead: 4 });
+    for second in [0, 15, 30, 45] {
+        let denied = Some((Some(clock(second * 3_200)), radio));
+        assert_eq!(
+            ota_window_action(&mut wait, denied),
+            OtaWindowAction::WaitForRadio
+        );
+        // A FINISH page has been processed, but the receiver still returns Pending.
+        assert_eq!(
+            ota_window_action(&mut wait, None),
+            OtaWindowAction::Continue
+        );
+    }
+}
+
+#[test]
+fn a_continuously_blocked_ota_step_retries_at_24_seconds_across_clock_wrap() {
+    let mut wait = None;
+    let start = CLOCK_MASK - 10;
+    let radio = Some(RadioDeadline::Completion {
+        start,
+        timeout: 160,
+    });
+    let denied = |ticks| Some((Some(clock(start.wrapping_add(ticks) & CLOCK_MASK)), radio));
+    assert_eq!(
+        ota_window_action(&mut wait, denied(0)),
+        OtaWindowAction::WaitForRadio
+    );
+    assert_eq!(
+        ota_window_action(&mut wait, Some((None, radio))),
+        OtaWindowAction::Continue
+    );
+    assert_eq!(
+        ota_window_action(&mut wait, denied(76_799)),
+        OtaWindowAction::WaitForRadio
+    );
+    assert_eq!(
+        ota_window_action(&mut wait, denied(76_800)),
+        OtaWindowAction::Retry
+    );
+    assert_eq!(
+        ota_window_action(&mut wait, denied(76_801)),
+        OtaWindowAction::WaitForRadio
+    );
+    assert_eq!(
+        ota_window_action(&mut wait, Some((Some(clock(0)), None))),
+        OtaWindowAction::Retry
+    );
 }
 
 #[test]

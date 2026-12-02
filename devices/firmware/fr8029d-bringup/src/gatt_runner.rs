@@ -9,7 +9,7 @@ use ble_controller::{
     RandomAddress, Version,
 };
 pub use ble_host_trouble::Resources;
-#[cfg(feature = "ota-ab")]
+#[cfg(any(feature = "ota-ab", feature = "wearable-secure-probe"))]
 use ble_host_trouble::host::prelude::{Connection, RequestedConnParams};
 use ble_host_trouble::{
     HostPacketPool as DefaultPacketPool, build,
@@ -20,6 +20,9 @@ use ble_host_trouble::{
     poll_host_runners,
 };
 use bt_hci::{cmd::le::LeReadLocalSupportedFeatures, controller::ControllerCmdSync};
+#[cfg(feature = "wearable-secure-probe")]
+#[path = "wearable_secure.rs"]
+mod secure;
 use core::{
     convert::Infallible,
     fmt,
@@ -29,9 +32,16 @@ use core::{
 };
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use moteframe_ble::WriteBufferError;
+#[cfg(feature = "wearable-secure-probe")]
+pub use secure::OtaObservation;
 
 const ATTRIBUTES: usize = GAP_SERVICE_ATTRIBUTE_COUNT
     + ATTRIBUTE_COUNT
+    + if cfg!(feature = "wearable-guest-probe") {
+        9
+    } else {
+        0
+    }
     + if cfg!(feature = "ota-v1") { 3 } else { 0 }
     + if cfg!(feature = "ota-ab") { 3 } else { 0 };
 
@@ -88,6 +98,9 @@ pub enum GattReport {
     Connected,
     /// The application consumed a committed write after Host reply admission.
     Committed(CommittedValue),
+    /// Device-side authorization or completed image-receiver outcome.
+    #[cfg(feature = "wearable-secure-probe")]
+    Wearable(OtaObservation),
     /// The Host reported the active connection had ended.
     Disconnected,
 }
@@ -288,8 +301,11 @@ pub async fn run_event_driven_ota<B: LinkBackend, F: FnMut(GattReport)>(
 /// Run the same GATT OTA service with cooperatively polled write handling.
 /// Pending steps must arrange a wake and accept the same frame on the next
 /// poll. A `None` frame signals that the connection ended.
-#[cfg(all(feature = "ble-gatt-event-driven", feature = "ota-ab"))]
-pub fn run_event_driven_ab_ota<B: LinkBackend, F: FnMut(GattReport)>(
+#[cfg(all(
+    feature = "ble-gatt-event-driven",
+    any(feature = "ota-ab", feature = "wearable-secure-probe")
+))]
+pub fn run_event_driven_stepped_ota<B: LinkBackend, F: FnMut(GattReport)>(
     backend: B,
     resources: &mut Resources,
     identity: GattIdentity,
@@ -306,8 +322,12 @@ pub fn run_event_driven_ab_ota<B: LinkBackend, F: FnMut(GattReport)>(
     )
 }
 
+/// Run the A/B maintenance receiver with radio-budgeted steps.
+#[cfg(all(feature = "ble-gatt-event-driven", feature = "ota-ab"))]
+pub use run_event_driven_stepped_ota as run_event_driven_ab_ota;
+
 type ImmediateOta<'a> = &'a mut dyn FnMut(Option<&[u8]>) -> bool;
-#[cfg(feature = "ota-ab")]
+#[cfg(any(feature = "ota-ab", feature = "wearable-secure-probe"))]
 type SteppedOta<'a> = &'a mut dyn FnMut(Option<(&[u8], &Waker)>) -> Poll<OtaReply>;
 
 enum OtaCallback<'a> {
@@ -316,7 +336,7 @@ enum OtaCallback<'a> {
         allow(dead_code, reason = "Only the event-driven runner enables OTA")
     )]
     Immediate(ImmediateOta<'a>),
-    #[cfg(feature = "ota-ab")]
+    #[cfg(any(feature = "ota-ab", feature = "wearable-secure-probe"))]
     Stepped(SteppedOta<'a>),
 }
 
@@ -328,7 +348,7 @@ impl OtaCallback<'_> {
             } else {
                 OtaReply::Rejected
             }),
-            #[cfg(feature = "ota-ab")]
+            #[cfg(any(feature = "ota-ab", feature = "wearable-secure-probe"))]
             Self::Stepped(receive) => receive(request),
         }
     }
@@ -407,6 +427,9 @@ where
         }
     });
     let mut control = pin!(control.run());
+    #[cfg(feature = "wearable-secure-probe")]
+    let mut app = pin!(secure::serve(&stack, identity, report, ota));
+    #[cfg(not(feature = "wearable-secure-probe"))]
     let mut app = pin!(serve(
         &stack,
         identity,
@@ -506,7 +529,7 @@ fn build_gap<'d>(
     GapConfig::default(name).build(table)
 }
 
-#[cfg(feature = "ota-ab")]
+#[cfg(any(feature = "ota-ab", feature = "wearable-secure-probe"))]
 async fn request_ota_interval<C>(
     stack: &Stack<'_, C, DefaultPacketPool>,
     link: &Connection<'_, DefaultPacketPool>,
@@ -536,6 +559,13 @@ async fn request_ota_interval<C>(
     clippy::too_many_lines,
     reason = "Keep the single-connection GATT and reply state in one future"
 )]
+#[cfg_attr(
+    feature = "wearable-secure-probe",
+    allow(
+        dead_code,
+        reason = "The secure image selects a separate attribute table and ingress"
+    )
+)]
 async fn serve<C, E, F, A: GattApplication>(
     stack: &Stack<'_, C, DefaultPacketPool>,
     identity: GattIdentity,
@@ -558,6 +588,8 @@ where
     let ota_handle = ota.as_ref().map(|_| add_ota_service(&mut table));
     #[cfg(not(feature = "ota-v1"))]
     let ota_handle = None;
+    #[cfg(feature = "wearable-guest-probe")]
+    let wearable = crate::wearable_guest::Profile::add(&mut table);
     let server = AttributeServer::<_, DefaultPacketPool, ATTRIBUTES, 1>::new(table);
     let mut parameters = AdvertisementParameters::default();
     if cfg!(all(
@@ -607,6 +639,8 @@ where
             }
             true
         };
+        #[cfg(feature = "wearable-guest-probe")]
+        let mut wearable_session = moteframe_wearable_protocol::Session::new();
         let mut writes = CommittedWrites::new();
         let out_of_memory = loop {
             if !is_connected() {
@@ -614,9 +648,20 @@ where
             }
             let mut bytes = [0; VALUE_LEN];
             let mut response = A::Response::default();
+            let event = connection.next().await;
+            #[cfg(feature = "wearable-guest-probe")]
+            let event = match wearable
+                .handle(&connection, &mut wearable_session, event)
+                .await
+            {
+                Ok(Some(event)) => event,
+                Ok(None) => continue,
+                Err(GattError::Host(Error::OutOfMemory)) => break true,
+                Err(error) => return Err(GattRunError::Gatt(error)),
+            };
             let notification = match profile
                 .handle_with_ota(
-                    connection.next().await,
+                    event,
                     &mut writes,
                     ota_handle,
                     &mut |frame, waker| {
@@ -632,7 +677,10 @@ where
                 Err(GattError::Host(Error::OutOfMemory)) => break true,
                 Err(error) => return Err(GattRunError::Gatt(error)),
                 Ok(GattProgress::Continue) => continue,
+                #[cfg(not(feature = "wearable-guest-probe"))]
                 Ok(GattProgress::SdkSubscribed) => Notification::SdkSubscription,
+                #[cfg(feature = "wearable-guest-probe")]
+                Ok(GattProgress::SdkSubscribed) => continue,
                 Ok(GattProgress::Committed) => {
                     let meta = writes
                         .take_into(&mut bytes)

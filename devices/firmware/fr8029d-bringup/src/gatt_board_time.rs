@@ -132,8 +132,6 @@ mod arm {
     );
     #[cfg(feature = "ble-gatt-event-driven")]
     static HOST_DEADLINE: Mutex<Cell<Option<u64>>> = Mutex::new(Cell::new(None));
-    #[cfg(feature = "ble-gatt-ota-ab")]
-    const OTA_WORK_TIMEOUT_TICKS: u32 = 24 * 3_200; // 312.5 us per tick.
 
     pub(crate) fn rebase_clock(reading: u32) {
         critical_section::with(|cs| TIME.0.borrow(cs).borrow_mut().rebase(reading));
@@ -335,7 +333,39 @@ mod arm {
         not(feature = "ble-gatt-xip")
     ));
     #[cfg(not(feature = "ble-gatt-ota-ab"))]
-    const IDENTITY: (&str, &[u8]) = if cfg!(feature = "ble-gatt-freertos") {
+    const IDENTITY: (&str, &[u8]) = if cfg!(feature = "wearable-secure-probe") {
+        #[cfg(feature = "wearable-secure-probe")]
+        {
+            const CREDENTIAL: &[u8; 38] = include_bytes!(env!("FR29_WEARABLE_CREDENTIAL_FILE"));
+            const MARKER: [u8; 14] = {
+                let mut bytes = *b"\x02\x01\x06\x0a\xff\xff\xff\x02\0\0\0\0\0\0";
+                let mut i = 0;
+                while i < 6 {
+                    bytes[8 + i] = CREDENTIAL[i];
+                    i += 1;
+                }
+                bytes
+            };
+            ("FR29-SMP", &MARKER)
+        }
+        #[cfg(not(feature = "wearable-secure-probe"))]
+        unreachable!()
+    } else if cfg!(feature = "wearable-guest-probe") {
+        // Unassigned vendor ID, revision 2 and the six-byte bench D in wire order.
+        const MARKER: [u8; 14] = {
+            let mut bytes = *b"\x02\x01\x06\x0a\xff\xff\xff\x02\x00\x80\x29\x01\x25\xc3";
+            bytes[8] = GATT_ADDRESS[0];
+            bytes
+        };
+        let name = if cfg!(feature = "ble-gatt-freertos") {
+            "FR29-RTOS"
+        } else if cfg!(feature = "ble-gatt-xip") {
+            "FR29-XN01"
+        } else {
+            "FR29-GAT2"
+        };
+        (name, &MARKER)
+    } else if cfg!(feature = "ble-gatt-freertos") {
         let advertising_data = if MAC_PROBE {
             b"\x02\x01\x06\x0a\xff\xff\xffMFR29R1"
         } else {
@@ -362,6 +392,13 @@ mod arm {
         crate::gatt_board_radio::OTA_ADVERTISING_DATA,
     );
 
+    // Local SWD observations only. Word order is specified by OtaObservation;
+    // no subscriber, proof, key, frame or image data is recorded.
+    #[cfg(feature = "wearable-secure-probe")]
+    #[unsafe(no_mangle)]
+    static FR29_WEARABLE_OBSERVATIONS: [core::sync::atomic::AtomicU32; 5] =
+        [const { core::sync::atomic::AtomicU32::new(0) }; 5];
+
     #[derive(Default)]
     struct Report {
         writes: u32,
@@ -371,6 +408,12 @@ mod arm {
     impl Report {
         fn record(&mut self, event: GattReport) {
             let phase = match event {
+                #[cfg(feature = "wearable-secure-probe")]
+                GattReport::Wearable(event) => {
+                    FR29_WEARABLE_OBSERVATIONS[event as usize]
+                        .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    return;
+                }
                 GattReport::Advertising => 2,
                 GattReport::Connected => 3,
                 GattReport::Committed(value) => {
@@ -514,7 +557,7 @@ mod arm {
                     *include_bytes!(concat!(env!("OUT_DIR"), "/ota-manifest.bin")),
                 )
             };
-            #[cfg(feature = "ble-gatt-ota")]
+            #[cfg(all(feature = "ble-gatt-ota", not(feature = "wearable-secure-probe")))]
             let mut receive = |frame: Option<&[u8]>| {
                 if let Some(frame) = frame {
                     ota.receive(frame).is_ok()
@@ -523,11 +566,12 @@ mod arm {
                     true
                 }
             };
-            #[cfg(feature = "ble-gatt-ota-ab")]
+            #[cfg(any(feature = "ble-gatt-ota-ab", feature = "wearable-secure-probe"))]
             let mut ota_wait_from = None;
-            #[cfg(feature = "ble-gatt-ota-ab")]
+            #[cfg(any(feature = "ble-gatt-ota-ab", feature = "wearable-secure-probe"))]
             let mut receive = |request: Option<(&[u8], &Waker)>| {
                 use fr8029d_bringup::gatt_runner::OtaReply;
+                use fr8029d_bringup::wake::{OtaWindowAction, ota_window_action};
 
                 let Some((frame, waker)) = request else {
                     ota.suspend();
@@ -546,30 +590,16 @@ mod arm {
                     blocked = Some((now, radio));
                     false
                 });
-                if let Some((now, radio)) = blocked {
-                    let Some(now) = now else {
-                        waker.wake_by_ref();
-                        return Poll::Pending;
-                    };
-                    if matches!(
-                        radio,
-                        Some(RadioDeadline::Connection { .. } | RadioDeadline::Completion { .. })
-                    ) {
-                        // The radio deadline or completion IRQ polls this again.
-                        let start = *ota_wait_from.get_or_insert(now.coarse);
-                        let waited = now.coarse.wrapping_sub(start) & super::CLOCK_MASK;
-                        if waited < OTA_WORK_TIMEOUT_TICKS {
-                            return Poll::Pending;
-                        }
+                match ota_window_action(&mut ota_wait_from, blocked) {
+                    OtaWindowAction::WaitForRadio => return Poll::Pending,
+                    OtaWindowAction::Retry => {
+                        ota.suspend();
+                        return Poll::Ready(OtaReply::Retry);
                     }
-                    ota.suspend();
-                    ota_wait_from = None;
-                    return Poll::Ready(OtaReply::Retry);
+                    OtaWindowAction::Continue => {}
                 }
                 if step.is_pending() {
                     waker.wake_by_ref();
-                } else {
-                    ota_wait_from = None;
                 }
                 step.map(|result| {
                     if result.is_ok() {
@@ -579,7 +609,7 @@ mod arm {
                     }
                 })
             };
-            #[cfg(feature = "ble-gatt-ota")]
+            #[cfg(all(feature = "ble-gatt-ota", not(feature = "wearable-secure-probe")))]
             let mut app = pin!(fr8029d_bringup::gatt_runner::run_event_driven_ota(
                 backend,
                 &mut resources,
@@ -587,8 +617,8 @@ mod arm {
                 |event| report.record(event),
                 &mut receive
             ));
-            #[cfg(feature = "ble-gatt-ota-ab")]
-            let mut app = pin!(fr8029d_bringup::gatt_runner::run_event_driven_ab_ota(
+            #[cfg(any(feature = "ble-gatt-ota-ab", feature = "wearable-secure-probe"))]
+            let mut app = pin!(fr8029d_bringup::gatt_runner::run_event_driven_stepped_ota(
                 backend,
                 &mut resources,
                 identity,

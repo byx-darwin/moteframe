@@ -199,7 +199,13 @@ def inspect_image(blob, *, xip):
         task_stack_padding = stack_length - first[1] - second[1]
 
     executable = b"".join(data for _, data in loads)
-    identity = RTOS_IDENTITY if stack_section is not None else BARE_IDENTITIES[xip]
+    secure = symbols.get("__gatt_wearable_secure")
+    if secure is not None:
+        if not xip or secure[0] != 1:
+            raise ValueError("Invalid secure XIP image marker")
+        identity = b"FR29-SMP"
+    else:
+        identity = RTOS_IDENTITY if stack_section is not None else BARE_IDENTITIES[xip]
     if identity not in executable:
         raise ValueError(f"Missing {identity.decode()} identity in image payload")
     if not xip:
@@ -321,7 +327,7 @@ def compare(args):
         log_path = getattr(args, f"{variant}_log")
         identity = (RTOS_IDENTITY if variant == "rtos" else BARE_IDENTITIES[True]).decode()
         xip = inspect_image(xip_path.read_bytes(), xip=True)
-        if xip.identity != identity:
+        if ("ble" in xip.stacks) != (variant == "rtos") or xip.identity not in (identity, "FR29-SMP"):
             raise ValueError(f"Expected a {identity} XIP ELF")
         report[variant] = {"flash_xip": xip.report()}
         if log_path and not sram_path:

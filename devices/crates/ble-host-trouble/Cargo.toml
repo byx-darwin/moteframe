@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
+smp = ["trouble-host/security", "ble-controller/encryption", "dep:embassy-sync", "dep:static_cell"]
 extended-mtu = ["dep:embassy-sync", "dep:static_cell"]
 
 [dependencies]
