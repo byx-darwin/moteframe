@@ -1,4 +1,4 @@
-//! Register access for the FR8029D modem and baseband.
+//! Register access for the FR802x modem and baseband.
 
 use super::{CLOCK_MASK, IRQ_EVENT_END, IRQ_STATUS, PACKET_RAM, SLOT_STRIDE, phy_control_word};
 use core::{
@@ -18,13 +18,11 @@ const CLOCK_FINE: usize = BASEBAND + 0x104;
 const SUBMIT: usize = BASEBAND + 0x110;
 const CLOCK_LATCH: u32 = 1 << 31;
 
-#[cfg_attr(feature = "radio-xip", inline(always))]
 fn read32(address: usize) -> u32 {
     // SAFETY: Private callers use aligned registers or owned packet RAM.
     unsafe { read_volatile(address as *const u32) }
 }
 
-#[cfg_attr(feature = "radio-xip", inline(always))]
 fn write32(address: usize, value: u32) {
     // SAFETY: Private callers use aligned writable chip registers.
     unsafe { write_volatile(address as *mut u32, value) };
@@ -40,37 +38,33 @@ fn write8(address: usize, value: u8) {
     unsafe { write_volatile(address as *mut u8, value) };
 }
 
-/// Load factory RF trim and initialize the FR8029D modem and baseband.
-///
-/// `WAIT_FOR_IDLE` keeps execution in SRAM on a busy timeout. `MASK_IRQ`
-/// excludes interrupt handlers during the trim read.
+/// Apply the single-reference v2 modem profile to an exclusively owned radio.
+/// `CHECK_PA` rejects the alternate CMOS PA before applying the factory power table.
 ///
 /// # Safety
-///
-/// The caller owns the FR8029D radio, modem, clocks and QSPI during boot.
-/// Enable `radio-xip` and load the SRAM command from the image before calling
-/// from Flash. The caller must also make exception paths safe during QSPI access.
+/// The caller owns the radio clocks, modem, packet RAM and baseband and has
+/// qualified the board's analog supply configuration, clock and event timing.
+/// All descriptors and outstanding events become invalid.
 ///
 /// # Errors
-///
-/// Returns a startup error if the clock, identity, trim or reset is invalid.
-pub unsafe fn initialize<const WAIT_FOR_IDLE: bool, const MASK_IRQ: bool>() -> Result<(), u32> {
-    cold::init::<WAIT_FOR_IDLE, MASK_IRQ>()
+/// 14 indicates a clock or revision mismatch, 16 a stuck controller reset,
+/// and 17 an unsupported PA mode.
+pub unsafe fn start_calibrated<const CHECK_PA: bool>(
+    trim: &super::trim::RadioTrim,
+    event_timing: u32,
+) -> Result<(), u32> {
+    cold::start::<CHECK_PA>(trim, event_timing)
 }
 
-/// Reset the scheduler and clear its packet RAM.
+/// Reset an exclusively owned v0x19491001 scheduler after RF calibration.
 ///
 /// # Safety
-///
-/// Only the exclusive radio owner may reset the baseband. All outstanding
-/// descriptors become invalid.
-///
+/// The caller owns the initialized radio, has qualified the event timing
+/// for this board and discards all installed descriptors.
 /// # Errors
-///
-/// Returns the baseband reset timeout.
-#[inline]
-pub unsafe fn configure_baseband() -> Result<(), u32> {
-    cold::configure_baseband()
+/// Returns 16 if the hardware reset times out.
+pub unsafe fn reset_scheduler(event_timing: u32) -> Result<(), u32> {
+    cold::configure_baseband(event_timing)
 }
 
 /// Latch the scheduler's coarse clock.
@@ -94,7 +88,7 @@ pub unsafe fn clock() -> Option<u32> {
 ///
 /// # Safety
 ///
-/// Only the baseband owner may latch and read the FR8029D clock.
+/// Only the baseband owner may latch and read the FR802x clock.
 #[inline]
 pub unsafe fn clock_snapshot() -> Option<(u32, u16)> {
     // SAFETY: The caller owns the same scheduler clock registers.
@@ -107,7 +101,7 @@ pub unsafe fn clock_snapshot() -> Option<(u32, u16)> {
 ///
 /// # Safety
 ///
-/// Call only with access to an initialized FR8029D baseband.
+/// Call only with access to an initialized FR802x baseband.
 #[inline]
 pub unsafe fn event_end_pending() -> bool {
     read32(IRQ_STATUS) & IRQ_EVENT_END != 0
@@ -117,7 +111,7 @@ pub unsafe fn event_end_pending() -> bool {
 ///
 /// # Safety
 ///
-/// The caller has exclusive access to the FR8029D scheduler.
+/// The caller has exclusive access to the FR802x scheduler.
 #[inline]
 pub unsafe fn pending_slot() -> u32 {
     read32(SUBMIT)

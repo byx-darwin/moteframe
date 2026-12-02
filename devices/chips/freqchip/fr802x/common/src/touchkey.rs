@@ -125,6 +125,27 @@ mod hardware {
     ) -> bool {
         let (channel_map, port_b, port_c) = channel_configuration(&electrodes);
         gpio::isolate_capacitive_inputs(port_b, port_c);
+        start_scan(channel_map, count_register)
+    }
+
+    /// Start a scan using a packed register map after the chip adapter has
+    /// isolated the selected physical pads.
+    ///
+    /// # Safety
+    /// Own the TouchKey controller, its clocks, PMU analog settings, CMOD,
+    /// and the selected floating pads. A 24 MHz reference is required.
+    /// Supply 1..=8 channels in the low nibbles of the map and serialize
+    /// shared register access. The array length used to poll must match.
+    pub unsafe fn start_mapped(channel_map: u32, count: u8) -> bool {
+        if !(1..=8).contains(&count) {
+            return false;
+        }
+        // The touch clock is on APB0, independent of the electrodes' GPIO bank.
+        update(0xe005_300c, 0, 1 << 6);
+        start_scan(channel_map, u32::from(count - 1))
+    }
+
+    fn start_scan(channel_map: u32, count_register: u32) -> bool {
         update(EPB_GATES, 0, 1 << 3);
         update(APB_SELECT, 3 << 14, 0);
         update(APB_DIVIDER, 0xfff << 12, 23 << 12);
@@ -169,6 +190,16 @@ mod hardware {
         sample_channels()
     }
 
+    /// Poll an initialized mapped scan without touching unrelated channels.
+    ///
+    /// # Safety
+    /// Only the owning caller may poll. N must equal the configured count
+    /// (1..=8) and the peripheral clocks must remain enabled.
+    #[inline]
+    pub unsafe fn poll_mapped<const N: usize>() -> Scan<N> {
+        sample_channels()
+    }
+
     fn sample_channels<const N: usize>() -> Scan<N> {
         let status = read(TOUCH + 0x3c) & (SCAN_DONE | SCAN_ERROR);
         if status & SCAN_ERROR != 0 {
@@ -187,7 +218,7 @@ mod hardware {
 }
 
 #[cfg(target_arch = "arm")]
-pub use hardware::{initialize, initialize_panel, sample, sample_panel};
+pub use hardware::{initialize, initialize_panel, poll_mapped, sample, sample_panel, start_mapped};
 
 #[cfg(test)]
 mod tests {

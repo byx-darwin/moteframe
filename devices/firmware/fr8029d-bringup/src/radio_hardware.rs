@@ -1,5 +1,15 @@
-//! The foreground's FR8029D radio operations.
+//! The foreground's exclusive chip radio operations.
+#[cfg(feature = "fr8026d-backend")]
+use fr8026d_chip::radio;
+#[cfg(not(feature = "fr8026d-backend"))]
 use fr8029d_chip::radio;
+
+#[cfg(feature = "fr8026d-backend")]
+fn board_profile() -> Result<radio::RadioProfile, u32> {
+    const PROFILE: Result<radio::RadioProfile, radio::Error> =
+        radio::RadioProfile::from_board_timing(option_env!("FR26_BLE_EVENT_TIMING"));
+    PROFILE.map_err(|error| error as u32)
+}
 
 pub(super) fn clock() -> Option<u32> {
     // SAFETY: The foreground owns the scheduler clock latch.
@@ -18,7 +28,7 @@ pub(super) fn event_end_pending() -> bool {
     unsafe { radio::event_end_pending() }
 }
 
-#[cfg(feature = "ble-adv-cold")]
+#[cfg(all(feature = "ble-adv-cold", not(feature = "fr8026d-backend")))]
 pub(super) fn initialize() -> Result<(), u32> {
     // SAFETY: Reset has initialized the SRAM commands. This foreground owns
     // the FR8029D radio and QSPI during the boot-time trim read.
@@ -30,7 +40,27 @@ pub(super) fn initialize() -> Result<(), u32> {
     }
 }
 
-#[cfg(feature = "ble-gatt-board")]
+#[cfg(feature = "fr8026d-backend")]
+#[inline(never)]
+pub(super) fn initialize() -> Result<(), u32> {
+    let profile = board_profile()?;
+    // SAFETY: The FR26 SRAM target exclusively owns QSPI and the radio here.
+    // Supplying this timing opts in to the qualified board/PA/clock contract.
+    #[cfg(not(feature = "fr8026d-maintenance"))]
+    let result = unsafe { radio::initialize_from_unit(profile) };
+    #[cfg(feature = "fr8026d-maintenance")]
+    let result = crate::fr26_maintenance::initialize_radio(profile);
+    result.map_err(|error| error as u32)
+}
+
+#[cfg(feature = "fr8026d-backend")]
+pub(super) fn configure_baseband() -> Result<(), u32> {
+    let profile = board_profile()?;
+    // SAFETY: Controller reset discards all pending descriptors before restarting.
+    unsafe { radio::reset_scheduler(profile) }.map_err(|error| error as u32)
+}
+
+#[cfg(all(feature = "ble-gatt-board", not(feature = "fr8026d-backend")))]
 pub(super) fn configure_baseband() -> Result<(), u32> {
     // SAFETY: The radio owner discards all old descriptors after reset.
     unsafe { radio::configure_baseband() }

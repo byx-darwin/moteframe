@@ -1,7 +1,7 @@
-//! Version-2 factory RF trim from the Puya P25Q80 security region.
+//! Single-reference v2 RF trim used by the SDK v0.3.6 modem profile.
 
-pub use fr802x_common::factory_trim::TRIM_BYTES;
-use fr802x_common::factory_trim::{FactoryRfTrimV2, RecordError};
+pub use crate::factory_trim::TRIM_BYTES;
+use crate::factory_trim::{FactoryRfTrimV2, RecordError};
 
 /// Per-unit RF calibration required by the cold-start probe.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,7 +40,7 @@ impl RadioTrim {
         (self.kvco << 4) | self.kvco
     }
 
-    /// Expand the v2 reference measurement into the FR8029D modem's
+    /// Expand the v2 reference measurement into the SDK v0.3.6 modem's
     /// eight (1M, 2M) scale entries. Both banks use unsigned Q1.15 ratios.
     pub fn tx_modulation_bands(&self) -> impl Iterator<Item = (u16, u16)> {
         const RATIOS: [(u16, u16); 8] = [
@@ -54,7 +54,7 @@ impl RadioTrim {
             (0x3dc2, 0x79a6),
         ];
         let measured = u32::from(self.tx_modulation_scale);
-        RATIOS.into_iter().map(move |(one_m, two_m)| {
+        RATIOS.iter().map(move |&(one_m, two_m)| {
             let scale =
                 |ratio| u16::try_from((measured * u32::from(ratio)) >> 15).unwrap_or(u16::MAX);
             (scale(one_m), scale(two_m))

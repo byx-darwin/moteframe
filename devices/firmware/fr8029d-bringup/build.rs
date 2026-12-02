@@ -31,6 +31,31 @@ compile_error!(
     "The unprovisioned wearable bench profile cannot expose the OTA maintenance service"
 );
 
+// Both bins use the same controller/GATT runner. Select a single hardware backend.
+const BLE_BIN: &str = if cfg!(feature = "fr8026d-radio") {
+    "fr8026d-ble"
+} else {
+    "fr8029d-ble-adv"
+};
+
+#[cfg(all(
+    feature = "fr8026d-radio",
+    any(
+        feature = "probe",
+        feature = "ble-gatt-xip",
+        feature = "boot-supervisor",
+        feature = "ota-v1",
+        feature = "touchkey-feedback",
+        feature = "mic1-acquisition",
+        feature = "i2c0-probe",
+        feature = "ble-gatt-mac-probe",
+        feature = "wearable-guest-probe"
+    )
+))]
+compile_error!(
+    "FR8026D SRAM GATT requires its own board identity; FR8029D Flash layouts, EVB peripherals, and product profiles require separate images."
+);
+
 use std::{
     env,
     error::Error,
@@ -43,6 +68,10 @@ const FREERTOS_REVISION: &str = "0adc196d4bd52a2d91102b525b0aafc1e14a2386";
 #[cfg(feature = "wearable-secure-probe")]
 #[path = "build/wearable_fixture.rs"]
 mod wearable_fixture;
+
+#[cfg(feature = "fr8026d-maintenance")]
+#[path = "build/fr26_maintenance.rs"]
+mod fr26_maintenance;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let target = env::var("TARGET")?;
@@ -78,14 +107,21 @@ fn main() -> Result<(), Box<dyn Error>> {
             "cargo:rustc-env=FR29_WEARABLE_CREDENTIAL_FILE={}",
             fixture.display()
         );
-        println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__gatt_wearable_secure=1");
+        println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_wearable_secure=1");
     }
 
     #[cfg(feature = "ble-gatt-ota")]
     pin_ota_image()?;
     #[cfg(feature = "ble-gatt-ota-ab")]
     pin_ab_image(&manifest_dir)?;
-    let script = manifest_dir.join("link.x");
+    #[cfg(feature = "fr8026d-maintenance")]
+    fr26_maintenance::configure()?;
+    let script = manifest_dir.join(if cfg!(feature = "fr8026d-maintenance") {
+        "fr26-maintenance.x"
+    } else {
+        "link.x"
+    });
+    println!("cargo:rerun-if-changed={}", script.display());
     println!("cargo:rerun-if-changed=link.x");
     if startup_probe {
         if cfg!(feature = "wearable-vector-probe") {
@@ -98,49 +134,58 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
     }
     if advertising_probe {
+        if cfg!(feature = "fr8026d-radio") {
+            println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__fr26_radio=1");
+        }
         if cfg!(any(feature = "boot-slot-a", feature = "boot-slot-b")) {
             let (start, end) = if cfg!(feature = "boot-slot-a") {
                 ("0x10006000", "0x1003c000")
             } else {
                 ("0x10042000", "0x10078000")
             };
-            println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__boot_slot_start={start}");
-            println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__boot_slot_end={end}");
+            println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__boot_slot_start={start}");
+            println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__boot_slot_end={end}");
         }
         let connect_probe = env::var_os("CARGO_FEATURE_BLE_CONNECT_PROBE").is_some();
         let gatt_board = env::var_os("CARGO_FEATURE_BLE_GATT_BOARD").is_some();
         let gatt_xip = env::var_os("CARGO_FEATURE_BLE_GATT_XIP").is_some();
         let advertising_in_sram =
             !gatt_xip && (connect_probe || env::var_os("CARGO_FEATURE_BLE_ADV_COLD_XIP").is_none());
-        if gatt_board {
-            if cfg!(feature = "wearable-guest-probe") {
-                println!(
-                    "cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__gatt_wearable_guest=1"
-                );
-            }
-            if cfg!(feature = "m4-peripherals") {
-                println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__gatt_m4=1");
-            }
-            if env::var_os("CARGO_FEATURE_MIC1_ACQUISITION").is_some() {
-                println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__gatt_mic1=1");
-            }
-            if env::var_os("CARGO_FEATURE_BLE_GATT_DLE").is_some() {
-                println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__gatt_dle=1");
-            }
-            println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__gatt_board_probe=1");
-            if env::var_os("CARGO_FEATURE_BLE_GATT_EVENT_DRIVEN").is_some() {
-                println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__gatt_event_wake=1");
-            }
-        } else if connect_probe {
-            println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__wide_sram_probe=1");
-        }
+        configure_gatt(gatt_board, connect_probe);
         if env::var_os("CARGO_FEATURE_BLE_GATT_FREERTOS").is_some() {
             build_freertos(&manifest_dir)?;
-            println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__gatt_freertos=1");
+            println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_freertos=1");
         }
-        link_probe("fr8029d-ble-adv", &script, advertising_in_sram);
+        link_probe(
+            BLE_BIN,
+            &script,
+            advertising_in_sram && !cfg!(feature = "fr8026d-maintenance"),
+        );
     }
     Ok(())
+}
+
+fn configure_gatt(gatt_board: bool, connect_probe: bool) {
+    if gatt_board {
+        if cfg!(feature = "wearable-guest-probe") {
+            println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_wearable_guest=1");
+        }
+        if cfg!(feature = "m4-peripherals") {
+            println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_m4=1");
+        }
+        if env::var_os("CARGO_FEATURE_MIC1_ACQUISITION").is_some() {
+            println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_mic1=1");
+        }
+        if env::var_os("CARGO_FEATURE_BLE_GATT_DLE").is_some() {
+            println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_dle=1");
+        }
+        println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_board_probe=1");
+        if env::var_os("CARGO_FEATURE_BLE_GATT_EVENT_DRIVEN").is_some() {
+            println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_event_wake=1");
+        }
+    } else if connect_probe {
+        println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__wide_sram_probe=1");
+    }
 }
 
 fn validate_touch_profile() -> Result<(), &'static str> {
@@ -233,6 +278,9 @@ fn build_freertos(manifest_dir: &Path) -> Result<(), Box<dyn Error>> {
         } else if cfg!(feature = "ble-gatt-ota") {
             command.arg("-DFR29_OTA_XIP=1");
         }
+        if cfg!(feature = "fr8026d-maintenance") {
+            command.arg("-DFR26_MAINTENANCE=1");
+        }
         if cfg!(feature = "wearable-secure-probe") {
             command.arg("-DFR29_WEARABLE_SECURE=1");
         }
@@ -281,10 +329,7 @@ fn build_freertos(manifest_dir: &Path) -> Result<(), Box<dyn Error>> {
         if !status.success() {
             return Err(format!("clang could not compile {}", source.display()).into());
         }
-        println!(
-            "cargo:rustc-link-arg-bin=fr8029d-ble-adv={}",
-            object.display()
-        );
+        println!("cargo:rustc-link-arg-bin={BLE_BIN}={}", object.display());
     }
     Ok(())
 }
@@ -366,7 +411,7 @@ fn pin_ab_image(manifest_dir: &Path) -> Result<(), Box<dyn Error>> {
         )
         .into());
     }
-    println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__gatt_ota_ab=1");
+    println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_ota_ab=1");
     let manifest = pin_manifest(&output.stdout)?;
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
     let freertos = cfg!(feature = "ble-gatt-freertos");
@@ -394,6 +439,6 @@ fn pin_manifest(data: &[u8]) -> Result<[u8; 40], Box<dyn Error>> {
         PathBuf::from(env::var("OUT_DIR")?).join("ota-manifest.bin"),
         policy,
     )?;
-    println!("cargo:rustc-link-arg-bin=fr8029d-ble-adv=--defsym=__gatt_ota=1");
+    println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_ota=1");
     Ok(policy)
 }

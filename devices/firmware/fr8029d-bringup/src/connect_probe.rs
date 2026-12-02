@@ -1,5 +1,10 @@
 //! Capture of connection requests received by the legacy advertiser.
 
+#[cfg(feature = "fr8026d-backend")]
+use fr8026d_chip as radio_chip;
+#[cfg(not(feature = "fr8026d-backend"))]
+use fr8029d_chip as radio_chip;
+
 use super::{
     PACKET_RAM, diagnostic, increment,
     radio_hardware::{
@@ -18,7 +23,7 @@ use fr8029d_bringup::advertising::{
 };
 use fr8029d_bringup::connection::{ConnectionRequest, PacketTime};
 
-use fr8029d_chip::radio::records::{
+use radio_chip::radio::records::{
     RX_COARSE, RX_FINE_AND_LINK, RX_HEADER, RX_PAYLOAD, RX_READY, RX_STATUS,
     rx_descriptor_address as descriptor, rx_fine_countdown, rx_link_id,
 };

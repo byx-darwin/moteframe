@@ -22,7 +22,11 @@ __sram_shift = __gatt_sram && DEFINED(__gatt_dle) ? 0x1600 :
 __wearable_stack_extra = __bare_gatt_sram && DEFINED(__gatt_wearable_guest) && !DEFINED(__gatt_dle) ? 0xc00 : 0;
 /* Place the guest BLE task below the MSP, leaving the IRQ stack intact. */
 __wearable_task_extra = __wearable_rtos_sram ? 0xc00 : 0;
-__pool_space = __secure_bench ? 2K : DEFINED(__gatt_dle) && !__bare_gatt_sram ? 0x600 : 0;
+/* The FR26 long-packet RTOS SRAM build uses 0x700 bytes for static data
+   (verified by the RAM region), leaving the runtime stack reservations intact. */
+__fr26_dle_rtos_sram = DEFINED(__fr26_radio) && __event_rtos_sram && DEFINED(__gatt_dle);
+__pool_space = __secure_bench ? 2K : __fr26_dle_rtos_sram ? 0x400 :
+    DEFINED(__gatt_dle) && !__bare_gatt_sram ? 0x600 : 0;
 /* Preserve the 512-byte MSP and diagnostics below the aligned event image. */
 __rtos_event_image = DEFINED(__gatt_dle) ? 0x20006e00 : 0x20007000;
 __image_origin = __gatt_sram ? (__rtos ? (__gatt_event ? __rtos_event_image : 0x20008000)
@@ -71,6 +75,7 @@ PHDRS {
     ram PT_LOAD FLAGS(6);
 }
 
+__fr26_boot_stack_bottom = ORIGIN(TASK_STACKS);
 __stack_top = ORIGIN(STACK) + LENGTH(STACK);
 
 SECTIONS {
@@ -114,6 +119,10 @@ SECTIONS {
     } > DIAG :NONE
 }
 
+ASSERT(!DEFINED(__fr26_radio) || !__gatt_sram || (__ram_origin >= 0x20001a00 && __fr29_image_end <= 0x20018000),
+       "FR26 radio image exceeds application SRAM")
+ASSERT(!DEFINED(__fr26_radio) || !__rtos || __fr26_boot_stack_bottom + SIZEOF(.freertos_stacks) == __stack_bottom,
+       "FR26 pre-kernel stack must be contiguous with the IRQ stack")
 ASSERT(!DEFINED(__gatt_wearable_guest) || __ram_origin >= 0x20001a00, "wearable profile overlaps reserved SRAM")
 ASSERT(ADDR(.vectors) % 512 == 0, "vector table must be 512-byte aligned")
 ASSERT(SIZEOF(.vectors) == 320, "unexpected vector table size")

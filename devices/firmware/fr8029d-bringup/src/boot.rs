@@ -18,11 +18,9 @@ mod embedded {
     use fr8029d_chip::boot_watchdog;
 
     global_asm!(include_str!("startup.s"), options(raw));
-    global_asm!(include_str!("boot_handoff.s"), options(raw));
 
     unsafe extern "C" {
         static __stack_bottom: u8;
-        fn fr29_chainload(vtor: u32) -> !;
     }
 
     fn valid(image: Image) -> bool {
@@ -80,7 +78,7 @@ mod embedded {
             _ => image,
         };
         // SAFETY: The selected image, MSP and Thumb reset entry were verified.
-        unsafe { fr29_chainload(image.slot().xip_address()) }
+        unsafe { boot_watchdog::handoff(image.slot().xip_address()) }
     }
 
     #[panic_handler]

@@ -55,12 +55,24 @@ jobs:
         run: |
           cargo test --locked --lib
           cargo build --locked --release --target thumbv8m.main-none-eabi --manifest-path ../../Cargo.toml -p fr8026d-chip --all-features
-          for feature in factory-trim gpio i2c pmu pwm timer0 touchkey trng; do
+          cargo test --locked --features ble-gatt-ota --lib
+          cargo test --locked --manifest-path ../../Cargo.toml -p fr8026d-chip -p fr802x-common --all-features
+          for feature in gpio pwm timer0 touchkey saradc battery radio qspi boot-watchdog ota; do
+            cargo check --locked --target thumbv8m.main-none-eabi --manifest-path ../../Cargo.toml -p fr8026d-chip --no-default-features --features "$feature"
+          done
+          for feature in factory-trim gpio i2c pmu pwm timer0 touchkey trng saradc battery qspi boot-watchdog radio-records radio-registers; do
             cargo check --locked --target thumbv8m.main-none-eabi --manifest-path ../../Cargo.toml -p fr802x-common --no-default-features --features "$feature"
+          done
+          cargo test --locked --manifest-path ../fr8029d-bringup/Cargo.toml --features fr8026d-backend,ble-gatt-probe --test board_radio
+          # Synthetic timing only to keep the full hardware path linked for offline checks.
+          export FR26_BLE_EVENT_TIMING=01020304
+          for runtime in fr8026d-radio fr8026d-radio,ble-gatt-freertos fr8026d-radio,ble-gatt-dle fr8026d-radio,ble-gatt-dle,ble-gatt-freertos; do
+            cargo build --locked --release --target thumbv8m.main-none-eabi --manifest-path ../fr8029d-bringup/Cargo.toml --bin fr8026d-ble --features "$runtime"
           done
           python3 -m venv "$RUNNER_TEMP/fr26-elf"
           "$RUNNER_TEMP/fr26-elf/bin/pip" install pyelftools==0.32 unicorn==2.1.4
           PYTHON="$RUNNER_TEMP/fr26-elf/bin/python" sh check_profiles.sh
+          PYTHON="$RUNNER_TEMP/fr26-elf/bin/python" sh check_maintenance.sh
       - name: Build FR8029D I2C0 probe for both runtimes
         working-directory: devices/firmware/fr8029d-bringup
         run: |

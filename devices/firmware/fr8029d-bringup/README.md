@@ -915,7 +915,7 @@ Mac 验收工具支持 `--seconds 600`。每次连接先订阅，再在采集中
 
 ### M3.1 MIC1 分层和 FreeRTOS 桥接
 
-FR8029D 芯片 crate 负责 SARADC、时钟、模拟前端和 FIFO。EVB crate 提供 MIC1 输入和偏置配置。固件组装采集会话，负责采样抽取、缓存、Notify 和配置保存。GATT 运行流程通过前台应用接口调用采集会话。[芯片驱动](../../chips/freqchip/fr802x/fr8029d/src/saradc.rs) · [板级配置](../../boards/fr8029d-evb/src/lib.rs) · [采集会话](src/mic_session.rs)
+FR8029D 芯片 crate 负责 SARADC、时钟、模拟前端和 FIFO。EVB crate 提供 MIC1 输入和偏置配置。固件组装采集会话，负责采样抽取、缓存、Notify 和配置保存。GATT 运行流程通过前台应用接口调用采集会话。[芯片驱动](../../chips/freqchip/fr802x/common/src/saradc.rs) · [板级配置](../../boards/fr8029d-evb/src/lib.rs) · [采集会话](src/mic_session.rs)
 
 FreeRTOS 共用桥接接收调用方提供的任务名称、优先级、栈和静态控制块，并提供中断通知和任务等待。固件负责移植端口、时钟和中断配置，继续管理 BLE、Idle 和中断主栈的预留、链接位置与启动故障诊断。[共用桥接](../../runtimes/freertos/moteframe_freertos.h) · [FR8029D 接入](freertos/fr29_freertos.c)
 
@@ -947,7 +947,7 @@ J-Link 保持开发板供电，经 Boot ROM 复位启动两种 XIP 镜像。同�
 
 #### QSPI 驱动和产品分区
 
-芯片 crate 校验 QSPI0、P25Q80 和写保护，提供物理读写。擦写期间使用原有 SRAM 汇编路径。固件通过 `QspiSlots` 核对链接末地址和配置槽边界，经 OTA 接口核对暂存和安装标记范围。[QSPI 芯片驱动](../../chips/freqchip/fr802x/fr8029d/src/qspi/hardware.rs) · [分区接入](src/qspi_slots.rs)
+芯片 crate 校验 QSPI0、P25Q80 和写保护，提供物理读写。擦写期间使用原有 SRAM 汇编路径。固件通过 `QspiSlots` 核对链接末地址和配置槽边界，经 OTA 接口核对暂存和安装标记范围。[QSPI 芯片驱动](../../chips/freqchip/fr802x/common/src/qspi/hardware.rs) · [分区接入](src/qspi_slots.rs)
 
 四种 MIC1 镜像均按原预算构建。与 MIC1 分层版相比，裸机和 FreeRTOS Flash 载荷分别为 71,320 B 和 74,520 B，各增加 256 B。两版的静态 RAM、栈预留和 SRAM 镜像保持一致。长包和 OTA 构建均通过。
 
@@ -961,7 +961,7 @@ J-Link 保持开发板供电，经 Boot ROM 复位启动两种 XIP 镜像。同�
 
 #### M3.1 收尾与射频拆分复测
 
-使用同一台 Mac 和 FR8029D EVB。先验收拆分前两种最新 MIC1 Flash 镜像，再迁移校准、基带初始化、交换 RAM、PHY 控制字和时隙操作。固件继续负责广播与连接事件调度，裸机与 FreeRTOS 共用芯片后端。两版 XIP 的校准读取例程均链接到 SRAM，反汇编确认 QSPI 命令执行期间的轮询留在该例程内。[芯片射频驱动](../../chips/freqchip/fr802x/fr8029d/src/radio/hardware.rs) · [固件射频适配](src/gatt_board_radio.rs)
+使用同一台 Mac 和 FR8029D EVB。先验收拆分前两种最新 MIC1 Flash 镜像，再迁移校准、基带初始化、交换 RAM、PHY 控制字和时隙操作。固件继续负责广播与连接事件调度，裸机与 FreeRTOS 共用芯片后端。两版 XIP 的校准读取例程均链接到 SRAM，反汇编确认 QSPI 命令执行期间的轮询留在该例程内。[芯片射频驱动](../../chips/freqchip/fr802x/common/src/radio/hardware.rs) · [固件射频适配](src/gatt_board_radio.rs)
 
 | MIC1 构建 | 拆分前 → 拆分后载荷（B） | 静态 RAM（B） | 栈预留总计（B） |
 |---|---:|---:|---:|
@@ -996,7 +996,7 @@ J-Link 保持开发板供电，经 Boot ROM 复位启动两种 XIP 镜像。同�
 
 #### 系列驱动与型号边界补齐
 
-TIMER0 的时钟选择、单次启动、停机和确认中断，以及 PMU 字节事务，迁入 `fr802x-common`。基带细时钟、完成标志和射频记录编码位于 `fr8029d-chip`。固件的中断优先级、最早期限和连接调度由原运行时处理。[系列驱动](../../chips/freqchip/fr802x/common/src/lib.rs) · [FR8029D 描述符](../../chips/freqchip/fr802x/fr8029d/src/radio/records.rs)
+TIMER0 的时钟选择、单次启动、停机和确认中断，以及 PMU 字节事务，迁入 `fr802x-common`。基带细时钟、完成标志和射频记录编码位于 `fr8029d-chip`。固件的中断优先级、最早期限和连接调度由原运行时处理。[系列驱动](../../chips/freqchip/fr802x/common/src/lib.rs) · [FR8029D 描述符](../../chips/freqchip/fr802x/common/src/radio/records.rs)
 
 与 `f152816` 的同功能 MIC1 构建相比，裸机和 FreeRTOS 的 Flash 载荷均增加 8 B，分别为 71,176 B 和 74,376 B。对应静态 RAM 仍为 704 B 和 1,056 B，栈预留仍为 22,272 B 和 19,200 B。
 

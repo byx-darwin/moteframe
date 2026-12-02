@@ -2,15 +2,15 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
-#[cfg(all(feature = "boot-watchdog", any(test, target_arch = "arm")))]
-pub mod boot_watchdog;
+#[cfg(all(feature = "boot-watchdog", target_arch = "arm"))]
+pub use fr802x_common::boot_watchdog;
 #[cfg(all(feature = "i2c0", any(test, target_arch = "arm")))]
 pub mod i2c;
 #[cfg(feature = "qspi")]
-pub mod qspi;
+pub use fr802x_common::qspi;
 pub mod radio;
 #[cfg(feature = "saradc")]
-pub mod saradc;
+pub use fr802x_common::saradc;
 
 #[cfg(all(feature = "gpio", target_arch = "arm"))]
 pub use fr802x_common::gpio;

@@ -7,3 +7,11 @@ mod clock;
 mod probe;
 #[cfg(target_arch = "arm")]
 pub use probe::*;
+
+#[cfg(feature = "ble-gatt-ota")]
+pub mod ble_ota;
+#[cfg(feature = "ble-gatt-ota")]
+pub mod credentials;
+
+#[cfg(feature = "product-ota")]
+pub mod product;

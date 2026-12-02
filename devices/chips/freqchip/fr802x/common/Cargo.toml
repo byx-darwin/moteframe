@@ -10,6 +10,12 @@ critical-section = { workspace = true, optional = true }
 moteframe-i2c = { path = "../../../../../crates/moteframe-i2c", optional = true, features = ["controller"] }
 
 [features]
+radio-records = []
+radio-registers = ["radio-records", "factory-trim"]
+qspi = []
+boot-watchdog = []
+saradc = ["pmu"]
+battery = ["pmu"]
 factory-trim = []
 gpio = []
 i2c = ["dep:critical-section", "dep:moteframe-i2c"]

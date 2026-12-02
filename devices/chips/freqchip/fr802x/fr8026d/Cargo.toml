@@ -12,5 +12,17 @@ jedec = []
 i2c = ["fr802x-common/i2c"]
 trng = ["fr802x-common/trng"]
 
+gpio = []
+pwm = ["gpio", "fr802x-common/pwm"]
+timer0 = ["fr802x-common/timer0"]
+touchkey = ["gpio", "fr802x-common/touchkey"]
+saradc = ["fr802x-common/saradc"]
+battery = ["fr802x-common/battery"]
+radio = ["jedec", "factory-trim", "fr802x-common/radio-registers"]
+qspi = ["jedec", "fr802x-common/qspi"]
+boot-watchdog = ["fr802x-common/boot-watchdog"]
+ota = ["qspi", "dep:moteframe-ota"]
+
 [dependencies]
+moteframe-ota = { path = "../../../../crates/moteframe-ota", optional = true, features = ["sha256"] }
 fr802x-common = { path = "../common", optional = true }

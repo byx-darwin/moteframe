@@ -1,4 +1,4 @@
-//! FR8029D packet RAM descriptor and scheduler record encodings.
+//! 0x1949_1001 baseband packet RAM descriptor and scheduler record encodings.
 
 use super::CLOCK_MASK;
 
@@ -90,7 +90,7 @@ pub const fn rx_descriptor_address(index: usize) -> usize {
     super::PACKET_RAM + RX_OFFSET as usize + index * RX_WORDS * size_of::<u16>()
 }
 
-/// Initial FR8029D control fields for a peripheral connection on LE 1M.
+/// Initial revision-specific control fields for a peripheral connection on LE 1M.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LinkControl {
     /// Over-the-air access address.

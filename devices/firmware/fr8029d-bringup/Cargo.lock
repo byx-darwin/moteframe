@@ -435,6 +435,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr8026d-bringup"
+version = "0.1.0"
+dependencies = [
+ "ble-host-trouble",
+ "embassy-sync",
+ "fr8026d-chip",
+ "moteframe-ota",
+ "moteframe-wearable-protocol",
+]
+
+[[package]]
+name = "fr8026d-chip"
+version = "0.1.0"
+dependencies = [
+ "fr802x-common",
+ "moteframe-ota",
+]
+
+[[package]]
 name = "fr8029d-bringup"
 version = "0.1.0"
 dependencies = [
@@ -445,6 +464,8 @@ dependencies = [
  "embassy-sync",
  "embassy-time",
  "embassy-time-driver",
+ "fr8026d-bringup",
+ "fr8026d-chip",
  "fr8029d-chip",
  "fr8029d-evb",
  "heapless",

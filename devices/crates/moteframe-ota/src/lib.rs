@@ -9,6 +9,7 @@ mod scan;
 #[cfg(feature = "sha256")]
 pub use scan::{ImageScan, manifest};
 mod crc;
+pub mod journal;
 pub use crc::crc_update;
 
 /// Receiver rejection.

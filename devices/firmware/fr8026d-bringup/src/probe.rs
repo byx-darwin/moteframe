@@ -1,14 +1,11 @@
-#[cfg(any(feature = "i2c", feature = "jedec"))]
+#[cfg(any(feature = "i2c", feature = "jedec", feature = "battery"))]
 use core::sync::atomic::Ordering::Release;
 use core::{
-    arch::{asm, global_asm},
-    panic::PanicInfo,
+    arch::asm,
     sync::atomic::{AtomicU32, Ordering::Relaxed},
 };
 #[cfg(feature = "i2c")]
 use fr8026d_chip::i2c::{I2c0, I2c1};
-
-global_asm!(include_str!("startup.s"));
 
 const INIT: u32 = 0x4652_3236;
 #[cfg(feature = "i2c")]
@@ -32,6 +29,19 @@ pub static fr26_bus_request: AtomicU32 = AtomicU32::new(0);
 #[cfg(feature = "i2c")]
 pub static fr26_bus_ready: AtomicU32 = AtomicU32::new(0);
 
+/// Write ASCII VBAT as a little-endian word to take one sample when the ADC is idle.
+#[cfg(feature = "battery")]
+#[unsafe(no_mangle)]
+pub static fr26_battery_request: AtomicU32 = AtomicU32::new(0);
+/// 0 idle, 1 in progress, 2 valid raw code, 3 busy, 4 timeout, 5 power uncertain.
+#[cfg(feature = "battery")]
+#[unsafe(no_mangle)]
+pub static fr26_battery_status: AtomicU32 = AtomicU32::new(0);
+/// Last valid VBAT/4 code. Use the measured board IOLDO to convert to mV.
+#[cfg(feature = "battery")]
+#[unsafe(no_mangle)]
+pub static fr26_battery_raw: AtomicU32 = AtomicU32::new(0);
+
 /// Writing JEDEC_REQUEST opts in to one read-only identification per reset.
 #[unsafe(no_mangle)]
 #[cfg(feature = "jedec")]
@@ -44,30 +54,6 @@ pub static fr26_jedec_status: AtomicU32 = AtomicU32::new(0);
 #[unsafe(no_mangle)]
 #[cfg(feature = "jedec")]
 pub static fr26_jedec_id: AtomicU32 = AtomicU32::new(0);
-
-#[cfg(feature = "i2c")]
-struct SingleCore;
-#[cfg(feature = "i2c")]
-critical_section::set_impl!(SingleCore);
-
-#[cfg(feature = "i2c")]
-// SAFETY: This image runs on one core. All firmware critical sections mask
-// interrupts and restore PRIMASK to its previous value, including nested calls.
-unsafe impl critical_section::Impl for SingleCore {
-    unsafe fn acquire() -> critical_section::RawRestoreState {
-        let primask: u32;
-        // SAFETY: Privileged code on the sole Cortex-M33 CPU.
-        unsafe { asm!("mrs {}, PRIMASK", "cpsid i", out(reg) primask, options(nostack)) }
-        primask & 1 != 0
-    }
-
-    unsafe fn release(was_masked: critical_section::RawRestoreState) {
-        if !was_masked {
-            // SAFETY: The matching acquire observed interrupts enabled.
-            unsafe { asm!("cpsie i", options(nostack)) }
-        }
-    }
-}
 
 /// Reset initialized RAM before entering here. Clock checks are read-only.
 pub fn verify_startup() {
@@ -109,6 +95,8 @@ impl Probe {
     /// # Safety
     /// Exactly one polling context may be created. The board operator must
     /// confirm the pin routing, pull-ups and exclusive use before arming buses.
+    /// The battery request grants exclusive ownership of the idle ADC, PMU and
+    /// ASP analog path on a board using the 24 MHz reference.
     /// Before requesting JEDEC the operator must exclude DMA, XIP, debugger
     /// memory polling and other QSPI users until completion or confirmed idle.
     pub unsafe fn claim() -> Self {
@@ -159,6 +147,24 @@ impl Probe {
             };
             fr26_jedec_status.store(status, Release);
         }
+        #[cfg(feature = "battery")]
+        if fr26_battery_status.load(Relaxed) == 0
+            && fr26_battery_request.load(Relaxed) == u32::from_le_bytes(*b"VBAT")
+        {
+            use fr8026d_chip::battery::{self, Error};
+            fr26_battery_status.store(1, Relaxed);
+            // SAFETY: The debugger grants claim's ADC/analog ownership contract.
+            let status = match unsafe { battery::read_raw() } {
+                Ok(raw) => {
+                    fr26_battery_raw.store(u32::from(raw), Relaxed);
+                    2
+                }
+                Err(Error::Busy) => 3,
+                Err(Error::Timeout) => 4,
+                Err(Error::Restore) => 5,
+            };
+            fr26_battery_status.store(status, Release);
+        }
         fr26_heartbeat.fetch_add(1, Relaxed);
     }
 }
@@ -172,9 +178,4 @@ pub extern "C" fn fr26_fail(code: u32) -> ! {
     loop {
         core::hint::spin_loop();
     }
-}
-
-#[panic_handler]
-fn panic(_: &PanicInfo<'_>) -> ! {
-    fr26_fail(0xb003)
 }

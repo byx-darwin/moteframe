@@ -14,7 +14,7 @@ __stack_bottom = ORIGIN(MSP);
 __stack_top = ORIGIN(MSP) + LENGTH(MSP);
 SECTIONS {
     .vectors ORIGIN(IMAGE) : { KEEP(*(.vectors)) } > IMAGE :code
-    .text : ALIGN(4) { *(.text .text.*) *(.rodata .rodata.*) } > IMAGE :code
+    .text : ALIGN(4) { *(.text .text.*) *(.ramfunc.qspi_slots) *(.rodata .rodata.*) } > IMAGE :code
     .ARM.exidx : ALIGN(4) { *(.ARM.exidx .ARM.exidx.*) } > IMAGE :code
     .data : ALIGN(4) {
         __sdata = .;

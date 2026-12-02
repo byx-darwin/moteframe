@@ -1,4 +1,9 @@
-//! FR8029D legacy advertising and connected LE 1M/2M transport.
+//! `FR802x` revision 0x19491001 legacy advertising and connected LE 1M/2M transport.
+
+#[cfg(feature = "fr8026d-backend")]
+use fr8026d_chip as radio_chip;
+#[cfg(not(feature = "fr8026d-backend"))]
+use fr8029d_chip as radio_chip;
 
 use super::{
     CLOCK_MASK, PACKET_RAM, SLOT_LEAD_TICKS, clock,
@@ -28,7 +33,7 @@ use fr8029d_bringup::{
     phy::LinkPhy,
     wake::SlotWatchdog,
 };
-use fr8029d_chip::radio::records::{
+use radio_chip::radio::records::{
     LINK_CHANNEL_MAP, LINK_HOP, LINK_RX_LIMIT, LINK_TX_HEAD, LINK_TX_LIMIT, TX_DONE, TX_HEADER,
     TX_LINK_MASK, TX_PAYLOAD,
 };
@@ -37,7 +42,7 @@ use {super::gatt_board_wake, fr8029d_bringup::wake::RadioDeadline};
 #[cfg(feature = "ble-gatt-encryption")]
 use {
     ble_controller::EncryptionTransition,
-    fr8029d_chip::radio::encryption::{
+    radio_chip::radio::encryption::{
         KEY_OFFSET, LINK_CONTROL, MIC_BYTES, RX_ENABLE, RX_MIC_ERROR, TX_ENABLE, session_record,
     },
 };
@@ -120,7 +125,7 @@ const NOTIFY_ACK_LOW: usize = 34;
 const NOTIFY_ACK_HIGH: usize = 35;
 // Maintenance and ordinary applications expose different GATT databases.
 // Keep their probe identities distinct so centrals rediscover the OTA characteristic.
-#[cfg(not(feature = "ble-gatt-ota-ab"))]
+#[cfg(not(any(feature = "ble-gatt-ota-ab", feature = "fr8026d-maintenance")))]
 const ADDRESS_SUFFIX: u8 = if cfg!(feature = "wearable-secure-probe") {
     if cfg!(feature = "ble-gatt-freertos") {
         0xd1
@@ -146,14 +151,34 @@ const ADDRESS_SUFFIX: u8 = if cfg!(feature = "wearable-secure-probe") {
 } else {
     0xc0
 };
-#[cfg(not(feature = "ble-gatt-ota-ab"))]
-pub(super) const GATT_ADDRESS: [u8; 6] = [ADDRESS_SUFFIX, 0x80, 0x29, 0x01, 0x25, 0xc3];
+#[cfg(not(any(feature = "ble-gatt-ota-ab", feature = "fr8026d-maintenance")))]
+pub(super) const GATT_ADDRESS: [u8; 6] = [
+    ADDRESS_SUFFIX,
+    0x80,
+    if cfg!(feature = "fr8026d-backend") {
+        0x26
+    } else {
+        0x29
+    },
+    0x01,
+    0x25,
+    0xc3,
+];
 #[cfg(feature = "ble-gatt-ota-ab")]
 pub(super) const GATT_ADDRESS: [u8; 6] =
     *include_bytes!(concat!(env!("OUT_DIR"), "/ota-address.bin"));
 #[cfg(feature = "ble-gatt-ota-ab")]
 pub(super) const OTA_ADVERTISING_DATA: &[u8; LEGACY_ADV_LEN as usize] =
     include_bytes!(concat!(env!("OUT_DIR"), "/ota-advertising.bin"));
+
+#[cfg(feature = "fr8026d-maintenance")]
+pub(super) fn gatt_address() -> [u8; 6] {
+    crate::fr26_maintenance::address()
+}
+#[cfg(not(feature = "fr8026d-maintenance"))]
+pub(super) const fn gatt_address() -> [u8; 6] {
+    GATT_ADDRESS
+}
 
 const RX_FRAMES: usize = 48;
 const TX_COMMITS: usize = 49;
@@ -219,6 +244,35 @@ mod tests {
             assert_eq!(radio.events.len(), RX_COUNT);
         }
         EVENT_CLOCK.set(None);
+        Ok(())
+    }
+
+    #[cfg(all(feature = "fr8026d-backend", not(feature = "ble-gatt-1m-only")))]
+    #[test]
+    fn fr26_backend_programs_asymmetric_rates_at_the_peer_instant() -> Result<(), u32> {
+        use super::*;
+        let mut radio = connected_fixture()?;
+        let start = radio.link.as_ref().ok_or(21_u32)?.event.start.coarse;
+        let now = start.wrapping_sub(SLOT_LEAD_TICKS + 1) & CLOCK_MASK;
+        set_halfword(CONTROL + 6, 0xab00);
+        assert!(radio.schedule_phy(1, 2, 1));
+        radio.schedule(now)?;
+        assert_eq!(halfword(CONTROL + 6), 0xab00);
+        radio.link.as_mut().ok_or(21_u32)?.counter = 1;
+        radio.schedule(now)?;
+        assert_eq!(halfword(CONTROL + 6), 0xab04);
+        assert!(matches!(
+            radio.events.pop(),
+            Some(BoardEvent::PhyUpdated(1, 2))
+        ));
+        assert!(radio.schedule_phy(2, 1, 2));
+        radio.link.as_mut().ok_or(21_u32)?.counter = 2;
+        radio.schedule(now)?;
+        assert_eq!(halfword(CONTROL + 6), 0xab01);
+        assert!(matches!(
+            radio.events.pop(),
+            Some(BoardEvent::PhyUpdated(2, 1))
+        ));
         Ok(())
     }
 
@@ -1103,6 +1157,16 @@ pub(super) struct Radio {
 }
 
 impl Radio {
+    #[cfg(feature = "fr8026d-backend")]
+    pub(super) fn after_cold_start() -> Self {
+        // The FR26 startup owner completed RF initialization before starting
+        // this foreground (or scheduling the BLE task).
+        Self {
+            initialized: true,
+            ..Self::new()
+        }
+    }
+
     pub(super) const fn new() -> Self {
         Self {
             initialized: false,
@@ -1140,7 +1204,7 @@ impl Radio {
     fn start_advertising(&mut self, now: u32, advertisement: &Advertisement) {
         write_record(
             PACKET_RAM + usize::from(CONTROL_OFFSET),
-            &connectable_control(GATT_ADDRESS),
+            &connectable_control(gatt_address()),
         );
         for (index, &byte) in advertisement.data.as_slice().iter().enumerate() {
             write8(PACKET_RAM + usize::from(TX_PAYLOAD_OFFSET) + index, byte);
@@ -1159,7 +1223,12 @@ impl Radio {
     }
 
     fn advertising_ended(&mut self) -> Result<(), u32> {
-        if let Some((request, time)) = self.receiver.as_mut().ok_or(21_u32)?.drain(GATT_ADDRESS)? {
+        if let Some((request, time)) = self
+            .receiver
+            .as_mut()
+            .ok_or(21_u32)?
+            .drain(gatt_address())?
+        {
             self.link = Some(Link::start(request, time)?);
         }
         Ok(())
@@ -1476,16 +1545,25 @@ impl Radio {
                     buffer.release(receiver);
                     return Err(20);
                 }
-                *out = LinkEvent::Received(LinkFrame::EMPTY);
+                #[cfg(not(feature = "ble-gatt-encryption"))]
+                let frame = {
+                    *out = LinkEvent::Received(LinkFrame::EMPTY);
+                    let LinkEvent::Received(frame) = out else {
+                        unreachable!()
+                    };
+                    frame
+                };
                 #[cfg(feature = "ble-gatt-encryption")]
-                if authenticated {
-                    *out = LinkEvent::Authenticated(LinkFrame::EMPTY);
-                }
-                let frame = match out {
-                    LinkEvent::Received(frame) => frame,
-                    #[cfg(feature = "ble-gatt-encryption")]
-                    LinkEvent::Authenticated(frame) => frame,
-                    _ => unreachable!(),
+                let frame = {
+                    *out = if authenticated {
+                        LinkEvent::Authenticated(LinkFrame::EMPTY)
+                    } else {
+                        LinkEvent::Received(LinkFrame::EMPTY)
+                    };
+                    let (LinkEvent::Received(frame) | LinkEvent::Authenticated(frame)) = out else {
+                        unreachable!()
+                    };
+                    frame
                 };
                 let copied = frame.read_payload(kind, len, |i| buffer.byte(i));
                 buffer.release(receiver);
@@ -1706,7 +1784,7 @@ impl LinkBackend for Radio {
     fn fill_random(&mut self, bytes: &mut [u8]) -> Result<bool, u32> {
         #[cfg(target_arch = "arm")]
         {
-            let result = fr8029d_chip::trng::fill(bytes);
+            let result = radio_chip::trng::fill(bytes);
             observed(if result.is_ok() { 10 } else { 11 });
             result.map(|()| true).map_err(|_| 26)
         }
@@ -1887,7 +1965,7 @@ impl LinkBackend for Radio {
         if !self.initialized
             || self.link.is_some()
             || self.pending.is_some()
-            || advertisement.address.bytes() != GATT_ADDRESS
+            || advertisement.address.bytes() != gatt_address()
             || advertisement.parameters.channels() != 7
             || advertisement.data.as_slice().len() != usize::from(LEGACY_ADV_LEN)
             || !advertisement.scan_response.as_slice().is_empty()

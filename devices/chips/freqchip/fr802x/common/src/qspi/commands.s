@@ -130,3 +130,6 @@ fr29_slot_command:
     bx r8
 .ltorg
 .size fr29_slot_command,.-fr29_slot_command
+
+.global fr802x_qspi_command_end
+fr802x_qspi_command_end:

@@ -9,13 +9,38 @@ publish = false
 
 [features]
 default = ["i2c", "jedec"]
-i2c = ["dep:critical-section", "fr8026d-chip/i2c"]
+i2c = ["critical-section", "fr8026d-chip/i2c"]
 jedec = ["fr8026d-chip/jedec"]
 freertos = []
+critical-section = ["dep:critical-section"]
+gpio = ["fr8026d-chip/gpio"]
+timer0 = ["fr8026d-chip/timer0"]
+pwm = ["gpio", "fr8026d-chip/pwm"]
+touchkey = ["gpio", "critical-section", "fr8026d-chip/touchkey"]
+saradc = ["critical-section", "fr8026d-chip/saradc"]
+battery = ["critical-section", "fr8026d-chip/battery"]
+factory-trim = ["fr8026d-chip/factory-trim"]
+trng = ["critical-section", "fr8026d-chip/trng"]
+qspi = ["fr8026d-chip/qspi"]
+boot-watchdog = ["fr8026d-chip/boot-watchdog"]
+ota = ["qspi", "fr8026d-chip/ota", "dep:moteframe-ota"]
+product-ota = ["ota", "boot-watchdog"]
+product-tools = ["product-ota"]
+
+ble-gatt-ota = ["ota", "dep:moteframe-wearable-protocol", "dep:ble-host-trouble", "dep:embassy-sync"]
+
+[dependencies]
+ble-host-trouble = { path = "../../crates/ble-host-trouble", optional = true, features = ["smp"] }
+moteframe-wearable-protocol = { path = "../../crates/moteframe-wearable-protocol", optional = true }
+embassy-sync = { version = "=0.8.0", default-features = false, optional = true }
+fr8026d-chip = { path = "../../chips/freqchip/fr802x/fr8026d", default-features = false, optional = true }
+moteframe-ota = { path = "../../crates/moteframe-ota", optional = true, features = ["sha256"] }
 
 [target.'cfg(target_arch = "arm")'.dependencies]
-fr8026d-chip = { path = "../../chips/freqchip/fr802x/fr8026d", default-features = false, optional = true }
 critical-section = { version = "=1.2.0", optional = true, features = ["restore-state-bool"] }
+
+[target.'cfg(not(target_arch = "arm"))'.dev-dependencies]
+critical-section = { version = "=1.2.0", features = ["std"] }
 
 [[bin]]
 name = "fr8026d-bare"
@@ -27,6 +52,20 @@ bench = false
 name = "fr8026d-freertos"
 path = "src/bin/freertos.rs"
 required-features = ["freertos"]
+test = false
+bench = false
+
+[[bin]]
+name = "fr8026d-boot"
+path = "src/bin/boot.rs"
+required-features = ["product-ota"]
+test = false
+bench = false
+
+[[bin]]
+name = "fr8026d-pack-manifests"
+path = "src/bin/pack_manifests.rs"
+required-features = ["product-tools"]
 test = false
 bench = false
 

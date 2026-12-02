@@ -1,6 +1,9 @@
 #include "moteframe_freertos.h"
 
-#if defined(FR29_WEARABLE_SECURE)
+#if defined(FR26_MAINTENANCE)
+/* A/B OTA verification and SMP P-256 run in this same privileged task. */
+#define FR29_BLE_STACK_BYTES (21504U + 24U * 1024U)
+#elif defined(FR29_WEARABLE_SECURE)
 #define FR29_BLE_STACK_BYTES (19456U + 24U * 1024U)
 #elif defined(FR29_OTA_AB_XIP)
 /* Allow the pending ATT frame, slot verification and boot journal to coexist. */

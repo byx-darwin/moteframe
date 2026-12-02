@@ -9,6 +9,10 @@
 .set __fr29_use_event_wake, 0
 .endif
 
+.ifndef __fr26_sram_takeover
+.set __fr26_sram_takeover, 0
+.endif
+
 .section .vectors, "a", %progbits
 .balign 512
 .global __vector_table
@@ -57,6 +61,40 @@ __vector_table:
 .thumb_func
 Reset_Handler:
     cpsid i
+    .if __fr26_sram_takeover
+    // SWD entry can inherit an active PSP, pending tick and SLEEPONEXIT.
+    movs r0, #0
+    msr control, r0
+    isb
+    ldr r1, =__stack_top
+    msr msp, r1
+    .if __fr29_use_freertos
+    // Before the scheduler runs, IRQ and both task stacks form one startup
+    // stack. Set its limit before Rust allocates its first stack frame.
+    ldr r1, =__fr26_boot_stack_bottom
+    .else
+    ldr r1, =__stack_bottom
+    .endif
+    msr msplim, r1
+    msr basepri, r0
+    msr faultmask, r0
+    ldr r1, =0xe000e010
+    str r0, [r1]
+    mvns r2, r0
+    ldr r1, =0xe000e180
+    str r2, [r1]
+    str r2, [r1, #4]
+    ldr r1, =0xe000e280
+    str r2, [r1]
+    str r2, [r1, #4]
+    ldr r1, =0xe000ed04
+    ldr r2, =0x0a000000
+    str r2, [r1]
+    ldr r1, =0xe000ed10
+    ldr r2, [r1]
+    bic r2, r2, #2
+    str r2, [r1]
+    .endif
     ldr r1, =0xe000ed08
     ldr r0, [r1]               // Preserve the ROM-selected VTOR for diagnostics.
     ldr r2, =__vector_table

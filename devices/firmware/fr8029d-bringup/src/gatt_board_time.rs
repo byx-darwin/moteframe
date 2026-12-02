@@ -64,7 +64,7 @@ mod arm {
     use super::{ClockFault, CoarseTime};
     #[cfg(not(feature = "ble-gatt-event-driven"))]
     use crate::clock;
-    use crate::{diagnostic, gatt_board_radio::GATT_ADDRESS};
+    use crate::diagnostic;
     use ble_controller::{ControllerError, HciError, LinkBackend, RandomAddress, Version};
     use ble_host_trouble::host::prelude::BleHostError;
     use core::{
@@ -82,6 +82,7 @@ mod arm {
     #[cfg(all(
         feature = "ble-gatt-event-driven",
         not(any(
+            feature = "fr8026d-maintenance",
             feature = "ble-gatt-ota",
             feature = "ble-gatt-ota-ab",
             feature = "mic1-acquisition",
@@ -328,12 +329,21 @@ mod arm {
     const DIAGNOSTIC_VERSION: usize = 63;
     const FAULTED: u32 = 0x8000_0000;
     #[cfg(not(feature = "ble-gatt-ota-ab"))]
+    #[cfg(not(feature = "fr8026d-maintenance"))]
     const MAC_PROBE: bool = cfg!(all(
         feature = "ble-gatt-mac-probe",
         not(feature = "ble-gatt-xip")
     ));
-    #[cfg(not(feature = "ble-gatt-ota-ab"))]
-    const IDENTITY: (&str, &[u8]) = if cfg!(feature = "wearable-secure-probe") {
+    #[cfg(feature = "fr8026d-maintenance")]
+    const IDENTITY: (&str, &[u8]) = ("FR26-MAIN", b"\x02\x01\x06\x0a\x09FR26-MAIN");
+    #[cfg(not(any(feature = "ble-gatt-ota-ab", feature = "fr8026d-maintenance")))]
+    const IDENTITY: (&str, &[u8]) = if cfg!(feature = "fr8026d-radio") {
+        if cfg!(feature = "ble-gatt-freertos") {
+            ("FR26-RTOS", b"\x02\x01\x06\x0a\x09FR26-RTOS")
+        } else {
+            ("FR26-GATT", b"\x02\x01\x06\x0a\x09FR26-GATT")
+        }
+    } else if cfg!(feature = "wearable-secure-probe") {
         #[cfg(feature = "wearable-secure-probe")]
         {
             const CREDENTIAL: &[u8; 38] = include_bytes!(env!("FR29_WEARABLE_CREDENTIAL_FILE"));
@@ -354,7 +364,7 @@ mod arm {
         // Unassigned vendor ID, revision 2 and the six-byte bench D in wire order.
         const MARKER: [u8; 14] = {
             let mut bytes = *b"\x02\x01\x06\x0a\xff\xff\xff\x02\x00\x80\x29\x01\x25\xc3";
-            bytes[8] = GATT_ADDRESS[0];
+            bytes[8] = crate::gatt_board_radio::GATT_ADDRESS[0];
             bytes
         };
         let name = if cfg!(feature = "ble-gatt-freertos") {
@@ -464,7 +474,11 @@ mod arm {
         clippy::too_many_lines,
         reason = "Keep the controller and application future pinned in the foreground stack frame"
     )]
-    pub(crate) fn run<B: LinkBackend<Error = u32>>(backend: B) -> ! {
+    pub(crate) fn run<B: LinkBackend<Error = u32>>(
+        backend: B,
+        #[cfg(feature = "fr8026d-maintenance")]
+        board: &fr8026d_bringup::product::hardware::Maintenance,
+    ) -> ! {
         for index in PHASE..=CLOCK_FAULT {
             diagnostic(index, 0);
         }
@@ -473,7 +487,7 @@ mod arm {
         #[cfg(feature = "i2c0-probe")]
         probe_i2c0();
 
-        if let Ok(address) = RandomAddress::new(GATT_ADDRESS) {
+        if let Ok(address) = RandomAddress::new(crate::gatt_board_radio::gatt_address()) {
             let identity = GattIdentity {
                 address,
                 version: Version::new(
@@ -631,6 +645,7 @@ mod arm {
                 feature = "mic1-acquisition",
                 feature = "touchkey-feedback"
             )))]
+            #[cfg(not(feature = "fr8026d-maintenance"))]
             let mut app = pin!(run_gatt(backend, &mut resources, identity, |event| {
                 report.record(event);
             }));
@@ -653,6 +668,14 @@ mod arm {
                     (),
                 )
             );
+            #[cfg(feature = "fr8026d-maintenance")]
+            let mut app = pin!(crate::fr26_maintenance::run(
+                backend,
+                &mut resources,
+                identity,
+                |event| report.record(event),
+                board
+            ));
             #[cfg(feature = "m4-peripherals")]
             let mut app = pin!(
                 fr8029d_bringup::gatt_runner::run_event_driven_with_application(

@@ -1,4 +1,4 @@
-//! FR8029D QSPI0 operations for the validated P25Q80 profile.
+//! FR802x QSPI0 operations for the 1 MiB P25Q80 controller profile.
 
 /// CPU address of the first byte in the QSPI XIP window.
 pub const XIP_BASE: usize = 0x1000_0000;
@@ -28,4 +28,4 @@ mod boot_protection;
 mod hardware;
 
 #[cfg(target_arch = "arm")]
-pub use hardware::{QspiFlash, restore_boot_protection};
+pub use hardware::{QspiFlash, command_address, command_end, restore_boot_protection};

@@ -1,4 +1,9 @@
-//! Schedules the peripheral's 1M receive windows using the FR8029D baseband.
+//! Schedules the peripheral's 1M receive windows using the selected `FR802x` baseband.
+
+#[cfg(feature = "fr8026d-backend")]
+use fr8026d_chip as radio_chip;
+#[cfg(not(feature = "fr8026d-backend"))]
+use fr8029d_chip as radio_chip;
 
 #[cfg(not(feature = "ble-gatt-board"))]
 use super::{CLOCK_MASK, connect_probe::Receiver};
@@ -14,8 +19,8 @@ use fr8029d_bringup::{
     connection::{ConnectionEvent, ConnectionRequest},
 };
 
-pub(super) use fr8029d_chip::radio::records::CONNECTION_CONTROL;
-use fr8029d_chip::radio::records::{LINK_EVENT_COUNTER, LINK_RX_WINDOW, returned_tx_descriptor};
+pub(super) use radio_chip::radio::records::CONNECTION_CONTROL;
+use radio_chip::radio::records::{LINK_EVENT_COUNTER, LINK_RX_WINDOW, returned_tx_descriptor};
 pub(super) const LINK_ID: u8 = 1;
 #[cfg(not(feature = "ble-gatt-board"))]
 const MAX_PROBE_EVENTS: u16 = 20;

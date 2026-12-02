@@ -1,16 +1,29 @@
-//! SRAM-only bus command entry and FR8029D controller profile.
+//! SRAM-only bus command entry and P25Q80 controller profile.
 
 use super::{CAPACITY, Error, PAGE, SECTOR, XIP_BASE, boot_protection};
 use core::{arch::global_asm, ptr::read_volatile};
 
 global_asm!(include_str!("commands.s"), options(raw));
 unsafe extern "C" {
+    static fr802x_qspi_command_end: u8;
     fn fr29_slot_command(
         cmd: u32,
         address: u32,
         argument: usize,
         stall: extern "C" fn() -> !,
     ) -> u32;
+}
+
+/// Entry address of the assembled QSPI command, including the Thumb state bit.
+#[must_use]
+pub fn command_address() -> usize {
+    fr29_slot_command as *const () as usize
+}
+
+/// End-exclusive SRAM address of the command instructions and literal pool.
+#[must_use]
+pub fn command_end() -> usize {
+    (&raw const fr802x_qspi_command_end) as usize
 }
 
 const SRAM_START: usize = 0x2000_0000;
@@ -78,6 +91,18 @@ impl QspiFlash {
     /// Refuses an unsupported controller, NOR or unrecoverable status.
     #[cfg(feature = "boot-watchdog")]
     pub unsafe fn claim_boot_journal(stall: extern "C" fn() -> !) -> Result<Self, Error> {
+        // SAFETY: This legacy startup entry has the same exclusive contract.
+        unsafe { Self::recover_idle_protection(stall) }
+    }
+
+    /// Check the controller, identify the P25Q80 and restore its volatile protection after reset.
+    ///
+    /// # Safety
+    /// Follow [`Self::claim`] and use only at startup with exclusive ownership of the idle WEL latch.
+    ///
+    /// # Errors
+    /// Refuses unsupported hardware or unexpected protection state.
+    pub unsafe fn recover_idle_protection(stall: extern "C" fn() -> !) -> Result<Self, Error> {
         let mut device = Self::checked_controller(stall)?;
         if !boot_protection::ensure::<true>(|command, value| device.cmd(command, 0, value as usize))
         {
@@ -91,7 +116,7 @@ impl QspiFlash {
             return Err(Error::Profile);
         }
         let reg = |o: usize| {
-            // SAFETY: Claim requires exclusive access to the FR8029D QSPI0 register bank.
+            // SAFETY: Claim requires exclusive access to the compatible FR802x QSPI0 register bank.
             unsafe { read_volatile((0xe00a_4000 + o) as *const u32) }
         };
         let polling = reg(0x38);

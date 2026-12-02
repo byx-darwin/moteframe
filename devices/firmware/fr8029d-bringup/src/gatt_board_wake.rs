@@ -19,6 +19,9 @@ use fr8029d_bringup::{
     connection::PacketTime,
     wake::{RadioDeadline, WakeSignal},
 };
+#[cfg(feature = "fr8026d-radio")]
+use fr8026d_chip::timer0;
+#[cfg(not(feature = "fr8026d-radio"))]
 use fr8029d_chip::timer0;
 
 const IRQ_ENABLE: usize = 0xe000_e100;

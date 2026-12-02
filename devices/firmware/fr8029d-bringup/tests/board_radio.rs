@@ -32,6 +32,8 @@ thread_local! {
     static RAM: RefCell<[u8; 0x4000]> = const { RefCell::new([0; 0x4000]) };
     static EVENT_CLOCK: Cell<Option<u32>> = const { Cell::new(None) };
     static COMPLETED_SLOT: Cell<Option<u32>> = const { Cell::new(None) };
+    #[cfg(feature = "fr8026d-backend")]
+    static COLD_STARTS: Cell<u32> = const { Cell::new(0) };
     static SUBMITTED_SLOTS: Cell<u32> = const { Cell::new(0) };
     static DIAGNOSTICS: Cell<[u32; 64]> = const { Cell::new([0; 64]) };
 }
@@ -155,6 +157,8 @@ mod radio_hardware {
 
     #[allow(clippy::unnecessary_wraps, reason = "Mocks the fallible radio startup")]
     pub(super) fn initialize() -> Result<(), u32> {
+        #[cfg(feature = "fr8026d-backend")]
+        super::COLD_STARTS.set(super::COLD_STARTS.get() + 1);
         Ok(())
     }
 
@@ -266,4 +270,25 @@ fn short_mic1_rtos_xip_uses_the_sram_trial_link_profile() {
         gatt_board_radio::Radio::new().supports_two_m(),
         !cfg!(feature = "ble-gatt-1m-only")
     );
+}
+
+#[cfg(feature = "fr8026d-backend")]
+#[test]
+fn hci_resets_preserve_the_radio_initialized_before_host_startup() -> Result<(), u32> {
+    radio_hardware::initialize()?;
+    let mut radio = gatt_board_radio::Radio::after_cold_start();
+    for _ in 0..2 {
+        radio.reset()?;
+    }
+    assert_eq!(COLD_STARTS.get(), 1);
+    // This fixture's identity must install the FR26 advertiser on all 3 channels.
+    let parameters = AdvertisingParameters::new(160, 160, 7).map_err(|_| 100_u32)?;
+    let data = AdvertisingData::new(b"\x02\x01\x06\x0a\x09FR26-GATT").map_err(|_| 101_u32)?;
+    let scan = AdvertisingData::new(&[]).map_err(|_| 102_u32)?;
+    let mut address = gatt_board_radio::GATT_ADDRESS;
+    address[2] = 0x26;
+    let address = RandomAddress::new(address).map_err(|_| 103_u32)?;
+    radio.advertise(&Advertisement::new(address, parameters, data, scan))?;
+    assert_eq!(test_halfword(PACKET_RAM + 0x150 + 10) & 0xff, 0x26);
+    Ok(())
 }

@@ -18,3 +18,14 @@ pub mod timer0;
 pub mod touchkey;
 #[cfg(all(feature = "trng", any(test, target_arch = "arm")))]
 pub mod trng;
+
+#[cfg(feature = "battery")]
+pub mod battery;
+#[cfg(all(feature = "boot-watchdog", any(test, target_arch = "arm")))]
+pub mod boot_watchdog;
+#[cfg(feature = "qspi")]
+pub mod qspi;
+#[cfg(feature = "radio-records")]
+pub mod radio;
+#[cfg(feature = "saradc")]
+pub mod saradc;

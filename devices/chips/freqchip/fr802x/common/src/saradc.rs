@@ -1,7 +1,7 @@
-//! FR8029D continuous SARADC sampling.
+//! FR802x continuous SARADC sampling.
 //! Slot timing and FIFO behavior follow the FR802x reference manual v1.5.
 
-/// Analog input path to the FR8029D SARADC.
+/// Analog input path to the FR802x SARADC.
 #[derive(Clone, Copy, Debug)]
 pub enum Input {
     /// Dedicated MIC_INP/MIC_INN differential pins.
@@ -55,12 +55,12 @@ mod hardware {
     static SAVED_POWER: AtomicU32 = AtomicU32::new(0);
 
     fn read(address: usize) -> u32 {
-        // SAFETY: internal callers use aligned FR8029D peripheral registers.
+        // SAFETY: internal callers use aligned FR802x peripheral registers.
         unsafe { read_volatile(address as *const u32) }
     }
 
     fn write(address: usize, value: u32) {
-        // SAFETY: internal callers use aligned writable FR8029D peripheral registers.
+        // SAFETY: internal callers use aligned writable FR802x peripheral registers.
         unsafe { write_volatile(address as *mut u32, value) }
     }
 
@@ -71,7 +71,7 @@ mod hardware {
     fn pmu(address: u8, value: Option<u32>) -> Option<u32> {
         // SAFETY: SARADC initialization enables the serial clock before use.
         // The shared transaction serializes the APB port against interrupts.
-        unsafe { fr802x_common::pmu::exchange(address, value) }
+        unsafe { crate::pmu::exchange(address, value) }
     }
 
     fn restore_pmu(saved: u32) {
@@ -83,7 +83,7 @@ mod hardware {
     }
 
     fn settle() {
-        // At least 5 us even at the maximum 96 MHz core clock; independent of SysTick.
+        // At least 5 us even at the documented 24 MHz acquisition clock; independent of SysTick.
         for _ in 0..512 {
             core::hint::spin_loop();
         }
@@ -93,7 +93,7 @@ mod hardware {
     ///
     /// # Safety
     ///
-    /// Call only on an FR8029D from the foreground that exclusively owns the
+    /// Call only on an FR802x with the documented SARADC/ASP register map from the foreground that exclusively owns the
     /// SARADC and analog input path. Use the same owner for poll and stop.
     /// The board must supply a compatible microphone circuit and 24 MHz crystal.
     pub unsafe fn init(config: MicrophoneConfig) -> bool {
@@ -156,6 +156,16 @@ mod hardware {
         true
     }
 
+    /// Enable the APB0 bridge before starting the shared analog block.
+    ///
+    /// # Safety
+    /// The caller owns the clock gate and meets the requirements of [`init`].
+    pub unsafe fn init_with_apb0(config: MicrophoneConfig) -> bool {
+        change(SYS + 0x0c, 0, 1 << 6);
+        // SAFETY: the board owner supplies the exclusive analog domain and clock.
+        unsafe { init(config) }
+    }
+
     fn power_down(saved: u32) {
         change(CONTROL, 3, (1 << 4) | (1 << 6));
         change(ASP + 4, (1 << 9) | (1 << 8) | (1 << 6), 0x3c);
@@ -209,4 +219,4 @@ mod hardware {
 }
 
 #[cfg(target_arch = "arm")]
-pub use hardware::{init, poll_sample, stop, take_overflow};
+pub use hardware::{init, init_with_apb0, poll_sample, stop, take_overflow};

@@ -8,6 +8,8 @@ publish = false
 [workspace]
 
 [dependencies]
+fr8026d-bringup = { path = "../fr8026d-bringup", optional = true, default-features = false }
+fr8026d-chip = { path = "../../chips/freqchip/fr802x/fr8026d", optional = true, default-features = false }
 moteframe-ota = { path = "../../crates/moteframe-ota", optional = true, features = ["sha256"] }
 moteframe-wearable-protocol = { path = "../../crates/moteframe-wearable-protocol", optional = true }
 fr8029d-chip = { path = "../../chips/freqchip/fr802x/fr8029d", default-features = false, features = ["factory-trim"] }
@@ -36,6 +38,9 @@ critical-section = { version = "=1.2.0", default-features = false, features = ["
 embassy-time = { version = "=0.5.1", default-features = false, features = ["std", "generic-queue-8"] }
 
 [features]
+fr8026d-backend = ["dep:fr8026d-chip", "fr8026d-chip/radio"]
+fr8026d-maintenance = ["fr8026d-radio", "ble-gatt-encryption", "ble-host-trouble/smp", "dep:moteframe-wearable-protocol", "fr8026d-bringup/ble-gatt-ota", "fr8026d-bringup/product-ota"]
+fr8026d-radio = ["ble-gatt-board", "ble-gatt-event-driven", "fr8026d-backend", "fr8026d-chip/timer0"]
 ota-v1 = ["dep:sha2", "dep:moteframe-ota"]
 wearable-product-ota = ["ota-v1", "dep:moteframe-wearable-protocol"]
 ota-ab = ["ota-v1", "boot-supervisor"]
@@ -54,7 +59,7 @@ ble-adv-cold-xip = ["ble-adv-cold", "fr8029d-chip/radio-xip"]
 ble-connect-probe = ["ble-adv-cold"]
 ble-gatt-probe = ["dep:heapless", "dep:ble-controller", "dep:ble-host-trouble", "dep:bt-hci", "dep:embassy-sync", "dep:embassy-time", "dep:moteframe-ble"]
 ble-gatt-board = ["ble-connect-probe", "ble-gatt-probe", "dep:critical-section", "dep:embassy-time-driver"]
-ble-gatt-encryption = ["ble-gatt-probe", "fr8029d-chip/trng", "ble-controller/encryption"]
+ble-gatt-encryption = ["ble-gatt-probe", "fr8029d-chip/trng", "fr8026d-chip?/trng", "ble-controller/encryption"]
 wearable-secure-probe = ["wearable-product-ota", "ble-gatt-ota", "ble-host-trouble/smp", "ble-gatt-encryption", "ble-controller/smp-trace"]
 wearable-guest-probe = ["ble-gatt-probe", "dep:moteframe-wearable-protocol"]
 ble-gatt-mac-probe = ["ble-gatt-probe"]
@@ -79,8 +84,15 @@ bench = false
 
 [[bin]]
 name = "fr8029d-ble-adv"
-path = "src/ble_adv_probe.rs"
+path = "src/fr8029d_ble_entry.rs"
 required-features = ["ble-adv-probe"]
+test = false
+bench = false
+
+[[bin]]
+name = "fr8026d-ble"
+path = "src/fr8026d_ble_entry.rs"
+required-features = ["fr8026d-radio"]
 test = false
 bench = false
 

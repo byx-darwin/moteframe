@@ -1,6 +1,12 @@
 //! Read-only identification of the FR8026D onboard SPI NOR.
-//! Use only while the program and all interrupt handlers execute from SRAM.
+//! The SRAM probe and the XIP caller use separate entry points. XIP callers
+//! provide powered SRAM for each bus command and every unmaskable fault path.
 //! The identification result grants no erase, program or protection permissions.
+
+#[cfg(any(test, target_arch = "arm"))]
+pub(crate) mod xip;
+#[cfg(target_arch = "arm")]
+pub use xip::read_jedec_id_xip;
 
 /// An unexpected controller or memory response during identification.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,6 +28,27 @@ trait Registers {
 }
 
 #[cfg(any(test, target_arch = "arm"))]
+fn check_setup(mut read: impl FnMut(usize) -> u32) -> Result<(), Error> {
+    // The clock gate must be read before accessing any QSPI peripheral register.
+    // FR802x manual v1.5 §§3.4.13, 3.4.19 and SDK system_fr802x.c sleep entry.
+    if read(0xe005_3014) & (1 << 7) == 0
+        || (read(0xe005_215c) & 0x0fff == 0x0fff && read(0xe005_2164) & 0x3f == 0)
+    {
+        return Err(Error::NotReady);
+    }
+    // SDK driver_qspi.h: reject octal modes, legacy mode, DMA requests, XIP
+    // entry and DTR. STIG uses its own opcode; a quad DAC read data phase is
+    // compatible with SDK read-ID when the instruction remains single-lane.
+    const INCOMPATIBLE: u32 = (3 << 4) | (1 << 8) | (1 << 15) | (3 << 17) | (1 << 24);
+    let config = read(0xe00a_4000);
+    if config & (INCOMPATIBLE | 1) != 1 || read(0xe00a_4004) & (7 << 8) != 0 {
+        return Err(Error::NotReady);
+    }
+
+    Ok(())
+}
+
+#[cfg(any(test, target_arch = "arm"))]
 fn identify(regs: &mut impl Registers, mut polls: usize) -> Result<[u8; 3], Error> {
     fn wait(regs: &mut impl Registers, polls: &mut usize) -> Result<(), Error> {
         while *polls > 0 {
@@ -33,22 +60,7 @@ fn identify(regs: &mut impl Registers, mut polls: usize) -> Result<[u8; 3], Erro
         Err(Error::Timeout)
     }
 
-    // The clock gate must be read before accessing any QSPI peripheral register.
-    // FR802x manual v1.5 §§3.4.13, 3.4.19 and SDK system_fr802x.c sleep entry.
-    if regs.setup(0xe005_3014) & (1 << 7) == 0
-        || (regs.setup(0xe005_215c) & 0x0fff == 0x0fff && regs.setup(0xe005_2164) & 0x3f == 0)
-    {
-        return Err(Error::NotReady);
-    }
-    // SDK driver_qspi.h: reject octal modes, legacy mode, DMA requests, XIP
-    // entry and DTR. STIG uses its own opcode; a quad DAC read data phase is
-    // compatible with SDK read-ID when the instruction remains single-lane.
-    const INCOMPATIBLE: u32 = (3 << 4) | (1 << 8) | (1 << 15) | (3 << 17) | (1 << 24);
-    let config = regs.setup(0xe00a_4000);
-    if config & (INCOMPATIBLE | 1) != 1 || regs.setup(0xe00a_4004) & (7 << 8) != 0 {
-        return Err(Error::NotReady);
-    }
-
+    check_setup(|at| regs.setup(at))?;
     wait(regs, &mut polls)?;
     let mut readings = [[0; 3]; 2];
     for reading in &mut readings {

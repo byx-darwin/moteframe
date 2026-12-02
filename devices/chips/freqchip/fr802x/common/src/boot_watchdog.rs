@@ -1,4 +1,4 @@
-//! FR8029D PMU independent watchdog for the layout-v2 trial boot.
+//! FR802x PMU independent watchdog for a supervised trial boot.
 //!
 //! Register fields follow the `FR802x` reference manual §§3.2 and 15.3–15.4 and
 //! SDK v0.3.6 `driver_pmu_iwdt.c` and `driver_frspim.c`.
@@ -86,6 +86,25 @@ fn disarm_watchdog(mut exchange: impl FnMut(u8, u8, Option<u32>) -> Option<u32>)
 pub use hardware::{arm, disarm};
 
 #[cfg(target_arch = "arm")]
+core::arch::global_asm!(include_str!("boot_handoff.s"), options(raw));
+
+/// Transfer control to a verified application in the same Cortex-M33 security
+/// state with maskable interrupts disabled and two external IRQ banks cleared.
+///
+/// # Safety
+/// Run in privileged Thread mode with no active bus masters. The caller has
+/// authenticated the complete image and checked its aligned mapped vector
+/// table, initial stack and Thumb reset target. Its memory remains immutable.
+#[cfg(target_arch = "arm")]
+pub unsafe fn handoff(table: u32) -> ! {
+    unsafe extern "C" {
+        fn fr802x_chainload(table: u32) -> !;
+    }
+    // SAFETY: The caller established vector validity and exclusive CPU handoff.
+    unsafe { fr802x_chainload(table) }
+}
+
+#[cfg(target_arch = "arm")]
 mod hardware {
     use super::{arm_watchdog, disarm_watchdog};
     use core::{
@@ -107,8 +126,9 @@ mod hardware {
     /// after the final enable write may leave the watchdog running.
     ///
     /// # Safety
-    /// Run on the FR8029D in privileged Thread mode with exclusive FRSPIM and
-    /// PMU watchdog ownership for the sequence and no active Flash command.
+    /// Run in privileged Thread mode on an FR802x with this PMU map, with exclusive FRSPIM and
+    /// PMU watchdog ownership and no active Flash command. Confirm the board's PMU system
+    /// clock is running and its reset route is qualified before using it for rollback.
     #[must_use]
     pub unsafe fn arm() -> bool {
         // SAFETY: The caller supplies the privileged and exclusive board context.
@@ -118,8 +138,9 @@ mod hardware {
     /// Stop the trial countdown and verify that it is disabled.
     ///
     /// # Safety
-    /// Run on the FR8029D in privileged Thread mode with exclusive FRSPIM and
-    /// PMU watchdog ownership for the sequence and no active Flash command.
+    /// Run in privileged Thread mode on an FR802x with this PMU map, with exclusive FRSPIM and
+    /// PMU watchdog ownership and no active Flash command. Confirm the board's PMU system
+    /// clock is running and its reset route is qualified before using it for rollback.
     #[must_use]
     pub unsafe fn disarm() -> bool {
         // SAFETY: The caller supplies the privileged and exclusive board context.
@@ -138,7 +159,7 @@ mod hardware {
                 options(nostack, preserves_flags),
             );
         }
-        // SAFETY: These fixed registers belong to the exclusive FR8029D port
+        // SAFETY: These fixed registers belong to the exclusive FR802x port
         // and its clock. The IRQ mask remains active through clock restoration.
         let result = unsafe {
             let epb = EPB_CLOCK_ENABLE as *mut u32;

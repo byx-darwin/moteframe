@@ -441,6 +441,7 @@ name = "fr8026d-chip"
 version = "0.1.0"
 dependencies = [
  "fr802x-common",
+ "moteframe-ota",
 ]
 
 [[package]]

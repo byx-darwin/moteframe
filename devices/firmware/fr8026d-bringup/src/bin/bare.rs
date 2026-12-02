@@ -1,6 +1,9 @@
 #![no_std]
 #![no_main]
 
+#[path = "../runtime.rs"]
+mod runtime;
+
 use core::sync::atomic::Ordering::Relaxed;
 use fr8026d_bringup::{Probe, fr26_phase, verify_startup};
 

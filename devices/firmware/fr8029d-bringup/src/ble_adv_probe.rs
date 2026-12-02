@@ -1,13 +1,13 @@
-//! SRAM advertising experiments for warm and pre-application FR8029D startup.
-#![no_std]
-#![no_main]
-
 use core::{
     arch::{asm, global_asm},
     panic::PanicInfo,
     ptr::{read_volatile, write_volatile},
 };
-#[cfg(not(any(feature = "boot-slot-a", feature = "boot-slot-b")))]
+#[cfg(not(any(
+    feature = "fr8026d-radio",
+    feature = "boot-slot-a",
+    feature = "boot-slot-b"
+)))]
 use fr8029d_bringup::XIP_ENTRY;
 use fr8029d_bringup::advertising::{CLOCK_MASK, status_slot};
 #[cfg(all(feature = "ble-connect-probe", not(feature = "ble-gatt-board")))]
@@ -25,6 +25,7 @@ const BOARD_XIP_ENTRY: u32 = fr8029d_bringup::boot_policy::Slot::A.xip_address()
 const BOARD_XIP_ENTRY: u32 = fr8029d_bringup::boot_policy::Slot::B.xip_address();
 #[cfg(all(
     feature = "ble-gatt-board",
+    not(feature = "fr8026d-radio"),
     not(any(feature = "boot-slot-a", feature = "boot-slot-b"))
 ))]
 const BOARD_XIP_ENTRY: u32 = XIP_ENTRY;
@@ -36,14 +37,21 @@ const BOARD_XIP_ENTRY: u32 = XIP_ENTRY;
 global_asm!(include_str!("compact_memory.s"), options(raw));
 
 global_asm!(
+    ".set __fr26_sram_takeover, {fr26}",
     ".set __fr29_use_freertos, {freertos}",
     ".set __fr29_use_event_wake, {event_wake}",
     include_str!("startup.s"),
+    fr26 = const cfg!(feature = "fr8026d-radio") as u8,
     freertos = const cfg!(feature = "ble-gatt-freertos") as u8,
     event_wake = const cfg!(all(feature = "ble-gatt-board", feature = "ble-gatt-event-driven")) as u8,
 );
 
+#[cfg(feature = "fr8026d-maintenance")]
+mod fr26_maintenance;
 mod radio_hardware;
+#[cfg(feature = "fr8026d-radio")]
+use fr8026d_chip::radio::PACKET_RAM;
+#[cfg(not(feature = "fr8026d-radio"))]
 use fr8029d_chip::radio::PACKET_RAM;
 use radio_hardware::{clock, write_record};
 
@@ -90,6 +98,8 @@ unsafe extern "C" {
     static mut __diagnostics_start: [u32; 64];
     #[cfg(feature = "ble-gatt-board")]
     static __stack_bottom: u8;
+    #[cfg(all(feature = "fr8026d-radio", feature = "ble-gatt-freertos"))]
+    static __fr26_boot_stack_bottom: u8;
     #[cfg(feature = "ble-gatt-freertos")]
     fn fr29_freertos_start(entry: extern "C" fn(*mut core::ffi::c_void));
 }
@@ -262,6 +272,7 @@ extern "C" fn fr8029d_probe_main(boot_vtor: u32) -> ! {
     diagnostic(0, u32::from_le_bytes(*b"FA1M"));
     #[cfg(feature = "ble-gatt-board")]
     {
+        #[cfg(not(feature = "fr8026d-radio"))]
         if boot_vtor != BOARD_XIP_ENTRY {
             diagnostic(2, 2);
             park();
@@ -276,14 +287,47 @@ extern "C" fn fr8029d_probe_main(boot_vtor: u32) -> ! {
             diagnostic(2, 0x5052);
             park();
         }
-        // SAFETY: The symbol is the lower limit of the linker-reserved MSP
-        // stack. The probe always runs in privileged Thread mode on MSP.
+        // FR26 cold calibration also uses the contiguous, still-unpublished task
+        // stacks. Reset masked interrupts and selected privileged Thread mode on MSP.
+        #[cfg(all(feature = "fr8026d-radio", feature = "ble-gatt-freertos"))]
+        let startup_limit = &raw const __fr26_boot_stack_bottom;
+        #[cfg(not(all(feature = "fr8026d-radio", feature = "ble-gatt-freertos")))]
+        let startup_limit = &raw const __stack_bottom;
+        // SAFETY: The linker reserves this entire range for startup.
         unsafe {
-            asm!("msr MSPLIM, {limit}", limit = in(reg) &raw const __stack_bottom,
+            asm!("msr MSPLIM, {limit}", limit = in(reg) startup_limit,
                  options(nostack, preserves_flags));
+        }
+        #[cfg(feature = "fr8026d-maintenance")]
+        // SAFETY: Privileged reset masked IRQs. No radio, DMA or RTOS uses
+        // QSPI. The grant, image identity and powered SRAM come from the board.
+        let Ok(board) = (unsafe { fr8026d_bringup::product::hardware::claim_maintenance() }) else {
+            diagnostic(2, 0x4f54);
+            park();
+        };
+        #[cfg(feature = "fr8026d-radio")]
+        {
+            let result = radio_hardware::initialize();
+            #[cfg(feature = "ble-gatt-freertos")]
+            // SAFETY: Calibration has returned. Restore the full dedicated IRQ
+            // stack guard before spawning tasks or enabling their interrupts.
+            unsafe {
+                asm!("msr MSPLIM, {limit}", limit = in(reg) &raw const __stack_bottom,
+                     options(nostack, preserves_flags));
+            }
+            if let Err(error) = result {
+                diagnostic(2, error);
+                park();
+            }
         }
         #[cfg(feature = "ble-gatt-freertos")]
         {
+            #[cfg(feature = "fr8026d-maintenance")]
+            // SAFETY: Reset executes once before task creation; the sole consumer
+            // starts afterwards on its permanent BLE task stack.
+            unsafe {
+                (&raw mut MAINTENANCE_BOARD).write(core::mem::MaybeUninit::new(board));
+            };
             // SAFETY: Called once on the startup MSP. The kernel owns the
             // static task stacks and passes its unused task parameter to Rust.
             unsafe { fr29_freertos_start(run_ble_task) };
@@ -291,15 +335,49 @@ extern "C" fn fr8029d_probe_main(boot_vtor: u32) -> ! {
             park()
         }
         #[cfg(not(feature = "ble-gatt-freertos"))]
-        gatt_board_time::run(gatt_board_radio::Radio::new())
+        run_gatt_foreground(
+            #[cfg(feature = "fr8026d-maintenance")]
+            &board,
+        )
     }
     #[cfg(not(feature = "ble-gatt-board"))]
     run_advertisement_probe(boot_vtor)
 }
 
+#[cfg(feature = "ble-gatt-board")]
+fn run_gatt_foreground(
+    #[cfg(feature = "fr8026d-maintenance")] board: &fr8026d_bringup::product::hardware::Maintenance,
+) -> ! {
+    #[cfg(feature = "fr8026d-radio")]
+    let radio = gatt_board_radio::Radio::after_cold_start();
+    #[cfg(not(feature = "fr8026d-radio"))]
+    let radio = gatt_board_radio::Radio::new();
+    gatt_board_time::run(
+        radio,
+        #[cfg(feature = "fr8026d-maintenance")]
+        board,
+    )
+}
+
+// FreeRTOS reuses the startup MSP. Keep the unique board owner in static
+// storage before starting the kernel; only the one BLE task accesses it.
+#[cfg(all(feature = "fr8026d-maintenance", feature = "ble-gatt-freertos"))]
+static mut MAINTENANCE_BOARD: core::mem::MaybeUninit<
+    fr8026d_bringup::product::hardware::Maintenance,
+> = core::mem::MaybeUninit::uninit();
+
 #[cfg(feature = "ble-gatt-freertos")]
 extern "C" fn run_ble_task(_parameter: *mut core::ffi::c_void) {
-    gatt_board_time::run(gatt_board_radio::Radio::new())
+    #[cfg(feature = "fr8026d-maintenance")]
+    // SAFETY: Reset published the board before starting this unique foreground
+    // task. No other task, IRQ or subsequent startup invocation borrows it.
+    let board = unsafe {
+        &*(&raw const MAINTENANCE_BOARD).cast::<fr8026d_bringup::product::hardware::Maintenance>()
+    };
+    run_gatt_foreground(
+        #[cfg(feature = "fr8026d-maintenance")]
+        board,
+    )
 }
 
 #[cfg(not(feature = "ble-gatt-board"))]

@@ -44,7 +44,8 @@ mod hardware {
     /// # Safety
     ///
     /// Use only on a matching FR802x register map with TIMER0 exclusively
-    /// reserved for this caller. Mask the IRQ during configuration.
+    /// reserved for this caller. Mask the IRQ during configuration and serialize
+    /// shared APB clock register updates with other peripheral owners.
     #[inline]
     pub unsafe fn initialize() {
         const SELECT: usize = 0xe005_3018;
@@ -59,6 +60,19 @@ mod hardware {
         write(PRESCALER, 23);
         write(REPETITION, 0);
         write(STATUS, !UPDATE);
+    }
+
+    /// Enable the parent APB0 clock and initialize TIMER0 for a 1 MHz one-shot.
+    ///
+    /// # Safety
+    /// Own TIMER0 on the matching FR802x with a 24 MHz reference. Mask the
+    /// IRQ and serialize updates of the shared SoC and APB clock registers.
+    #[inline]
+    pub unsafe fn initialize_with_apb0() {
+        const SOC_GATES: usize = 0xe005_300c;
+        write(SOC_GATES, read(SOC_GATES) | (1 << 6));
+        // SAFETY: The caller reserved TIMER0 and the clock configuration.
+        unsafe { initialize() };
     }
 
     /// Arm the stopped timer for a deadline in microseconds.
@@ -100,7 +114,7 @@ mod hardware {
 }
 
 #[cfg(target_arch = "arm")]
-pub use hardware::{acknowledge_update, arm, initialize, stop};
+pub use hardware::{acknowledge_update, arm, initialize, initialize_with_apb0, stop};
 
 #[cfg(test)]
 mod tests {

@@ -2,11 +2,11 @@
 .cpu cortex-m33
 .thumb
 
-.section .text.fr29_chainload, "ax", %progbits
-.global fr29_chainload
-.type fr29_chainload, %function
+.section .text.fr802x_chainload, "ax", %progbits
+.global fr802x_chainload
+.type fr802x_chainload, %function
 .thumb_func
-fr29_chainload:
+fr802x_chainload:
     cpsid i
     movs r1, #0
     msr BASEPRI, r1
@@ -18,7 +18,7 @@ fr29_chainload:
     ldr r2, =0xe000ed04      // Clear pending SysTick and PendSV.
     ldr r3, =0x0a000000
     str r3, [r2]
-    ldr r2, =0xe000e180      // Disable FR8029D external IRQs.
+    ldr r2, =0xe000e180      // Disable both FR802x external IRQ banks.
     mvns r1, r1
     str r1, [r2]
     str r1, [r2, #4]
@@ -33,5 +33,5 @@ fr29_chainload:
     isb sy
     msr MSP, r1
     bx r2
-.size fr29_chainload, . - fr29_chainload
+.size fr802x_chainload, . - fr802x_chainload
 .ltorg

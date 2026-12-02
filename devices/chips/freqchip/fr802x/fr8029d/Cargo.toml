@@ -7,19 +7,19 @@ publish.workspace = true
 
 [dependencies]
 critical-section = { workspace = true, optional = true }
-fr802x-common = { path = "../common", optional = true }
+fr802x-common = { path = "../common", features = ["radio-records"] }
 
 [features]
 default = ["factory-trim", "gpio", "pwm", "saradc", "timer0", "touchkey"]
 factory-trim = ["fr802x-common/factory-trim"]
 gpio = ["fr802x-common/gpio"]
 pwm = ["gpio", "fr802x-common/pwm"]
-saradc = ["fr802x-common/pmu"]
+saradc = ["fr802x-common/saradc"]
 timer0 = ["fr802x-common/timer0"]
 touchkey = ["gpio", "fr802x-common/touchkey"]
-boot-watchdog = []
+boot-watchdog = ["fr802x-common/boot-watchdog"]
 i2c0 = ["fr802x-common/i2c"]
-qspi = []
-radio = ["factory-trim", "dep:critical-section"]
+qspi = ["fr802x-common/qspi"]
+radio = ["fr802x-common/radio-registers", "factory-trim", "dep:critical-section"]
 radio-xip = ["radio"]
 trng = ["fr802x-common/trng"]

@@ -1,189 +1,48 @@
-//! Two-sector boot-state journal for the FR8029D layout v2 partition.
-//!
-//! Each sector starts with a little-endian generation, the canonical boot
-//! state and their CRC-32. A separate page starts with a copy of the CRC and
-//! the commit tag. The writer verifies the body before programming that page.
-use core::ops::Range;
-
+//! Layout-v2 boot journal for the FR8029D board. Its sectors and payload encoding
+//! remain fixed so previously provisioned supervisors can read every generation.
 use crate::boot_policy::{BOOT_STATE_A, BOOT_STATE_B, BOOT_STATE_BYTES, BootState};
-use crate::ota_policy::crc_update;
-
-const STATE_OFFSET: usize = 4;
-const CRC_OFFSET: usize = STATE_OFFSET + BOOT_STATE_BYTES;
-const BODY_BYTES: usize = CRC_OFFSET + 4;
-const COMMIT_OFFSET: u32 = 256;
-const COMMIT_BYTES: usize = 8;
-const COMMIT_TAG: [u8; 4] = *b"MFJC";
-const _: () = assert!(BODY_BYTES <= COMMIT_OFFSET as usize);
-
-/// Exclusive access to the journal sectors in physical NOR flash.
-pub trait Medium {
-    /// A failed flash operation.
-    type Error;
-
-    /// Read the requested bytes from flash.
-    ///
-    /// # Errors
-    /// Returns the medium's error when the bytes could not be read.
-    fn read(&mut self, address: u32, bytes: &mut [u8]) -> Result<(), Self::Error>;
-
-    /// Erase the 4 KiB sector at the given sector-aligned address.
-    ///
-    /// # Errors
-    /// Returns the medium's error when an erase fails.
-    fn erase(&mut self, address: u32) -> Result<(), Self::Error>;
-
-    /// Program consecutive bytes within one 256-byte page.
-    ///
-    /// # Errors
-    /// Returns the medium's error when a page program fails.
-    fn program(&mut self, address: u32, bytes: &[u8]) -> Result<(), Self::Error>;
-}
+pub use journal::{Error, Medium};
+use moteframe_ota::journal::{self, Codec, Journal};
 
 /// A committed boot state with its journal generation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Record {
-    /// Generation advanced by one for each append, wrapping at 32 bits.
-    pub generation: u32,
-    /// The boot state persisted by this generation.
-    pub state: BootState,
-}
-
-/// A journal operation could not be completed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Error<E> {
-    /// Flash access failed.
-    Medium(E),
-    /// Both records are committed and their ordering or contents disagree.
-    Conflict,
-    /// Programmed bytes remain in a journal with no valid record.
-    Dirty,
-    /// The expected record differs from the latest committed record.
-    Stale,
-    /// Readback disagrees with the requested erase or program.
-    Verify,
-}
-
-fn checksum(body: &[u8]) -> [u8; 4] {
-    (!crc_update(u32::MAX, body)).to_le_bytes()
-}
-
-fn read_record<M: Medium>(medium: &mut M, address: u32) -> Result<Option<Record>, Error<M::Error>> {
-    let mut body = [0; BODY_BYTES];
-    medium.read(address, &mut body).map_err(Error::Medium)?;
-    let mut marker = [0; COMMIT_BYTES];
-    medium
-        .read(address + COMMIT_OFFSET, &mut marker)
-        .map_err(Error::Medium)?;
-    if marker[4..] != COMMIT_TAG
-        || body[CRC_OFFSET..] != marker[..4]
-        || body[CRC_OFFSET..] != checksum(&body[..CRC_OFFSET])
-    {
-        return Ok(None);
+pub type Record = journal::Record<BootState>;
+#[cfg(test)]
+const CRC_OFFSET: usize = 4 + BOOT_STATE_BYTES;
+#[derive(Clone, Copy)]
+struct BootCodec;
+impl Codec for BootCodec {
+    type State = BootState;
+    fn encode(&self, state: BootState, out: &mut [u8]) {
+        out.copy_from_slice(&state.encode());
     }
-    let generation = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
-    Ok(BootState::decode(&body[STATE_OFFSET..CRC_OFFSET])
-        .ok()
-        .map(|state| Record { generation, state }))
-}
-
-fn is_erased<M: Medium>(medium: &mut M, sector: Range<u32>) -> Result<bool, Error<M::Error>> {
-    let mut bytes = [0; 64];
-    for address in sector.step_by(bytes.len()) {
-        medium.read(address, &mut bytes).map_err(Error::Medium)?;
-        if bytes.iter().any(|&byte| byte != u8::MAX) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-fn latest<M: Medium>(medium: &mut M) -> Result<Option<(u32, Record)>, Error<M::Error>> {
-    let a = read_record(medium, BOOT_STATE_A.start)?;
-    let b = read_record(medium, BOOT_STATE_B.start)?;
-    match (a, b) {
-        (Some(a), Some(b)) => match a.generation.wrapping_sub(b.generation) {
-            0 if a == b => Ok(Some((BOOT_STATE_A.start, a))),
-            0 | 0x8000_0000 => Err(Error::Conflict),
-            1..=0x7fff_ffff => Ok(Some((BOOT_STATE_A.start, a))),
-            _ => Ok(Some((BOOT_STATE_B.start, b))),
-        },
-        (Some(a), None) => Ok(Some((BOOT_STATE_A.start, a))),
-        (None, Some(b)) => Ok(Some((BOOT_STATE_B.start, b))),
-        (None, None) => {
-            if is_erased(medium, BOOT_STATE_A)? && is_erased(medium, BOOT_STATE_B)? {
-                Ok(None)
-            } else {
-                Err(Error::Dirty)
-            }
-        }
+    fn decode(&self, payload: &[u8]) -> Option<BootState> {
+        BootState::decode(payload).ok()
     }
 }
+const JOURNAL: Journal<BootCodec, { 8 + BOOT_STATE_BYTES }> =
+    match Journal::new(BOOT_STATE_A.start, BOOT_STATE_B.start, BootCodec) {
+        Some(journal) => journal,
+        None => panic!("invalid board journal sectors"),
+    };
 
-/// Load the newest valid record, or return `None` for an erased journal.
+/// Load the most recent complete state, or return None for two erased sectors.
 ///
 /// # Errors
-/// Returns an error for an unreadable medium, ambiguous ordering or a dirty
-/// journal with no valid record.
+/// Reports an unreadable, dirty or ambiguous journal.
 pub fn load<M: Medium>(medium: &mut M) -> Result<Option<Record>, Error<M::Error>> {
-    latest(medium).map(|record| record.map(|(_, record)| record))
+    JOURNAL.load(medium)
 }
 
-/// Commit `state` to the peer sector while preserving the newest record.
-///
-/// Pass the latest loaded record as `expected`. Passing `None` explicitly
-/// initializes both erased sectors with a first record of generation 1.
+/// Commit to the peer of the latest generation after checking the expectation.
 ///
 /// # Errors
-/// Returns an error for stale expectations, ambiguous ordering, dirty initial
-/// sectors, or failed flash operations and verification. If an error occurs
-/// during the commit write or final readback, reload to determine the result.
+/// Reports conflicts, stale expectations, storage faults and readback failures.
 pub fn append<M: Medium>(
     medium: &mut M,
     expected: Option<Record>,
     state: BootState,
 ) -> Result<Record, Error<M::Error>> {
-    let (address, generation) = match (latest(medium)?, expected) {
-        (None, None) => (BOOT_STATE_A.start, 1),
-        (Some((active, current)), Some(expected)) if current == expected => {
-            let peer = if active == BOOT_STATE_A.start {
-                BOOT_STATE_B
-            } else {
-                BOOT_STATE_A
-            };
-            let address = peer.start;
-            medium.erase(address).map_err(Error::Medium)?;
-            if !is_erased(medium, peer)? {
-                return Err(Error::Verify);
-            }
-            (address, current.generation.wrapping_add(1))
-        }
-        _ => return Err(Error::Stale),
-    };
-
-    let mut body = [0; BODY_BYTES];
-    body[..STATE_OFFSET].copy_from_slice(&generation.to_le_bytes());
-    body[STATE_OFFSET..CRC_OFFSET].copy_from_slice(&state.encode());
-    let crc = checksum(&body[..CRC_OFFSET]);
-    body[CRC_OFFSET..].copy_from_slice(&crc);
-    medium.program(address, &body).map_err(Error::Medium)?;
-    let mut readback = [0; BODY_BYTES];
-    medium.read(address, &mut readback).map_err(Error::Medium)?;
-    if readback != body {
-        return Err(Error::Verify);
-    }
-
-    let mut marker = [0; COMMIT_BYTES];
-    marker[..4].copy_from_slice(&crc);
-    marker[4..].copy_from_slice(&COMMIT_TAG);
-    medium
-        .program(address + COMMIT_OFFSET, &marker)
-        .map_err(Error::Medium)?;
-    let committed = Record { generation, state };
-    if read_record(medium, address)? != Some(committed) {
-        return Err(Error::Verify);
-    }
-    Ok(committed)
+    JOURNAL.append(medium, expected, state)
 }
 
 #[cfg(test)]
