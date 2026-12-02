@@ -10,7 +10,7 @@ pub use probe::*;
 
 #[cfg(feature = "ble-gatt-ota")]
 pub mod ble_ota;
-#[cfg(feature = "ble-gatt-ota")]
+#[cfg(any(feature = "ble-gatt-ota", feature = "product-tools"))]
 pub mod credentials;
 
 #[cfg(feature = "product-ota")]

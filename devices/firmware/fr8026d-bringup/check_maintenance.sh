@@ -37,6 +37,7 @@ PY
 rustc --edition 2024 --test build/product_map.rs -o "$tmp/map-tests"
 "$tmp/map-tests"
 cargo test --locked --offline --no-default-features --features product-ota --lib
+cargo test --locked --offline --features product-tools --bin fr8026d-pack-manifests
 cargo run --locked --offline --release --features product-tools --bin fr8026d-pack-manifests -- \
     "$tmp/a.bin" "$tmp/b.bin" a "$tmp/provisioned"
 cargo build --locked --offline --release --target "$target" --no-default-features --features product-ota --bin fr8026d-boot

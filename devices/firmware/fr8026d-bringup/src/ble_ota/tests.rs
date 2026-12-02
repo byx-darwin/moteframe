@@ -159,10 +159,11 @@ fn every_write_and_pending_poll_requires_the_current_secure_granted_session() {
             Poll::Ready(Ok(()))
         );
         assert_eq!(link.poll(&data, |_| true, |us| us < 41_000), Poll::Pending);
-        let mut last_progress = 100;
+        let mut budget = WriteBudget::new(100);
         let mut timed =
-            |now, allowed| link.poll_window(&data, |_| true, |_| allowed, now, &mut last_progress);
-        assert_eq!(timed(24_099, false), Poll::Pending);
+            |now, allowed| link.poll_window(&data, |_| true, |_| allowed, now, &mut budget);
+        // The radio grants the window, but the erase cannot fit in its last millisecond.
+        assert_eq!(timed(24_099, true), Poll::Pending);
         assert_eq!(
             timed(24_100, false),
             Poll::Ready(Err(AttErrorCode::INSUFFICIENT_RESOURCES))
@@ -365,18 +366,19 @@ fn resumes_at_the_last_confirmed_sector_after_a_new_app_proof() {
         data.extend_from_slice(&4096u32.to_le_bytes());
         data.extend_from_slice(&raw[4096..]);
         assert_eq!(link.poll(&data, |_| true, |_| true), Poll::Ready(Ok(())));
-        let mut progress = 0;
-        for page in 1..=17 {
-            let now = page * 23_999;
+        // One verified page per ATT request. Even continuous progress must yield
+        // a response before the transaction expires, without restarting the scan.
+        for page in 0..17 {
+            let started = page * 24_000;
+            let mut request = WriteBudget::new(started);
             assert_eq!(
-                link.poll_window(&[3], |_| true, |_| false, now, &mut progress),
+                link.poll_window(&[3], |_| true, |_| true, started + 23_990, &mut request),
                 Poll::Pending
             );
             assert_eq!(
-                link.poll_window(&[3], |_| true, |_| true, now, &mut progress),
-                Poll::Pending
+                link.poll_window(&[3], |_| true, |_| true, started + 24_000, &mut request),
+                Poll::Ready(Err(AttErrorCode::PROCEDURE_ALREADY_IN_PROGRESS))
             );
-            assert_eq!(progress, now);
             assert_eq!(journal.load(), Ok(BootState::Stable(active)));
         }
         assert_eq!(link.poll(&[3], |_| true, |_| true), Poll::Ready(Ok(())));

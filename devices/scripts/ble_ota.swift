@@ -206,6 +206,13 @@ private func writeFailure(_ error: Error, for request: Request, acknowledged: In
     }
 }
 
+private func discoveryLabel(name: String?, manufacturerData: Data?) -> String? {
+    if name == "FR26-MAIN" { return "name=FR26-MAIN" }
+    guard let name, name == "FR29-XN01" || name == "FR29-RTOS",
+          let board = DeviceID(manufacturerData: manufacturerData) else { return nil }
+    return "name=\(name) deviceID=\(board.hex)"
+}
+
 private final class BoardDiscovery: NSObject, CBCentralManagerDelegate {
     private var central: CBCentralManager!
     private var seen: Set<UUID> = []
@@ -229,11 +236,11 @@ private final class BoardDiscovery: NSObject, CBCentralManagerDelegate {
 
     func centralManager(_ manager: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi: NSNumber) {
-        guard let id = DeviceID(manufacturerData: advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data),
-              let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String,
-              name == "FR29-XN01" || name == "FR29-RTOS",
+        let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+        let data = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data
+        guard let label = discoveryLabel(name: name, manufacturerData: data),
               seen.insert(peripheral.identifier).inserted else { return }
-        log("BOARD name=\(name) deviceID=\(id.hex) peripheral=\(peripheral.identifier) RSSI=\(rssi)")
+        log("BOARD \(label) peripheral=\(peripheral.identifier) RSSI=\(rssi)")
     }
 }
 
@@ -492,6 +499,10 @@ private let board = DeviceID(hex: "00112233445566FE")!
 let boardAdvertisement = Data([0xff, 0xff, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0xfe])
 private let otherBoard = DeviceID(hex: "00112233445566ff")!
 precondition(board.hex == "00112233445566fe")
+precondition(discoveryLabel(name: "FR26-MAIN", manufacturerData: nil) == "name=FR26-MAIN")
+precondition(discoveryLabel(name: "FR29-XN01", manufacturerData: boardAdvertisement) == "name=FR29-XN01 deviceID=00112233445566fe")
+precondition(discoveryLabel(name: "FR29-RTOS", manufacturerData: nil) == nil)
+precondition(discoveryLabel(name: "unrelated", manufacturerData: boardAdvertisement) == nil)
 precondition(DeviceID(manufacturerData: boardAdvertisement) == board)
 precondition(DeviceID(manufacturerData: boardAdvertisement + Data([1])) == nil)
 precondition(DeviceID(manufacturerData: Data([0x00]) + boardAdvertisement.dropFirst()) == nil)

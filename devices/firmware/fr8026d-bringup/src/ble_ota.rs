@@ -149,8 +149,9 @@ impl Profile {
     /// HCI reason 0x13. The result authorizes an explicit board reset. A timeout,
     /// failed pairing or cancelled future discards activation and link credentials.
     /// The peer may authenticate again and repeat FINISH against the durable journal.
-    /// A work window unavailable for 24 seconds results in a retryable ATT
-    /// Insufficient Resources response. Retry the same write while still connected.
+    /// Each write has a 24-second work budget. A FINISH that verified pages may
+    /// return Procedure Already In Progress; repeat it on the same link. No work
+    /// window returns Insufficient Resources. Both preserve the receiver cursor.
     ///
     /// # Errors
     /// Propagates host reply or notification errors. Close a failed connection before reuse.
@@ -266,7 +267,7 @@ impl Profile {
                     return Err(Error::InvalidValue);
                 };
                 let opcode = data.first().copied();
-                let mut last_progress = window.now_ms();
+                let mut budget = WriteBudget::new(window.now_ms());
                 let done = poll_fn(|cx| {
                     window.register(cx.waker());
                     if !conn.raw().is_connected() {
@@ -280,7 +281,7 @@ impl Profile {
                             &mut granted,
                             |us| window.reserve(us),
                             now,
-                            &mut last_progress,
+                            &mut budget,
                         )
                         .map(Some)
                 })
@@ -308,6 +309,21 @@ impl Profile {
                     .send()
                     .await;
             }
+        }
+    }
+}
+
+// Leave six seconds for scheduling and transmitting the ATT response.
+struct WriteBudget {
+    started: u64,
+    progressed: bool,
+}
+
+impl WriteBudget {
+    fn new(started: u64) -> Self {
+        Self {
+            started,
+            progressed: false,
         }
     }
 }
@@ -410,18 +426,21 @@ impl<'a, M: Medium, B: BoardPolicy, const R: usize> Transfer<'a, M, B, R> {
         granted: impl FnOnce(&[u8; 16]) -> bool,
         mut reserve: impl FnMut(u32) -> bool,
         now: u64,
-        last_progress: &mut u64,
+        budget: &mut WriteBudget,
     ) -> Poll<Result<(), AttErrorCode>> {
-        let mut worked = false;
+        let remaining = 24_000u64.saturating_sub(now.saturating_sub(budget.started));
         let result = self.poll(value, granted, |us| {
-            let accepted = reserve(us);
-            worked |= accepted;
-            accepted
+            let allowed = remaining > 0 && u64::from(us) <= remaining * 1000 && reserve(us);
+            budget.progressed |= allowed;
+            allowed
         });
-        if worked {
-            *last_progress = now;
-        } else if result.is_pending() && now.saturating_sub(*last_progress) >= 24_000 {
-            return Poll::Ready(Err(AttErrorCode::INSUFFICIENT_RESOURCES));
+        if remaining == 0 && result.is_pending() {
+            let error = if value == [3] && budget.progressed {
+                AttErrorCode::PROCEDURE_ALREADY_IN_PROGRESS
+            } else {
+                AttErrorCode::INSUFFICIENT_RESOURCES
+            };
+            return Poll::Ready(Err(error));
         }
         result
     }

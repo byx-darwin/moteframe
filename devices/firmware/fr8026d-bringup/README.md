@@ -156,4 +156,61 @@ cargo build --locked --release --target thumbv8m.main-none-eabi \
 | `03` | 请设备回读并校验 SHA-256、持久发布试启动记录。回复丢失时可在重新鉴权后重复此请求。 |
 | `05` | FR26 激活扩展。在同一会话收到成功的 `03` 回复后写入。收到 `05` 的 Write Response 后，中心端主动断开连接（HCI reason `0x13`），设备随后请求系统复位。 |
 
-若间隔太短，设备向中心端申请放宽连接间隔，并逐次核对真实无线截止时间。连续 24 秒未取得下一步 Flash 工作窗口时返回 ATT `Insufficient Resources`。中心端可调整间隔并原样重试。提交后发生意外断线时，重新鉴权并依次执行 `03`、`05` 及主动断开即可恢复激活流程。
+若间隔太短，设备向中心端申请放宽连接间隔，并逐次核对真实无线截止时间。每个带响应写请求从开始处理起共有 24 秒 Flash 工作预算，预留 6 秒传送 ATT 应答。下一个操作的最坏耗时必须能放进剩余预算。到期时，如果本次 `FINISH` 已校验至少一页，返回 ATT `0xFE`（Procedure Already In Progress）；中心端保持连接并重复 `03`，设备从下一页继续。没有进展时返回 `0x11`（Insufficient Resources），可在新的工作窗口重试。只有成功的 Write Response 才允许进入激活步骤。提交后发生意外断线时，重新鉴权并依次执行 `03`、`05` 及主动断开即可恢复激活流程。
+
+### 用 Mac 验收维护固件
+
+在 MoteFrame 根目录构建工具并列出附近维护设备。把目标板放在 Mac 旁，用同一台 Mac 记录列表中该板的 CoreBluetooth 外设标识。如果多块板同时广播相同名称，先单独给目标板供电以确认标识。
+
+```sh
+mkdir -p target
+swiftc devices/scripts/ble_ota.swift -o target/ble_ota
+swiftc devices/scripts/ble_wearable_secure.swift -o target/ble_wearable_secure
+cargo build --locked --manifest-path devices/Cargo.toml --target-dir target/fr26-mac \
+  -p moteframe-wearable-protocol --example bench_credentials
+target/ble_wearable_secure --self-test-fr26
+target/ble_ota --list
+```
+
+产品工程提供一个 JSON 文件，五个值均为工厂记录对应的 128 位 UUID，采用 Mac 显示的标准 UUID 字符串格式。以下为示例值，使用前替换为该产品的配置。
+
+```json
+{
+  "appService":    "00000001-8765-4321-9876-0123456789ab",
+  "controlWrite":  "00000002-8765-4321-9876-0123456789ab",
+  "controlNotify": "00000003-8765-4321-9876-0123456789ab",
+  "otaService":    "00000004-8765-4321-9876-0123456789ab",
+  "otaWrite":      "00000005-8765-4321-9876-0123456789ab"
+}
+```
+
+在环境中设置 `PROFILE`、`PERIPHERAL_UUID`、`APP_CREDENTIAL` 和 `IMAGE`。`APP_CREDENTIAL` 是板方签发的 38 B 升级安装凭据文件（设备地址 6 B、安装标识 16 B、派生密钥 16 B），文件权限设为 `0600`。`IMAGE` 选择已列入批准清单的非活动槽原始镜像。对裸机和 FreeRTOS 的维护镜像分别执行：
+
+```sh
+target/ble_wearable_secure fr26 "$PROFILE" "$PERIPHERAL_UUID" "$APP_CREDENTIAL" \
+  target/fr26-mac/debug/examples/bench_credentials "$IMAGE" \
+  --early-disconnect --disconnect-after 4097
+```
+
+两个断开选项均可省略。上述命令要求镜像大于 4,097 B。工具会在第一次连接后立即断开，重新扫描到同一外设才继续；收到前 4,097 B 的写应答后再断开，重新订阅后，先在 App 认证前用偏移 4,096 发送 `RESUME`，必须明确收到 ATT `0x08`（授权拒绝）。认证成功后再次发送同一帧，收到成功应答才继续上传。如果系统只报告加密失败，本次授权检查无法判定，工具会停止。若 macOS 弹出配对提示，在该 Mac 上确认。每包数据按当前连接的 ATT 写入上限切分，最多 239 B。`0x11` 连续返回时最多原样重试两次。`FINISH` 的 `0xFE` 按镜像的 256 B 页数限制重试，整个运行最多重连三次。
+
+工具在首次发出 `FINISH` 前，将恢复记录原子写入 Mac 用户的 `~/Library/Application Support/MoteFrame/fr26-ota/`。记录绑定这台 Mac 上的外设标识、五个 GATT UUID、App 身份摘要和完整镜像的 SHA-256。每个外设同时只允许一个验收进程。进程中断后用相同参数重开，会先重新认证再核实 `FINISH`；若提交成功则继续 `ACTIVATE`。若先前应答未知且提交尚未完成，按最后一个完整扇区恢复上传。身份、配置或镜像与记录不符时，工具会在发起连接前停止。该恢复流程适用于同一台保持原工厂配置与批准清单的设备。
+
+`FINISH_ACK`、`ACTIVATE_ACK` 和正常断开回调全部出现，工具才报告通过。新应用是否启动、是否确认新槽以及看门狗回退结果，需要另行回读启动记录核对。
+
+#### 激活应答后 Mac 进程中断
+
+收到 `05` 的成功写应答后，Mac 先保存 `activationAcknowledged`，再请求正常断连。若设备仍在维护模式，可用原镜像和凭据重连、重新认证并重试激活。若新版已经运行，使用下面的命令核销上一次上传的记录，再开始下一次升级。旧版工具仅存下 `FINISH` 成功应答的记录也可以这样核销。
+
+1. 使用同一块板的可信调试连接，在新应用确认启动后暂停 CPU。在同一次暂停中回读 XIP 地址 `0x10000000` 起的 1 MiB NOR，以及地址 `0xE000ED08` 的 4 B VTOR（小端原始文件），然后继续运行 CPU。设置 `umask 077` 并保存到私有目录，全片含出厂密钥。两份回读都应采于本次激活之后，保留原始文件时间。
+2. 使用构建这块板固件时的 `FR26_PRODUCT_MAP` 和 `FR26_MAINTENANCE_CREDENTIAL_OFFSET` 构建本机检查工具。传入上次上传的镜像和该设备原来的 App 凭据。
+
+```sh
+cargo build --locked --manifest-path devices/firmware/fr8026d-bringup/Cargo.toml \
+  --target-dir target/fr26-mac --features product-tools --bin fr8026d-pack-manifests
+target/ble_wearable_secure fr26-confirm-boot "$PROFILE" "$PERIPHERAL_UUID" \
+  "$APP_CREDENTIAL" "$IMAGE" target/fr26-mac/debug/fr8026d-pack-manifests \
+  "$NOR_READBACK" "$VTOR_READBACK"
+```
+
+工具核对工厂身份、五个 GATT UUID、双扇区启动日志中的已确认槽、VTOR 和该槽镜像的完整摘要。全部吻合才清除这台外设的本地记录。仍在试启动、回退到旧镜像、回读过期或内容不符时，记录保留。结果反映采样时刻的状态，回读来源由采样者确认。

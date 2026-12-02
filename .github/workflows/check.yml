@@ -217,5 +217,9 @@ jobs:
           swift -D BLE_SDK_COMPAT_TESTS devices/scripts/ble_sdk_compat.swift
           swift -D BLE_OTA_TESTS devices/scripts/ble_ota.swift
           swiftc -typecheck devices/scripts/ble_ota.swift
+          swiftc -warnings-as-errors devices/scripts/ble_wearable_secure.swift -o "$RUNNER_TEMP/ble_wearable_secure"
+          "$RUNNER_TEMP/ble_wearable_secure" --self-test
+          "$RUNNER_TEMP/ble_wearable_secure" --self-test-finish-retry
+          "$RUNNER_TEMP/ble_wearable_secure" --self-test-fr26
           swiftc devices/scripts/ble_mic1.swift -o "$RUNNER_TEMP/ble_mic1"
           swiftc devices/scripts/ble_m4.swift -o "$RUNNER_TEMP/ble_m4"
