@@ -35,7 +35,7 @@ RUST_FILES = {
 }
 PACKAGE_DOCS = {"moteframe-storage": {"storage-config-snapshot.md"}}
 ROOT_FILES = {
-    ".gitignore", ".pre-commit-config.yaml", ".typos.toml", ".gitleaks.toml", "CLAUDE.md", "Cargo.toml",
+    ".gitignore", ".pre-commit-config.yaml", ".typos.toml", ".gitleaks.toml", "AGENTS.md", "Cargo.toml",
     "Cargo.lock", "Makefile", "rust-toolchain.toml", "deny.toml", "README.md",
     "CONTRIBUTING.md", "LICENSE", "NOTICE", "NOTICE.md",
     ".github/workflows/check.yml",
@@ -86,7 +86,10 @@ REVIEWED_HANDBOOKS = {
 }
 BINARY_SUFFIXES = {".bin", ".lib", ".a", ".elf", ".hex", ".pdf", ".doc", ".docx", ".png", ".jpg", ".zip", ".7z", ".rar", ".pem", ".key"}
 DEVICE_FIRMWARE = {"fr8026d-bringup", "fr8029d-bringup"}
-SHARED_DEVICE_CRATES = {"ble-controller", "ble-host-trouble", "moteframe-ota", "moteframe-wearable-protocol"}
+SHARED_DEVICE_CRATES = {
+    "ble-controller", "ble-host-trouble", "moteframe-ota", "moteframe-wearable-protocol",
+    "moteframe-gx112", "moteframe-sc7a20", "moteframe-sgm41562",
+}
 DEVICE_ARTIFACT_DIRS = {
     "target", "output", "__pycache__", "evidence", "vendor", "vendor-sdk",
     "captures", "dumps", "stock", "secrets", "backups",

@@ -1,0 +1,13 @@
+[package]
+workspace = "../.."
+name = "moteframe-sgm41562"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+moteframe-i2c = { path = "../../../crates/moteframe-i2c", features = ["controller"] }
+
+[lints]
+workspace = true

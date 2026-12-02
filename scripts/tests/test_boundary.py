@@ -116,6 +116,9 @@ class BoundaryTests(unittest.TestCase):
         approved = [
             "devices/crates/ble-controller/src/lib.rs",
             "devices/crates/ble-host-trouble/Cargo.toml",
+            "devices/crates/moteframe-gx112/src/lib.rs",
+            "devices/crates/moteframe-sc7a20/tests/sampling.rs",
+            "devices/crates/moteframe-sgm41562/Cargo.toml",
         ]
         for path in approved:
             self.write(path, "")

@@ -1,4 +1,5 @@
 [package]
+workspace = "../../../.."
 name = "fr802x-common"
 version.workspace = true
 edition.workspace = true

@@ -6,6 +6,9 @@ members = [
     "chips/freqchip/fr802x/fr8029d",
     "crates/ble-controller",
     "crates/ble-host-trouble",
+    "crates/moteframe-sgm41562",
+    "crates/moteframe-sc7a20",
+    "crates/moteframe-gx112",
     "crates/moteframe-ota",
     "crates/moteframe-wearable-protocol",
 ]

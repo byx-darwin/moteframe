@@ -646,6 +646,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "moteframe-gx112"
+version = "0.1.0"
+dependencies = [
+ "moteframe-i2c",
+]
+
+[[package]]
 name = "moteframe-i2c"
 version = "0.2.0"
 
@@ -654,6 +661,20 @@ name = "moteframe-ota"
 version = "0.1.0"
 dependencies = [
  "sha2",
+]
+
+[[package]]
+name = "moteframe-sc7a20"
+version = "0.1.0"
+dependencies = [
+ "moteframe-i2c",
+]
+
+[[package]]
+name = "moteframe-sgm41562"
+version = "0.1.0"
+dependencies = [
+ "moteframe-i2c",
 ]
 
 [[package]]

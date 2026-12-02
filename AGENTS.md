@@ -3,7 +3,8 @@
 - Portable framework crates in `crates/` cover interfaces, drawing, display
   transport, buses, read-only storage views, bounded BLE values, assets, and input.
   Keep these runtime crates `no_std`, allocation-free, and `forbid(unsafe_code)`.
-- Shared BLE host/controller integration belongs in `devices/crates/`. FR8029D
+- Shared BLE host/controller integration and reusable external peripheral
+  drivers belong in `devices/crates/`. FR8029D
   registers, wiring, radio, Flash drivers, and runtime integration belong in
   `devices/firmware/fr8029d-bringup/`. Keep these dependencies out of the
   portable framework. Keep private product code, vendor files, original assets,

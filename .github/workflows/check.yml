@@ -27,6 +27,13 @@ jobs:
           for target in thumbv8m.main-none-eabi riscv32imac-unknown-none-elf; do
             cargo build --locked --release --manifest-path devices/Cargo.toml --target "$target" -p moteframe-wearable-protocol -p moteframe-ota --features moteframe-ota/sha256
           done
+      - name: Check shared I2C peripheral drivers on host and Cortex-M33
+        working-directory: devices
+        run: |
+          packages=(-p moteframe-gx112 -p moteframe-sc7a20 -p moteframe-sgm41562)
+          cargo fmt "${packages[@]}" -- --check
+          cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings
+          cargo build --locked "${packages[@]}" --release --target thumbv8m.main-none-eabi
       - name: Check FR8029D host and bare-metal build
         run: |
           cargo clippy --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --all-targets -- -D warnings

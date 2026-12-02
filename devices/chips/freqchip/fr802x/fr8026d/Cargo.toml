@@ -1,4 +1,5 @@
 [package]
+workspace = "../../../.."
 name = "fr8026d-chip"
 version.workspace = true
 edition.workspace = true
