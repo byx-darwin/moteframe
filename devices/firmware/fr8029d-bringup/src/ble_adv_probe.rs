@@ -120,6 +120,11 @@ fn diagnostic(index: usize, value: u32) {
 }
 
 #[cfg(feature = "ble-connect-probe")]
+// Share the saturating counter update across IRQ and foreground trace sites.
+#[cfg_attr(
+    all(feature = "ble-gatt-freertos", not(feature = "ble-gatt-xip")),
+    inline(never)
+)]
 fn increment(index: usize) {
     // SAFETY: Each trace index has one producer on this core. IRQ counters
     // use separate indices from the foreground counters.

@@ -112,8 +112,8 @@ fn enable_clocks() -> Result<(), u32> {
 #[allow(clippy::inline_always)]
 fn configure_modem(trim: &RadioTrim) {
     // FR8029D modem profile as observed at the packet TX interface.
-    // Byte writes preserve unrelated status and control bits.
-    for &(offset, value) in &[
+    // Store byte-register offsets in 16 bits; widen only for the MMIO address.
+    const BYTE_WRITES: &[(u16, u8)] = &[
         (0x07, 0x0f),
         (0x0a, 0x07),
         (0x0c, 0x07),
@@ -133,8 +133,9 @@ fn configure_modem(trim: &RadioTrim) {
         (0x277, 0x00),
         (0x278, 0x00),
         (0x296, 0x04),
-    ] {
-        write8(MODEM + offset, value);
+    ];
+    for &(offset, value) in BYTE_WRITES {
+        write8(MODEM + usize::from(offset), value);
     }
     for &(offset, value) in &[
         (0x40, 0x8faa_9800),
