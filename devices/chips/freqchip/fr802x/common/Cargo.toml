@@ -7,3 +7,8 @@ publish.workspace = true
 
 [dependencies]
 critical-section = { workspace = true }
+moteframe-i2c = { path = "../../../../../crates/moteframe-i2c", optional = true, features = ["controller"] }
+
+[features]
+i2c = ["dep:moteframe-i2c"]
+trng = []

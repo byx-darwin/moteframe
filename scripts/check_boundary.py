@@ -85,7 +85,7 @@ REVIEWED_HANDBOOKS = {
         "d57198891caaf40e0e18ca508c027c808ab58ed5bf2f1cd40ff58a01afa662d8",
 }
 BINARY_SUFFIXES = {".bin", ".lib", ".a", ".elf", ".hex", ".pdf", ".doc", ".docx", ".png", ".jpg", ".zip", ".7z", ".rar", ".pem", ".key"}
-DEVICE_FIRMWARE = {"fr8029d-bringup"}
+DEVICE_FIRMWARE = {"fr8026d-bringup", "fr8029d-bringup"}
 SHARED_DEVICE_CRATES = {"ble-controller", "ble-host-trouble", "moteframe-ota", "moteframe-wearable-protocol"}
 DEVICE_ARTIFACT_DIRS = {
     "target", "output", "__pycache__", "evidence", "vendor", "vendor-sdk",
@@ -107,12 +107,22 @@ DEVICE_TOP_LEVEL = {
     "devices/chips/freqchip/fr802x/fr8029d/src/radio/encryption.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/radio/records.rs",
     "devices/chips/freqchip/fr802x/fr8029d/Cargo.toml",
-    "devices/chips/freqchip/fr802x/fr8029d/src/trng.rs",
+    "devices/chips/freqchip/fr802x/common/src/trng.rs",
+    "devices/chips/freqchip/fr802x/common/src/factory_trim.rs",
+    "devices/chips/freqchip/fr802x/common/src/i2c.rs",
+    "devices/chips/freqchip/fr802x/common/src/i2c/hardware.rs",
+    "devices/chips/freqchip/fr802x/common/src/i2c/tests.rs",
+    "devices/chips/freqchip/fr802x/common/src/i2c/engine.rs",
+    "devices/chips/freqchip/fr802x/common/src/i2c/register_tests.rs",
+    "devices/chips/freqchip/fr802x/fr8026d/Cargo.toml",
+    "devices/chips/freqchip/fr802x/fr8026d/src/lib.rs",
+    "devices/chips/freqchip/fr802x/fr8026d/src/flash.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/boot_watchdog.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/i2c.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/i2c/hardware.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/i2c/tests.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/lib.rs",
+    "devices/chips/freqchip/fr802x/fr8029d/src/trng.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/saradc.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/qspi.rs",
     "devices/chips/freqchip/fr802x/fr8029d/src/qspi/boot_protection.rs",

@@ -15,5 +15,5 @@ pub mod saradc;
 pub use fr802x_common::{gpio, pwm};
 pub use fr802x_common::{timer0, touchkey};
 
-#[cfg(all(feature = "trng", any(test, target_arch = "arm")))]
-pub mod trng;
+#[cfg(all(feature = "trng", target_arch = "arm"))]
+pub use fr802x_common::trng;

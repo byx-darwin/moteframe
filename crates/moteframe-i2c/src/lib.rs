@@ -11,7 +11,7 @@ mod checked;
 pub mod controller;
 mod resources;
 pub use checked::CheckedReadError;
-pub use resources::{InitError, NormalAddress7};
+pub use resources::{InitError, NormalAddress7, SpecialAddress7};
 
 /// Open-drain wire; release never actively drives a high level.
 /// All calls must finish within the platform's finite wait budget. This trait

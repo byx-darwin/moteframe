@@ -462,7 +462,6 @@ version = "0.1.0"
 dependencies = [
  "critical-section",
  "fr802x-common",
- "moteframe-i2c",
 ]
 
 [[package]]
@@ -477,6 +476,7 @@ name = "fr802x-common"
 version = "0.1.0"
 dependencies = [
  "critical-section",
+ "moteframe-i2c",
 ]
 
 [[package]]

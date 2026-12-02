@@ -48,6 +48,19 @@ jobs:
           cargo build --locked --release --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --target thumbv8m.main-none-eabi --features ble-gatt-freertos,ble-gatt-xip --bin fr8029d-ble-adv
           cargo build --locked --release --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --target thumbv8m.main-none-eabi --features ble-gatt-freertos,ble-gatt-xip,ble-gatt-event-driven,ble-gatt-dle --bin fr8029d-ble-adv
           cargo build --locked --release --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --target thumbv8m.main-none-eabi --features ble-gatt-freertos,ble-gatt-xip,ble-gatt-dle --bin fr8029d-ble-adv
+      - name: Check FR8026D bare-metal and FreeRTOS SRAM startup
+        working-directory: devices/firmware/fr8026d-bringup
+        env:
+          FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
+        run: |
+          cargo test --locked --lib
+          cargo build --locked --release --target thumbv8m.main-none-eabi --manifest-path ../../Cargo.toml -p fr8026d-chip --all-features
+          cargo build --locked --release --target thumbv8m.main-none-eabi --features freertos --bins
+          python3 -m venv "$RUNNER_TEMP/fr26-elf"
+          "$RUNNER_TEMP/fr26-elf/bin/pip" install pyelftools==0.32 unicorn==2.1.4
+          dir=target/thumbv8m.main-none-eabi/release
+          "$RUNNER_TEMP/fr26-elf/bin/python" check_images.py "$dir/fr8026d-bare" "$dir/fr8026d-freertos"
+          "$RUNNER_TEMP/fr26-elf/bin/python" check_startup.py "$dir/fr8026d-bare" "$dir/fr8026d-freertos"
       - name: Build FR8029D I2C0 probe for both runtimes
         working-directory: devices/firmware/fr8029d-bringup
         run: |

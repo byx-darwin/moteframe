@@ -1,9 +1,7 @@
 //! Version-2 factory RF trim from the Puya P25Q80 security region.
 
-const CHECKSUM_OFFSET: usize = 0x9c;
-/// Size of the checked trim record, including the stored CRC.
-pub const TRIM_BYTES: usize = CHECKSUM_OFFSET + 4;
-const RF_VALID_FLAGS: u32 = 0b111;
+pub use fr802x_common::factory_trim::TRIM_BYTES;
+use fr802x_common::factory_trim::{FactoryRfTrimV2, RecordError};
 
 /// Per-unit RF calibration required by the cold-start probe.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -68,43 +66,23 @@ impl RadioTrim {
     /// # Errors
     /// Returns an error for a corrupt record or an unsupported calibration.
     pub fn parse(bytes: &[u8; TRIM_BYTES]) -> Result<Self, TrimError> {
-        let mut crc = u32::MAX;
-        for &byte in &bytes[..CHECKSUM_OFFSET] {
-            crc ^= u32::from(byte);
-            for _ in 0..8 {
-                crc = (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1));
-            }
-        }
-        let stored = u32::from_le_bytes([
-            bytes[CHECKSUM_OFFSET],
-            bytes[CHECKSUM_OFFSET + 1],
-            bytes[CHECKSUM_OFFSET + 2],
-            bytes[CHECKSUM_OFFSET + 3],
-        ]);
-        if !crc != stored {
-            return Err(TrimError::Checksum);
-        }
-        if bytes[0x86] != 2 {
-            return Err(TrimError::Version);
-        }
-
-        let flags = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        let kvco = bytes[0x2f];
-        let tx_modulation_scale = u16::from_le_bytes([bytes[0x5c], bytes[0x5d]]);
-        let tx_modulation_current = bytes[0x6c];
-        let mut rx_dc = [0; 32];
-        rx_dc.copy_from_slice(&bytes[0x3c..0x5c]);
-        let mut tx_power_steps = [0; 16];
-        tx_power_steps.copy_from_slice(&bytes[0x74..0x84]);
-
-        if flags & RF_VALID_FLAGS != RF_VALID_FLAGS
-            || kvco > 7
+        let record = FactoryRfTrimV2::parse(bytes).map_err(|error| match error {
+            RecordError::Checksum => TrimError::Checksum,
+            RecordError::Version => TrimError::Version,
+            RecordError::MissingRfFlags => TrimError::UnsupportedCalibration,
+        })?;
+        let kvco = record.kvco();
+        let scales = record.tx_modulation_scales_le();
+        let tx_modulation_scale = u16::from_le_bytes(scales[0]);
+        let currents = record.tx_modulation_currents();
+        let tx_modulation_current = currents[0];
+        if kvco > 7
             || !(1..=0x0fff).contains(&tx_modulation_scale)
             || tx_modulation_current == 0
             || tx_modulation_current == u8::MAX
-            || bytes[0x5e..0x6c].iter().any(|&byte| byte != 0)
-            || bytes[0x6d..0x74].iter().any(|&byte| byte != 0)
-            || tx_power_steps.iter().any(|&step| step > 31)
+            || scales[1..].iter().any(|&scale| scale != [0; 2])
+            || currents[1..].iter().any(|&current| current != 0)
+            || record.tx_power_steps().iter().any(|&step| step > 31)
         {
             return Err(TrimError::UnsupportedCalibration);
         }
@@ -113,10 +91,34 @@ impl RadioTrim {
             kvco,
             synthesizer_trim: bytes[0x39],
             rx_bias_trim: bytes[0x3a],
-            rx_dc,
+            rx_dc: *record.rx_dc(),
             tx_modulation_scale,
             tx_modulation_current,
-            tx_power_steps,
+            tx_power_steps: *record.tx_power_steps(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FactoryRfTrimV2, RadioTrim, TRIM_BYTES, TrimError};
+
+    #[test]
+    fn per_band_factory_measurements_are_outside_the_single_reference_profile() {
+        // Independent CRCs for synthetic records with a second scale or current.
+        for (offset, crc) in [(0x5e, 0xfdd5_5318_u32), (0x6d, 0x9861_8373)] {
+            let mut bytes = [0; TRIM_BYTES];
+            bytes[0] = 7;
+            bytes[0x86] = 2;
+            bytes[0x5c] = 1;
+            bytes[0x6c] = 1;
+            bytes[offset] = 2;
+            bytes[0x9c..].copy_from_slice(&crc.to_le_bytes());
+            assert!(FactoryRfTrimV2::parse(&bytes).is_ok());
+            assert_eq!(
+                RadioTrim::parse(&bytes),
+                Err(TrimError::UnsupportedCalibration)
+            );
+        }
     }
 }

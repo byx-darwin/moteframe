@@ -130,6 +130,14 @@ class BoundaryTests(unittest.TestCase):
         ]
         self.assertEqual(len(BOUNDARY.validate_tracked(rejected)), len(rejected))
 
+    def test_fr8026d_offline_source_excludes_private_evidence_and_images(self):
+        self.assertEqual(BOUNDARY.validate_tracked([
+            "devices/chips/freqchip/fr802x/fr8026d/src/lib.rs",
+            "devices/firmware/fr8026d-bringup/Cargo.toml",
+        ]), [])
+        for name in ["target/probe.elf", "evidence/backup.bin", "vendor/driver.c"]:
+            self.assertTrue(BOUNDARY.validate_tracked(["devices/firmware/fr8026d-bringup/" + name]))
+
     def test_should_allow_device_source_and_reject_device_firmware_dumps(self):
         source = "devices/firmware/fr8029d-bringup/src/main.rs"
         self.write(source, 'global_asm!("wfi");\n')

@@ -1,0 +1,32 @@
+[package]
+name = "fr8026d-bringup"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+
+[workspace]
+
+[features]
+freertos = []
+
+[target.'cfg(target_arch = "arm")'.dependencies]
+fr8026d-chip = { path = "../../chips/freqchip/fr802x/fr8026d", features = ["i2c"] }
+critical-section = { version = "=1.2.0", features = ["restore-state-bool"] }
+
+[[bin]]
+name = "fr8026d-bare"
+path = "src/bin/bare.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "fr8026d-freertos"
+path = "src/bin/freertos.rs"
+required-features = ["freertos"]
+test = false
+bench = false
+
+[profile.release]
+opt-level = "s"
+panic = "abort"

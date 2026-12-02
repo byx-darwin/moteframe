@@ -114,9 +114,10 @@ impl Bus for Model {
         self.now
     }
 
-    fn select_gpio(&mut self) {
+    fn select_gpio(&mut self) -> Result<(), ControllerError> {
         self.gpio = true;
         self.driven_low = 0;
+        Ok(())
     }
 
     fn select_controller(&mut self) {
@@ -153,7 +154,7 @@ fn address() -> NormalAddress7 {
 
 #[test]
 fn writes_reads_and_issues_repeated_start_without_intermediate_stop() {
-    let mut i2c = Engine::new(Model::default());
+    let mut i2c = Engine::from_bus(Model::default());
     i2c.write(address(), &[0x10, 0x2a]).unwrap();
     assert_eq!(i2c.bus.address, 0x76);
     assert_eq!(i2c.bus.writes, [0x10, 0x2a]);
@@ -177,7 +178,7 @@ fn writes_reads_and_issues_repeated_start_without_intermediate_stop() {
 
 #[test]
 fn validates_both_phases_before_sending_and_accepts_maximum_length() {
-    let mut i2c = Engine::new(Model::default());
+    let mut i2c = Engine::from_bus(Model::default());
     assert_eq!(
         i2c.write(address(), &[]),
         Err(ControllerError::InvalidLength)
@@ -193,7 +194,7 @@ fn validates_both_phases_before_sending_and_accepts_maximum_length() {
 
 #[test]
 fn nack_stops_the_bus_and_allows_a_fresh_transfer() {
-    let mut i2c = Engine::new(Model {
+    let mut i2c = Engine::from_bus(Model {
         fault: Fault::AddressNack,
         ..Model::default()
     });
@@ -216,14 +217,14 @@ fn nack_stops_the_bus_and_allows_a_fresh_transfer() {
 #[test]
 fn transfer_timeouts_are_bounded_across_wrap_and_require_explicit_recovery() {
     for fault in [Fault::StallAddress, Fault::StallData, Fault::StallStop] {
-        let mut i2c = Engine::new(Model {
+        let mut i2c = Engine::from_bus(Model {
             now: u32::MAX - 4,
             fault,
             ..Model::default()
         });
         assert_eq!(i2c.write(address(), &[1]), Err(ControllerError::Timeout));
         assert!(i2c.bus.now < TIMEOUT_US + 10);
-        assert_eq!(i2c.bus.resets, 1);
+        assert_eq!(i2c.bus.resets, 2); // Initialization and failed transfer.
         assert!(i2c.bus.gpio);
         assert_eq!(i2c.bus.driven_low, 0);
         assert_eq!(
@@ -240,7 +241,7 @@ fn transfer_timeouts_are_bounded_across_wrap_and_require_explicit_recovery() {
 
 #[test]
 fn frozen_timebase_still_times_out() {
-    let mut i2c = Engine::new(Model {
+    let mut i2c = Engine::from_bus(Model {
         freeze_clock: true,
         fault: Fault::StallAddress,
         ..Model::default()
@@ -250,7 +251,7 @@ fn frozen_timebase_still_times_out() {
 
 #[test]
 fn short_read_and_arbitration_are_reported_without_replaying_or_driving_stop() {
-    let mut i2c = Engine::new(Model {
+    let mut i2c = Engine::from_bus(Model {
         fault: Fault::ShortRead,
         ..Model::default()
     });
@@ -271,7 +272,7 @@ fn short_read_and_arbitration_are_reported_without_replaying_or_driving_stop() {
 
 #[test]
 fn recovery_clocks_stuck_data_then_issues_an_open_drain_stop() {
-    let mut i2c = Engine::new(Model {
+    let mut i2c = Engine::from_bus(Model {
         sda_release_after: 3,
         ..Model::default()
     });
@@ -297,7 +298,7 @@ fn recovery_clocks_stuck_data_then_issues_an_open_drain_stop() {
 
 #[test]
 fn recovery_leaves_stranded_lines_released_and_can_be_retried() {
-    let mut i2c = Engine::new(Model {
+    let mut i2c = Engine::from_bus(Model {
         sda_release_after: 10,
         ..Model::default()
     });
@@ -316,4 +317,43 @@ fn recovery_leaves_stranded_lines_released_and_can_be_retried() {
     i2c.bus.sda_release_after = 0;
     i2c.recover().unwrap();
     i2c.write(address(), &[1]).unwrap();
+}
+
+#[test]
+fn special_target_uses_the_unshifted_address_and_the_same_transaction_limits() {
+    let special = SpecialAddress7::new(0x03).unwrap();
+    let mut i2c = Engine::from_bus(Model::default());
+    let mut read = [0; 1];
+    assert_eq!(
+        i2c.write_read_special(special, &[1], &mut []),
+        Err(ControllerError::InvalidLength)
+    );
+    assert!(i2c.bus.phases.is_empty());
+    i2c.write_special(special, &[0xa1]).unwrap();
+    assert_eq!(i2c.bus.address, 3);
+    i2c.read_special(special, &mut read).unwrap();
+    assert_eq!(read, [0x60]);
+    i2c.write_read_special(special, &[0xd0], &mut read).unwrap();
+    assert_eq!(
+        i2c.bus.phases,
+        [
+            (1 << 16) | START_ADDRESS_DATA | STOP,
+            (1 << 16) | START_ADDRESS_DATA | RECEIVE | STOP,
+            (1 << 16) | START_ADDRESS_DATA,
+            (1 << 16) | START_ADDRESS_DATA | RECEIVE | STOP,
+        ]
+    );
+    i2c.bus.fault = Fault::ArbitrationLost;
+    assert_eq!(
+        i2c.read_special(special, &mut read),
+        Err(ControllerError::ArbitrationLost)
+    );
+    assert_eq!(
+        i2c.write(address(), &[0x77]),
+        Err(ControllerError::RecoveryRequired)
+    );
+    assert_eq!(
+        i2c.write_special(special, &[0x88]),
+        Err(ControllerError::RecoveryRequired)
+    );
 }

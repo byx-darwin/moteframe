@@ -45,4 +45,14 @@ use ordinary 7-bit addresses and caller-owned buffers. A backend specifies
 its length limits, timeout budget, and recovery behavior. A failed write
 may already have changed the target, so the caller decides how to retry.
 
+A backend can also implement `controller::SpecialAddressController` for a
+target whose documentation specifies ordinary addressed transfers at the
+reserved address `0x03`. Confirm the target's address and the absence of
+conflicts on the board before using this capability. Pass the unshifted
+`0x03` to `SpecialAddress7::new`. The constructor rejects every other byte.
+Use `write_special`, `read_special`, or `write_read_special` with the same
+buffer, repeated START and recovery rules as the ordinary operations.
+Host tests cover address validation and API usage. Electrical behavior
+requires verification on the board.
+
 Runtime: no_std, no allocation, unsafe forbidden. License: Apache-2.0; see LICENSE and NOTICE.

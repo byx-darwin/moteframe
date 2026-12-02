@@ -57,6 +57,18 @@ fn ordinary_address_bounds_exclude_special_uses() {
 }
 
 #[test]
+fn special_address_accepts_only_the_explicit_reserved_target() {
+    for raw in 0..=u8::MAX {
+        let address = moteframe_i2c::SpecialAddress7::new(raw);
+        if raw == 0x03 {
+            assert_eq!(address.map(moteframe_i2c::SpecialAddress7::get), Ok(0x03));
+        } else {
+            assert_eq!(address, Err(I2cError::Invalid), "address {raw:#04x}");
+        }
+    }
+}
+
+#[test]
 fn zero_budget_retains_owned_pins_and_captured_delay_without_io() {
     let calls = Rc::new(Cell::new(0));
     let pauses = Cell::new(0);

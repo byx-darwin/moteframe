@@ -13,10 +13,37 @@ pub struct NormalAddress7(u8);
 impl NormalAddress7 {
     /// Validates an ordinary target address before any bus activity.
     /// # Errors
-    /// Returns `Invalid` outside `0x08..=0x77`. Use raw `read` deliberately for
-    /// system-specific reserved-address use; it may have broadcast side effects.
+    /// Returns `Invalid` outside `0x08..=0x77`. For a documented target at
+    /// `0x03` on a closed bus, use [`SpecialAddress7`].
     pub const fn new(address: u8) -> Result<Self, I2cError> {
         if address >= 0x08 && address <= 0x77 {
+            Ok(Self(address))
+        } else {
+            Err(I2cError::Invalid)
+        }
+    }
+
+    /// Returns the right-aligned seven-bit address.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+/// A reserved seven-bit address used by a documented target on a closed bus.
+///
+/// Use this type only when the target specifies addressed reads and writes at
+/// `0x03` and the board design assigns that address exclusively to the target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpecialAddress7(u8);
+impl SpecialAddress7 {
+    /// Accepts the unshifted address `0x03` for explicitly addressed transfers.
+    ///
+    /// # Errors
+    /// Returns [`I2cError::Invalid`] for every other value, including general
+    /// call, high-speed controller codes and ten-bit address prefixes.
+    pub const fn new(address: u8) -> Result<Self, I2cError> {
+        if address == 0x03 {
             Ok(Self(address))
         } else {
             Err(I2cError::Invalid)

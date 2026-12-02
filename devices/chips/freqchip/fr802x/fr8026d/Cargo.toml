@@ -1,0 +1,13 @@
+[package]
+name = "fr8026d-chip"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+i2c = ["fr802x-common/i2c"]
+trng = ["fr802x-common/trng"]
+
+[dependencies]
+fr802x-common = { path = "../common" }
