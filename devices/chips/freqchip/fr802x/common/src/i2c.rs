@@ -8,6 +8,8 @@
 //! Initialization releases the output locks on the selected pins only. If a lock
 //! persists, the master requires recovery and transfers return RecoveryRequired.
 //! A timeout, arbitration loss or incomplete read requires explicit recovery.
+//! If releasing the bus after a NACK fails, the transfer returns the NACK.
+//! `nack_release_error()` retains the release error until recovery succeeds.
 //! Each transfer phase accepts 1–256 bytes; a transaction or recovery has a
 //! shared 60 ms deadline and a finite poll limit if the counter stops.
 

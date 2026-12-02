@@ -56,6 +56,7 @@ pub trait Bus {
 pub struct Engine<B> {
     bus: B,
     recovery_required: bool,
+    nack_release_error: Option<ControllerError>,
 }
 
 impl<B> core::fmt::Debug for Engine<B> {
@@ -113,12 +114,19 @@ impl<B: Bus> Engine<B> {
         Self {
             bus,
             recovery_required,
+            nack_release_error: None,
         }
     }
 
     /// True when the pin handoff or a transfer failed and recovery is required.
     pub fn needs_recovery(&self) -> bool {
         self.recovery_required
+    }
+
+    /// Error encountered while releasing the bus after a NACK, retained until
+    /// successful explicit recovery. The transfer itself returns the original NACK.
+    pub fn nack_release_error(&self) -> Option<ControllerError> {
+        self.nack_release_error
     }
 
     fn status(&mut self, budget: &mut Budget) -> Result<u32, ControllerError> {
@@ -291,7 +299,10 @@ impl<B: Bus> Engine<B> {
         }
         // SDK v0.3.6 uses bus idle after a STOP-only command. The controller
         // need not report a full START-to-STOP completion for that command.
-        self.wait_idle(budget)?;
+        if let Err(release_error) = self.wait_idle(budget) {
+            self.nack_release_error = Some(release_error);
+            let _ = self.abort();
+        }
         Err(error)
     }
 
@@ -370,6 +381,7 @@ impl<B: Bus> Controller for Engine<B> {
             return Err(error);
         }
         self.recovery_required = false;
+        self.nack_release_error = None;
         Ok(())
     }
 }

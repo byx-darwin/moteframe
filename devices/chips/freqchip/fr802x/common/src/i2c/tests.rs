@@ -28,6 +28,7 @@ struct Model {
     phases: Vec<u32>,
     resets: usize,
     fault: Fault,
+    hold_sda_on_stop: bool,
     gpio: bool,
     driven_low: u8,
     sda_release_after: u8,
@@ -77,6 +78,9 @@ impl Bus for Model {
             Register::Command => match value {
                 TRANSACTION => {
                     self.phases.push(self.control);
+                    if self.hold_sda_on_stop && self.control & STOP != 0 {
+                        self.sda_release_after = 1;
+                    }
                     self.remaining = self.control >> 16;
                     self.status = match self.fault {
                         Fault::StallAddress => BUS_BUSY,
@@ -204,6 +208,7 @@ fn nack_stops_the_bus_and_allows_a_fresh_transfer() {
     );
     assert_eq!(i2c.bus.phases, [(1 << 16) | START_ADDRESS_DATA, STOP]);
     assert!(i2c.bus.writes.is_empty());
+    assert_eq!(i2c.nack_release_error(), None);
     i2c.bus.fault = Fault::FinalDataNack;
     assert_eq!(
         i2c.write(address(), &[0x11]),
@@ -212,6 +217,48 @@ fn nack_stops_the_bus_and_allows_a_fresh_transfer() {
     i2c.bus.fault = Fault::None;
     i2c.write(address(), &[0x22]).unwrap();
     assert_eq!(i2c.bus.writes, [0x11, 0x22]);
+}
+
+#[test]
+fn nack_survives_a_failed_stop_until_explicit_recovery() {
+    for (fault, expected) in [
+        (Fault::AddressNack, ControllerError::AddressNack),
+        (Fault::FinalDataNack, ControllerError::DataNack),
+    ] {
+        let mut i2c = Engine::from_bus(Model {
+            fault,
+            hold_sda_on_stop: true,
+            ..Model::default()
+        });
+        let result = if fault == Fault::AddressNack {
+            i2c.write_read(address(), &[0x10], &mut [0])
+        } else {
+            i2c.write(address(), &[0x42])
+        };
+        assert_eq!(result, Err(expected));
+        assert!(i2c.needs_recovery());
+        assert_eq!(i2c.nack_release_error(), Some(ControllerError::Timeout));
+        assert_eq!(
+            i2c.write(address(), &[0xff]),
+            Err(ControllerError::RecoveryRequired)
+        );
+        let writes: &[u32] = if fault == Fault::AddressNack {
+            &[]
+        } else {
+            &[0x42]
+        };
+        assert_eq!(i2c.bus.writes, writes);
+        i2c.bus.scl_stuck = true;
+        assert_eq!(i2c.recover(), Err(ControllerError::BusStuck));
+        assert_eq!(i2c.nack_release_error(), Some(ControllerError::Timeout));
+        i2c.bus.scl_stuck = false;
+        i2c.recover().unwrap();
+        assert!(!i2c.needs_recovery());
+        assert_eq!(i2c.nack_release_error(), None);
+        i2c.bus.fault = Fault::None;
+        i2c.bus.hold_sda_on_stop = false;
+        i2c.write(address(), &[0x22]).unwrap();
+    }
 }
 
 #[test]
