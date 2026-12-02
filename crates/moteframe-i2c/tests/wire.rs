@@ -321,7 +321,7 @@ fn invalid_has_no_line_calls_and_zero_budget_drops_owned_resources() {
     let (mut b, s) = fixture();
     assert_eq!(b.read(128, 1, &mut [0]), Err(I2cError::Invalid));
     assert_eq!(b.read(0x15, 1, &mut []), Err(I2cError::Invalid));
-    assert!(s.borrow().events.is_empty());
+    assert_eq!(s.borrow().events.len(), 0);
     assert_eq!(s.borrow().pauses, 0);
     let dropped = Rc::new(std::cell::Cell::new(0));
     let result = BitBangI2c::new(Owned(dropped.clone()), Owned(dropped.clone()), || {}, 0);
@@ -465,7 +465,7 @@ fn checked_empty_read_is_zero_io() {
         Err(CheckedReadError::Protocol(I2cError::Invalid))
     );
     let state = state.borrow();
-    assert!(state.events.is_empty());
+    assert_eq!(state.events.len(), 0);
     assert_eq!(state.pauses, 0);
 }
 #[test]

@@ -224,7 +224,7 @@ fn raw_submission_failure_is_returned_without_retry() {
     let backend = notifier.into_inner();
     assert_eq!(backend.queries.get(), 1);
     assert_eq!(backend.submissions, 1);
-    assert!(backend.submitted.is_empty());
+    assert_eq!(backend.submitted.len(), 0);
 }
 
 #[test]
@@ -239,7 +239,7 @@ fn backend_revalidates_capacity_race_at_submission() {
     let backend = notifier.into_inner();
     assert_eq!(backend.queries.get(), 1);
     assert_eq!(backend.submissions, 1);
-    assert!(backend.submitted.is_empty());
+    assert_eq!(backend.submitted.len(), 0);
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn backend_revalidates_connection_race_at_submission() {
     );
     let backend = notifier.into_inner();
     assert_eq!(backend.submissions, 1);
-    assert!(backend.submitted.is_empty());
+    assert_eq!(backend.submitted.len(), 0);
 }
 
 #[test]

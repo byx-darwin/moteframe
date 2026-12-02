@@ -18,18 +18,16 @@
 **BLE 镜像**复用 [GATT 运行器](../fr8029d-bringup/src/gatt_runner.rs)。在本目录，设置 `FR26_BLE_EVENT_TIMING` 为本板验证过的八位十六进制值后执行下列命令。CI 使用的时序值只用于离线链接。缺少配置时，启动会记录诊断值 18 并停止射频初始化。
 
 ```sh
-cargo build --locked --release --target thumbv8m.main-none-eabi \
-  --manifest-path ../fr8029d-bringup/Cargo.toml --bin fr8026d-ble --features fr8026d-radio
-cargo build --locked --release --target thumbv8m.main-none-eabi \
-  --manifest-path ../fr8029d-bringup/Cargo.toml --bin fr8026d-ble --features fr8026d-radio,ble-gatt-freertos
+sh ../fr8029d-bringup/build-radio.sh --bin fr8026d-ble --features fr8026d-radio
+sh ../fr8029d-bringup/build-radio.sh --bin fr8026d-ble --features fr8026d-radio,ble-gatt-freertos
 ```
 
-在 96 KiB SRAM 布局下，本次 release 链接测得镜像装载区到分区末端的余量如下。长包使用 `ble-gatt-dle`。此数只衡量还能放进多少镜像字节，任务和中断栈水位须另测。
+Rust 1.100.1 在 96 KiB SRAM 布局下的 ELF 链接结果如下。镜像大小取装载段的总字节数，余量取镜像末地址到装载区上限的距离。长包启用 `ble-gatt-dle`。任务栈和中断栈的运行水位需上板测量。
 
-| SRAM 无线镜像 | 标准包 | 长包 |
-|---|---:|---:|
-| 裸机 | 928 B | 812 B |
-| FreeRTOS | 712 B | 68 B |
+| 运行时 | 标准包镜像 | 标准包余量 | 长包镜像 | 长包余量 |
+|---|---:|---:|---:|---:|
+| 裸机 | 65,840 B | 1,232 B | 71,652 B | 1,052 B |
+| FreeRTOS | 68,680 B | 952 B | 74,548 B | 204 B |
 
 下文 24 KiB 布局和心跳表仅适用于 `fr8026d-bare` 与 `fr8026d-freertos`。功能必须在最终链接产物和对应运行时上测量，单独编译驱动无法给出产品栈水位。
 
@@ -58,7 +56,7 @@ App 在加密连接上完成认证和升级授权，发送 BEGIN、DATA、FINISH
 
 ## 离线构建与验证
 
-在本目录执行，使用 Rust 1.96 和 `thumbv8m.main-none-eabi`。FreeRTOS 版另需支持 Cortex-M33 的 Clang 和 FreeRTOS-Kernel V11.2.0 的 Git 检出，提交为 `0adc196d4bd52a2d91102b525b0aafc1e14a2386`。可通过 `FREERTOS_CLANG` 指定 Clang 路径。
+在本目录执行，使用 Rust 1.100.1 和 `thumbv8m.main-none-eabi`。FreeRTOS 版另需支持 Cortex-M33 的 Clang 和 FreeRTOS-Kernel V11.2.0 的 Git 检出，提交为 `0adc196d4bd52a2d91102b525b0aafc1e14a2386`。可通过 `FREERTOS_CLANG` 指定 Clang 路径。
 
 ```sh
 cargo test --locked --lib
@@ -83,10 +81,10 @@ sh check_profiles.sh
 |---|---|---:|---:|---:|---:|
 | 纯心跳 | 裸机 | 644 B | 4 B | 4 B | 8 B |
 | 心跳 + I²C | 裸机 | 1,436 B | 4 B | 12 B | 16 B |
-| 默认完整探针 | 裸机 | 1,788 B | 4 B | 24 B | 28 B |
+| 默认完整探针 | 裸机 | 1,808 B | 4 B | 24 B | 28 B |
 | 纯心跳 | FreeRTOS | 3,788 B | 8 B | 2,356 B | 2,364 B |
 | 心跳 + I²C | FreeRTOS | 4,580 B | 8 B | 2,364 B | 2,372 B |
-| 默认完整探针 | FreeRTOS | 4,932 B | 8 B | 2,372 B | 2,380 B |
+| 默认完整探针 | FreeRTOS | 4,952 B | 8 B | 2,372 B | 2,380 B |
 
 同一运行时内，加入双 I²C 初始化使裸机镜像增加 792 B，FreeRTOS 镜像增加 792 B，两版静态 RAM 都增加 8 B。此处测量的 I²C 代码仅供首板调试器初始化两路控制器。接入传感器读写后需重新链接测量。
 

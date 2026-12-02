@@ -19,6 +19,15 @@ cargo build --offline --locked --release --features probe --target thumbv8m.main
 
 产物为 `target/thumbv8m.main-none-eabi/release/fr8029d-bringup` ELF。可用 `llvm-objdump --private-headers --section-headers --syms -s -j .vectors <ELF>` 检查段和向量，再用 `llvm-objdump -d <ELF>` 查看入口和栈帧。
 
+Rust 1.100.1 下，FR8029D 的 BLE release 镜像和设备 CI 使用同一构建入口。例如在本目录构建两种事件驱动长包 SRAM 固件：
+
+```sh
+sh build-radio.sh --features ble-gatt-board,ble-gatt-event-driven,ble-gatt-dle
+sh build-radio.sh --features ble-gatt-freertos,ble-gatt-event-driven,ble-gatt-dle
+```
+
+脚本沿用 Cargo 的 `s` 和 LTO，仅向最终的 `fr8029d-ble-adv` 传入 LLVM 参数 `-enable-machine-outliner=always`，把重复指令提取成共用子程序。FreeRTOS 内核路径及 OTA 构建所需的设备标识、目标 ELF 仍按各配置提供。升级 Rust 或 LLVM 时应重新比较镜像大小，并在板上复测 BLE 时序和栈水位。
+
 ## 离线测试包与恢复验证
 
 在本目录运行打包工具。两个输入是同一块板的两份 1 MiB 只读 Flash XIP 采集，输出目录由脚本新建。
@@ -117,9 +126,7 @@ openocd -f tools/fr8029d_openocd.cfg -f tools/gatt_notify_sram_trial.tcl \
 无线访客镜像保留独立的台架回显服务。修订 2 测试服务使用 `2F8029F0-7FF7-48B0-A64E-D6EBC735B251`，控制写、控制通知、数据通知依次使用 F1、F2、F3 尾号（首个 UUID 字段）。测试厂家 ID 为 `FFFF`，随后为修订字节和 6 B 台架设备标识。此镜像没有配置设备根密钥，读取真实连接的加密状态及控制通知订阅状态。未加密连接可订阅控制通知、写入控制请求，数据订阅返回 ATT 0x08，业务数据保持关闭。SDK v0.3.6 提供独立的 TRNG 驱动和 SMP 加密状态事件；当前 Rust 控制器支持的加密能力见本页板端链路说明。
 
 ```sh
-cargo build --locked --offline --release --target thumbv8m.main-none-eabi \
-  --features wearable-guest-probe,ble-gatt-board,ble-gatt-event-driven,ble-gatt-mac-probe \
-  --bin fr8029d-ble-adv
+sh build-radio.sh --offline --features wearable-guest-probe,ble-gatt-board,ble-gatt-event-driven,ble-gatt-mac-probe
 python3 -B tools/gatt_notify_memory.py pack \
   target/thumbv8m.main-none-eabi/release/fr8029d-ble-adv target/wearable-guest.tcl
 openocd -f tools/fr8029d_openocd.cfg -f target/wearable-guest.tcl \
@@ -154,9 +161,7 @@ cargo build --manifest-path devices/Cargo.toml --locked --offline \
 helper="$CARGO_TARGET_DIR/debug/examples/bench_credentials"
 "$helper" provision "$lab/credentials"
 export FR29_WEARABLE_CREDENTIAL="$lab/credentials/board.bin"
-cargo build --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml \
-  --locked --offline --release --target thumbv8m.main-none-eabi \
-  --bin fr8029d-ble-adv --features wearable-secure-probe
+sh devices/firmware/fr8029d-bringup/build-radio.sh --offline --features wearable-secure-probe
 swiftc -warnings-as-errors devices/scripts/ble_wearable_secure.swift -o "$lab/central"
 "$lab/central" --self-test
 ```
@@ -344,8 +349,7 @@ flowchart TD
 
 ```sh
 cargo test --offline --locked --features ble-gatt-probe
-cargo build --offline --locked --release --target thumbv8m.main-none-eabi \
-  --features ble-gatt-board --bin fr8029d-ble-adv
+sh build-radio.sh --offline --features ble-gatt-board
 ```
 
 GATT 探针名为 `FR29-GAT2`。新增 FFF0 后，裸机 SRAM、裸机 Flash 和 FreeRTOS 探针的测试地址分别以 `C0`、`C1` 和 `C2` 结尾，方便客户端重新发现服务。主服务 UUID 为 `2f8029d0-7ff7-48b0-a64e-d6ebc735b251`，特征值 UUID 为 `2f8029d1-7ff7-48b0-a64e-d6ebc735b251`。特征值初始为 8 个零字节，支持读取、带响应的 1～20 字节写入，以及按实际写入长度原样回显的通知，值保存在 SRAM，下一次启动时清零。
@@ -381,8 +385,7 @@ FreeRTOS 事件驱动版在 Mac 首次连接和重连时，分别写入了两个
 从本目录构建时选择运行环境和长包开关。以下命令生成事件驱动裸机长包版的 Flash ELF。标准版去掉 `ble-gatt-dle`。FreeRTOS 版追加 `ble-gatt-freertos` 并将 `FREERTOS_KERNEL_DIR` 指向 FreeRTOS-Kernel V11.2.0。
 
 ```sh
-cargo build --release --locked --target thumbv8m.main-none-eabi \
-  --bin fr8029d-ble-adv --features ble-gatt-xip,ble-gatt-event-driven,ble-gatt-dle
+sh build-radio.sh --features ble-gatt-xip,ble-gatt-event-driven,ble-gatt-dle
 python3 tools/gatt_notify_memory.py flash-bin "$BOARD_FLASH_BACKUP" \
   target/thumbv8m.main-none-eabi/release/fr8029d-ble-adv fr8029d-bare-dle.bin
 ```
@@ -443,15 +446,11 @@ Mac 内置控制器的 HCI 对照使用 Apple PacketLogger 27.2 的管理员实�
 
 ```sh
 fr_build=target/fr8029d-event-driven-check
-fr_manifest=devices/firmware/fr8029d-bringup/Cargo.toml
+fr_radio=devices/firmware/fr8029d-bringup/build-radio.sh
 fr_tools=devices/firmware/fr8029d-bringup/tools
 fr_elf=thumbv8m.main-none-eabi/release/fr8029d-ble-adv
-cargo build --offline --locked --release --manifest-path "$fr_manifest" \
-  --target thumbv8m.main-none-eabi --features ble-gatt-board,ble-gatt-event-driven,ble-gatt-mac-probe \
-  --target-dir "$fr_build/bare-sram" --bin fr8029d-ble-adv
-cargo build --offline --locked --release --manifest-path "$fr_manifest" \
-  --target thumbv8m.main-none-eabi --features ble-gatt-freertos,ble-gatt-event-driven,ble-gatt-mac-probe \
-  --target-dir "$fr_build/rtos-sram" --bin fr8029d-ble-adv
+sh "$fr_radio" --offline --features ble-gatt-board,ble-gatt-event-driven,ble-gatt-mac-probe --target-dir "$fr_build/bare-sram"
+sh "$fr_radio" --offline --features ble-gatt-freertos,ble-gatt-event-driven,ble-gatt-mac-probe --target-dir "$fr_build/rtos-sram"
 fr_pack=$(mktemp -d "$fr_build/trial.XXXXXX")
 python3 "$fr_tools/gatt_notify_memory.py" pack "$fr_build/bare-sram/$fr_elf" \
   "$fr_pack/FR29-GAT2-event.tcl"
@@ -566,9 +565,7 @@ FreeRTOS 探针在两轮通信成功后以栈检查失败退出，BLE 栈剩余�
 ```sh
 git clone --depth 1 --branch V11.2.0 https://github.com/FreeRTOS/FreeRTOS-Kernel.git \
   target/fr8029d-freertos/kernel
-cargo build --locked --release --manifest-path firmware/fr8029d-bringup/Cargo.toml \
-  --target thumbv8m.main-none-eabi --features ble-gatt-freertos \
-  --target-dir target/fr8029d-freertos/build --bin fr8029d-ble-adv
+sh firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-freertos --target-dir target/fr8029d-freertos/build
 python3 firmware/fr8029d-bringup/tools/gatt_notify_memory.py pack \
   target/fr8029d-freertos/build/thumbv8m.main-none-eabi/release/fr8029d-ble-adv \
   target/fr8029d-freertos/rtos-trial.tcl
@@ -634,8 +631,7 @@ ROM 搬运后，裸机和 FreeRTOS 的 GATT XIP 应用都在启动 BLE 或调度
 
 ```sh
 export FR29_OTA_IMAGE=/absolute/path/to/approved-next-app.bin
-cargo build --release --locked --offline --target thumbv8m.main-none-eabi \
-  --bin fr8029d-ble-adv --features ble-gatt-ota
+sh build-radio.sh --offline --features ble-gatt-ota
 ```
 
 原始应用从向量表开始，包含 SRAM 初始化段。整片备份、ELF 或带启动头的全片刷机文件不能直接作为载荷。FreeRTOS 构建沿用现有 `FREERTOS_KERNEL_DIR`。支持续传的标准事件驱动 OTA 镜像链接上限为裸机 70 KiB + 320 B，FreeRTOS 74 KiB。FreeRTOS OTA 维护版为 BLE 任务预留 19 KiB 栈。
@@ -676,10 +672,8 @@ cargo build --release --locked --offline --target thumbv8m.main-none-eabi \
 ```sh
 cargo build --locked --offline --release --target thumbv8m.main-none-eabi \
   --target-dir target/boot-v2 --features boot-supervisor --bin fr8029d-boot
-cargo build --locked --offline --release --target thumbv8m.main-none-eabi \
-  --target-dir target/slot-a --features boot-slot-a --bin fr8029d-ble-adv
-cargo build --locked --offline --release --target thumbv8m.main-none-eabi \
-  --target-dir target/slot-b --features boot-slot-b --bin fr8029d-ble-adv
+sh build-radio.sh --offline --target-dir target/slot-a --features boot-slot-a
+sh build-radio.sh --offline --target-dir target/slot-b --features boot-slot-b
 python3 tools/pack_boot_v2.py backup.bin \
   target/boot-v2/thumbv8m.main-none-eabi/release/fr8029d-boot \
   target/slot-a/thumbv8m.main-none-eabi/release/fr8029d-ble-adv layout-v2.bin \
@@ -703,9 +697,7 @@ python3 tools/pack_boot_v2.py backup.bin \
 ```sh
 next="$PWD/target/slot-b/thumbv8m.main-none-eabi/release/fr8029d-ble-adv"
 export FR29_OTA_DEVICE_ID='<此板标签上的 16 位十六进制编号>'
-FR29_OTA_AB_ELF="$next" cargo build --locked --offline --release \
-  --target thumbv8m.main-none-eabi --target-dir target/slot-a-ota \
-  --features boot-slot-a,ble-gatt-ota-ab --bin fr8029d-ble-adv
+FR29_OTA_AB_ELF="$next" sh build-radio.sh --offline --target-dir target/slot-a-ota --features boot-slot-a,ble-gatt-ota-ab
 python3 tools/pack_boot_v2.py ota-payload b "$next" > slot-b-ota.bin
 ```
 
@@ -1019,10 +1011,8 @@ TIMER0 的时钟选择、单次启动、停机和确认中断，以及 PMU 字�
 在固件目录使用以下构建，FreeRTOS 可为任一组合追加 `ble-gatt-freertos` 并使用 M2 固定的内核。
 
 ```sh
-cargo build --locked --offline --release --target thumbv8m.main-none-eabi \
-  --bin fr8029d-ble-adv --features touchkey-feedback,ble-gatt-board,ble-gatt-mac-probe
-cargo build --locked --offline --release --target thumbv8m.main-none-eabi \
-  --bin fr8029d-ble-adv --features touchkey-feedback,ble-gatt-xip-compact
+sh build-radio.sh --offline --features touchkey-feedback,ble-gatt-board,ble-gatt-mac-probe
+sh build-radio.sh --offline --features touchkey-feedback,ble-gatt-xip-compact
 ```
 
 TouchKey 固件需要 `ble-gatt-board` 入口。上述 SRAM 配置显式启用它，Flash 和 FreeRTOS 配置会自动引入。构建前会拒绝纯广播探针和以下超预算组合。
@@ -1069,8 +1059,7 @@ TouchKey 固件需要 `ble-gatt-board` 入口。上述 SRAM 配置显式启用�
 从固件目录构建短包 SRAM 探针。FreeRTOS 用 `ble-gatt-freertos` 替换 `ble-gatt-board`。构建 Flash 版时，裸机用 `m4-peripherals,ble-gatt-xip-compact`，FreeRTOS 再追加 `ble-gatt-freertos`。M4 的长包构建使用 Flash 布局。
 
 ```sh
-cargo build --locked --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-adv \
-  --features m4-peripherals,ble-gatt-board,ble-gatt-mac-probe
+sh build-radio.sh --features m4-peripherals,ble-gatt-board,ble-gatt-mac-probe
 ```
 
 使用原有回显特征值发带响应写入，并订阅 Notify。单字节 `AF` 请求返回 `AF`、按键掩码、滑条位置、圆盘位置、蜂鸣器状态、扫描初始化标志，再跟一个小端 32 位短鸣次数。位置为 `255` 表示释放。模拟采集命令使用 `AE op`，其中 1 启动，2 查看下一批，3 停止，5 查询。批次包含首个序号和最多五个 16 位样本。收到后发送 `AE 06 <首序号 LE u32> <个数 u8>` 确认，设备才移除已收到且仍在缓冲中的样本。状态报告采样数、入队数、覆盖数和错过的采样时隙。其他写入沿用原样回显。
@@ -1100,8 +1089,8 @@ PA0/PA1 与原生 USB OTG 共用，启用探针前断开原生 USB 数据连接�
 从本目录构建裸机和 FreeRTOS 的 Flash 探针。
 
 ```sh
-cargo build --locked --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-adv --features i2c0-probe
-cargo build --locked --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-adv --features i2c0-probe,ble-gatt-freertos
+sh build-radio.sh --features i2c0-probe
+sh build-radio.sh --features i2c0-probe,ble-gatt-freertos
 ```
 
 开关默认关闭。探针在 BLE 调度启动前尝试恢复总线，并对 BME280 的 `0x76`、`0x77` 地址读取

@@ -2,9 +2,11 @@
 from pathlib import Path
 import importlib.util
 import struct
+import sys
 import unittest
 
 SCRIPT = Path(__file__).parents[1] / "check_memory.py"
+sys.path.insert(0, str(SCRIPT.resolve().parent))
 SPEC = importlib.util.spec_from_file_location("memory", SCRIPT) if SCRIPT.exists() else None
 MODULE = importlib.util.module_from_spec(SPEC) if SPEC else None
 if SPEC:

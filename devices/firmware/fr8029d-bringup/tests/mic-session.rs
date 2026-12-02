@@ -129,9 +129,10 @@ fn ring_wrap_decimation_and_deferred_save_across_stop() {
         let packet = command(2, 0);
         assert_eq!(count(&packet, 4), sequence);
         assert_eq!(u32::from(packet[3]), (36 - sequence).min(5));
-        for sample in packet[10..].chunks_exact(2).take(usize::from(packet[3])) {
+        let (samples, _) = packet[10..].as_chunks::<2>();
+        for &sample in samples.iter().take(usize::from(packet[3])) {
             assert_eq!(
-                u32::from(u16::from_le_bytes([sample[0], sample[1]])),
+                u32::from(u16::from_le_bytes(sample)),
                 sequence * 2
             );
             sequence += 1;

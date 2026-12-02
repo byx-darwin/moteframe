@@ -364,7 +364,7 @@ UI 继续使用现有 ResourceKey/Metadata/View；不可变目录与可变 reade
 
 ## 本地开发
 
-需要已安装的 Rust 1.96.0（rustfmt、Clippy、`thumbv8m.main-none-eabi` target）、Python 3.9+、Make。
+仓库固定 Rust 1.100.1，编译需要 rustfmt、Clippy、`thumbv8m.main-none-eabi` target、Python 3.9+ 和 Make。公共库、设备组件、固件和独立示例的最低 Rust 版本均为 1.100.1。[固件大小与栈预留对照](docs/rust-1.100.1-evaluation.md)
 第一次准备依赖可显式运行 `cargo fetch --locked`。已有依赖后，回归命令均离线执行。
 
 ```sh

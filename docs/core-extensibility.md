@@ -71,7 +71,7 @@ ReadAt 保留 u32 容量／偏移。读取前验证整个范围；长度转换�
 最终链接使用 fat LTO 与同一链接脚本。输入为运行时 seed，所有传输／错误／清理进入可观察校验值。
 以同一探针在原提交 `8727225c79ffe8d993a1efc4419f42122ae365f1` 和候选源码上重建旧路径。
 当前的 `make core-compat` 使用 Cortex-M33，沿用该原提交和固定工作量重测冻结基线。
-专用 SPI 和共享 SPI 的当前基线 Flash 分别为 1,362 B 和 1,638 B，局部帧为 160 B 和 176 B。
+专用 SPI 和共享 SPI 的当前基线 Flash 分别为 1,350 B 和 1,672 B，局部帧为 160 B 和 176 B。
 
 字节数如下；Flash 为 text＋只读分配段＋data 初值，本组 data/bss 均为 0。
 
@@ -155,7 +155,7 @@ lock/probe/linker 摘要、全部 workspace manifest 与影响编译的 Cargo �
 可选重现原参考时，将上述原提交用 git archive 解出到一个本地忽略目录，再运行：
 
 ```sh
-RUSTUP_TOOLCHAIN=1.96.0 python3 scripts/check_core_compatibility.py \
+RUSTUP_TOOLCHAIN=1.100.1 python3 scripts/check_core_compatibility.py \
   --baseline-root target/core-extensibility-implementation/baseline-source
 ```
 

@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 
+from cargo_artifacts import target_libraries
+
 from check_core_compatibility import (ROOT, TARGET, SEEDS, LINKER, context,
                                       fixed_environment, libraries, options, run, validate_case)
 from check_memory import read_layout, read_object
@@ -46,10 +48,7 @@ def build(target, folder):
     output = run(['cargo', 'build', '-p', 'moteframe-assets', '-p', 'moteframe-input', '-p', 'moteframe-storage',
                   '--lib', '--release', '--target', target, '--target-dir', str(folder),
                   '--offline', '--locked', '--message-format=json', *config])
-    for line in output.splitlines():
-        item = json.loads(line)
-        if item.get('reason') == 'compiler-artifact' and item['target']['name'] in wanted:
-            libs[item['target']['name']] = next(x for x in item['filenames'] if x.endswith('.rlib'))
+    libs.update(target_libraries(output, target))
     if not wanted <= set(libs):
         raise ValueError('missing actual asset/input/storage libraries')
     return libs

@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cargo_artifacts import target_libraries
 from check_core_compatibility import (ROOT, TARGET, SEEDS, LINKER, context, digest,
                                       fixed_environment, libraries, options, run)
 from check_memory import read_layout, read_object
@@ -17,7 +18,7 @@ from check_build_context import validate_context
 OUT = ROOT / 'target/i2c-extensibility/consumers'
 PROBE = ROOT / 'scripts/probes/i2c_compat.rs'
 REFERENCE = ROOT / 'scripts/i2c-compatibility-baseline.json'
-REFERENCE_SHA256 = 'fee9a7cda47764ef29ca5b05b5c068e317c18e9f102d386ee9ebd9b6098e077c'
+REFERENCE_SHA256 = 'a3fde29889da2ffbfb8ca3ed9fa4dda5566b831a8dc122294934733fef03ae34'
 SOURCE_SHA256 = 'a1bac9c7682f31c017dd67da2bdd8c13fbace4aa78fd352f462f40b5fc8ea2a7'
 SOURCE = ROOT / 'crates/moteframe-i2c/src/lib.rs'
 MODES = {'legacy': 'exercise', 'normal': 'exercise_normal', 'checked': 'exercise_checked', 'recover': 'exercise_recover'}
@@ -74,10 +75,7 @@ def build(target, folder):
     config = [arg for k, v in settings.items() for arg in ['--config', f'profile.release.{k}={v}']]
     output = run(['cargo', 'build', '-p', 'moteframe-i2c', '--lib', '--release', '--target', target,
                   '--offline', '--locked', '--target-dir', str(folder), '--message-format=json', *config])
-    for line in output.splitlines():
-        item = json.loads(line)
-        if item.get('reason') == 'compiler-artifact' and item['target']['name'] == 'moteframe_i2c':
-            libs['moteframe_i2c'] = next(x for x in item['filenames'] if x.endswith('.rlib'))
+    libs.update(target_libraries(output, target))
     if 'moteframe_i2c' not in libs:
         raise ValueError('missing real I2C library')
     return libs

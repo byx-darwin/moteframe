@@ -217,5 +217,5 @@ fn test_should_stop_stream_at_first_display_failure() {
     let result = StreamTarget::new(&mut screen)
         .draw_iter((0..40).map(|x| Pixel(Point::new(x, 0), Rgb565::RED)));
     assert_eq!(result, Err("transport"));
-    assert!(screen.writes.is_empty());
+    assert_eq!(screen.writes.len(), 0);
 }

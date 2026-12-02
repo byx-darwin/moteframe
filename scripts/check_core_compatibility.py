@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from cargo_artifacts import library_flags, target_libraries
+
 from check_memory import TARGET, read_layout, read_object
 from check_ui_configuration import validate_build
 from check_ui_memory import linked_sections
@@ -16,7 +18,7 @@ from check_build_context import validate_context
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'target/core-extensibility-implementation/consumers'
 REFERENCE = ROOT / 'scripts/core-compatibility-baseline.json'
-REFERENCE_SHA256 = 'e892813a7e6f8f5a16e4c92d6459ead9d1810d291b9682f74e05962faa817336'
+REFERENCE_SHA256 = '14d0864f96b837e27535478d62c098ef55bb6e70fe2243de965ed4563774d3ca'
 PROBE = ROOT / 'scripts/probes/core_compat.rs'
 REVISION = '8727225c79ffe8d993a1efc4419f42122ae365f1'
 PROFILE = 'opt-level=s;codegen-units=1;panic=abort;fat-LTO;debug=0;strip=none;overflow-checks=false;debug-assertions=false;incremental=false;fixed-linker;no-layout-statics'
@@ -221,12 +223,8 @@ def libraries(root, target, folder):
     output = run(['cargo', 'build', '-p', 'moteframe-core', '-p', 'moteframe-display', '--lib',
                   '--release', '--target', target, '--offline', '--locked', '--message-format=json',
                   '--target-dir', str(folder), *config], cwd=root)
-    result = {}
-    for line in output.splitlines():
-        item = json.loads(line)
-        if item.get('reason') == 'compiler-artifact' and item['target']['name'] in {'moteframe_core', 'moteframe_display', 'embedded_hal'}:
-            result[item['target']['name']] = next(x for x in item['filenames'] if x.endswith('.rlib'))
-    if set(result) != {'moteframe_core', 'moteframe_display', 'embedded_hal'}:
+    result = target_libraries(output, target)
+    if not {'moteframe_core', 'moteframe_display', 'embedded_hal'} <= result.keys():
         raise ValueError('missing actual core/display/HAL libraries')
     return result
 
@@ -235,10 +233,7 @@ def options(target, libs, cfg):
     args = ['--edition=2024', '--target', target, '-Copt-level=s', '-Ccodegen-units=1',
             '-Cpanic=abort', '-Cembed-bitcode=yes', '-Cdebuginfo=0', '-Cstrip=none',
             '-Cdebug-assertions=no', '-Coverflow-checks=no']
-    for name, path in libs.items():
-        args += ['--extern', name + '=' + path]
-    deps = Path(libs['moteframe_core']).parent
-    args += ['-L', 'dependency=' + str(deps), '-L', 'dependency=' + str(deps / 'deps')]
+    args += library_flags(libs)
     for flag in ['core_hal', 'core_borrowed', 'core_shared', 'core_recover', 'core_large', 'core_layout']:
         args += ['--check-cfg', 'cfg(' + flag + ')']
     for flag in cfg:

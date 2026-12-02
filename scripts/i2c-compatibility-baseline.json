@@ -21,8 +21,8 @@
       "sections": {
         ".bss": 0,
         ".data": 0,
-        ".rodata": 36,
-        ".text": 1194
+        ".rodata": 21,
+        ".text": 1186
       }
     }
   },
@@ -37,7 +37,7 @@
       },
       "nontransport_configs_sha256": []
     },
-    "compiler": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+    "compiler": "rustc 1.100.1 (20ddd0171 2026-11-25)",
     "linker_sha256": "8633cf185e2c3829e2951927c794eb884528f794639281b24476a9a56d4960d6",
     "lock_sha256": "a2adbb726e5202257b953f260711876397dad932e2636ce557a43d928b9fb628",
     "probe_sha256": "d5a6f60f464ce6116407760a58a4e0d34452a8e424a9a98a7c51e3b169888a7a",

@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 
+from cargo_artifacts import target_libraries
+
 from check_core_compatibility import (ROOT, TARGET, SEEDS, LINKER, context, fixed_environment,
                                       libraries, options, run)
 from check_memory import read_layout, read_object
@@ -45,10 +47,7 @@ def build(target, folder):
     config = [arg for key, value in settings.items() for arg in ['--config', f'profile.release.{key}={value}']]
     output = run(['cargo', 'build', '-p', 'moteframe-storage', '-p', 'moteframe-ble', '--lib', '--release',
                   '--target', target, '--target-dir', str(folder), '--offline', '--locked', '--message-format=json', *config])
-    for line in output.splitlines():
-        item = json.loads(line)
-        if item.get('reason') == 'compiler-artifact' and item['target']['name'] in {'moteframe_storage', 'moteframe_ble'}:
-            libs[item['target']['name']] = next(x for x in item['filenames'] if x.endswith('.rlib'))
+    libs.update(target_libraries(output, target))
     if not {'moteframe_storage', 'moteframe_ble'} <= set(libs):
         raise ValueError('missing actual new module libraries')
     return libs

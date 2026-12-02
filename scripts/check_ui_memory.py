@@ -8,6 +8,8 @@ import subprocess
 from check_memory import TARGET, read_layout, read_object
 from check_ui_configuration import effective
 
+from cargo_artifacts import library_flags, target_libraries
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'target/ui-config-implementation/memory'
 BASE_NAMES = {'MF_'+n for n in ['SETTINGS_565','SETTINGS_888','SETTINGS_GRAY','SETTINGS_BINARY','STATE','CONTEXT','RESOURCE_KEY','RESOURCE_META','RESOURCE_VIEW','RUN_8','RUN_32','WORKSPACE']}
@@ -57,17 +59,10 @@ def main():
         flags=['--no-default-features']+(['--features',','.join(features)] if features else [])
         host=json.loads(run(['cargo','run','-p','moteframe-ui','--example','config_memory','--offline','--locked',*flags]))
         artifacts=run(['cargo','build','-p','moteframe-ui','--lib','--release','--target',TARGET,'--offline','--locked','--message-format=json',*flags])
-        libraries={}
-        for line in artifacts.splitlines():
-            record=json.loads(line)
-            if record.get('reason')=='compiler-artifact' and record['target']['name'] in {'moteframe_ui','moteframe_core'}:
-                libraries[record['target']['name']]=next(f for f in record['filenames'] if f.endswith('.rlib'))
-        if len(libraries)!=2:
+        libraries=target_libraries(artifacts,TARGET)
+        if not {'moteframe_ui','moteframe_core'} <= libraries.keys():
             raise ValueError('missing libraries')
-        deps=Path(libraries['moteframe_ui']).parent
-        common=['--edition=2024','--target',TARGET,'-Copt-level=s','-Cpanic=abort','-Cembed-bitcode=yes','-L','dependency='+str(deps),'-L','dependency='+str(deps/'deps')]
-        for library,path in libraries.items():
-            common+=['--extern',library+'='+path]
+        common=['--edition=2024','--target',TARGET,'-Copt-level=s','-Cpanic=abort','-Cembed-bitcode=yes',*library_flags(libraries)]
         cfg=[]
         for feature in sorted(effective(features)):
             cfg+=['--cfg',f'feature="{feature}"']

@@ -11,6 +11,8 @@ import subprocess
 import tarfile
 import tempfile
 
+from cargo_artifacts import library_flags, target_libraries
+
 TARGET = "thumbv8m.main-none-eabi"
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = {"MF_" + name for name in [
@@ -96,14 +98,8 @@ def run(arguments, cwd=ROOT, env=None):
 def build_libraries(root):
     output = run(["cargo", "build", "--workspace", "--lib", "--release", "--target", TARGET,
                   "--offline", "--locked", "--message-format=json"], cwd=root)
-    libraries = {}
-    for line in output.splitlines():
-        record = json.loads(line)
-        if record.get("reason") == "compiler-artifact":
-            name = record["target"]["name"]
-            if name in {"moteframe_core", "moteframe_ui", "moteframe_display"}:
-                libraries[name] = next(path for path in record["filenames"] if path.endswith(".rlib"))
-    if len(libraries) != 3:
+    libraries = target_libraries(output, TARGET)
+    if not {"moteframe_core", "moteframe_ui", "moteframe_display"} <= libraries.keys():
         raise ValueError("missing ARM library artifacts")
     return libraries
 
@@ -113,10 +109,7 @@ def compile_probe(source, libraries, destination, rgb565_only):
                  "--edition=2024", "--target", TARGET, "-Copt-level=s", "-Cpanic=abort",
                  "-Zemit-stack-sizes", "--check-cfg", "cfg(rgb565_only)",
                  "--emit", f"llvm-ir={destination}.ll,obj={destination}.o"]
-    for name, path in libraries.items():
-        arguments += ["--extern", name + "=" + path]
-    directory = Path(next(iter(libraries.values()))).parent
-    arguments += ["-L", "dependency=" + str(directory), "-L", "dependency=" + str(directory / "deps")]
+    arguments += library_flags(libraries)
     if rgb565_only:
         arguments += ["--cfg", "rgb565_only"]
     # Only the diagnostic rustc invocation unlocks frame metadata. Runtime crates

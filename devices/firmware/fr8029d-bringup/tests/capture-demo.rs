@@ -75,8 +75,9 @@ fn retains_latest_samples_while_the_client_is_absent_and_drains_after_stop() {
         assert_eq!(count(&packet, 4), u32::from(sequence));
         assert_eq!(u16::from(packet[3]), (40 - sequence).min(5));
         assert_eq!(acknowledge(&capture, u32::from(sequence), packet[3])[2], 0);
-        for sample in packet[10..].chunks_exact(2).take(usize::from(packet[3])) {
-            assert_eq!(u16::from_le_bytes([sample[0], sample[1]]), sequence);
+        let (samples, _) = packet[10..].as_chunks::<2>();
+        for &sample in samples.iter().take(usize::from(packet[3])) {
+            assert_eq!(u16::from_le_bytes(sample), sequence);
             sequence += 1;
         }
     }

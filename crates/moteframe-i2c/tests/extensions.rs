@@ -84,7 +84,7 @@ fn zero_budget_retains_owned_pins_and_captured_delay_without_io() {
         panic!("zero budget accepted")
     };
     // Neither GPIO nor the capturing closure implements Debug.
-    assert!(!format!("{failure:?}").is_empty());
+    assert_ne!(format!("{failure:?}"), "");
     assert_eq!(failure.error(), &I2cError::Invalid);
     let (reason, clock, data, mut delay) = failure.into_parts();
     assert_eq!(reason, I2cError::Invalid);

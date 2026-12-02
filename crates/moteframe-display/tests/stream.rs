@@ -100,7 +100,7 @@ fn test_should_reject_bad_rectangle_or_length_before_io() {
             .write(Rect::new(0, 0, 2, 1), &[Rgb565::from(RawU16::new(0))])
             .is_err()
     );
-    assert!(display.into_bus().commands.is_empty());
+    assert_eq!(display.into_bus().commands.len(), 0);
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn test_should_check_physical_offset_overflow() {
             .write(Rect::new(1, 0, 1, 1), &[Rgb565::from(RawU16::new(0))])
             .is_err()
     );
-    assert!(display.into_bus().commands.is_empty());
+    assert_eq!(display.into_bus().commands.len(), 0);
 }
 
 #[test]

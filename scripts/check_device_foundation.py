@@ -8,6 +8,8 @@ import re
 import subprocess
 import sys
 
+from cargo_artifacts import target_libraries
+
 from check_boundary import RESOLVED_UPSTREAM, REGISTRY, RUST_FILES
 from check_core_compatibility import (ROOT, TARGET, SEEDS, LINKER, PROFILE, fixed_environment,
                                       options, run, validate_case, build_configuration)
@@ -149,12 +151,7 @@ def build(target,small):
     output=run(['cargo','build','--manifest-path',str(MANIFEST),'--lib','--release','--target',target,
                 '--target-dir',str(folder),'--offline','--locked','--message-format=json',*config,
                 *(['--features','small-memory'] if small else [])])
-    libs={}
-    for line in output.splitlines():
-        item=json.loads(line)
-        if item.get('reason')=='compiler-artifact':
-            paths=[p for p in item['filenames'] if p.endswith('.rlib')]
-            if paths:libs[item['target']['name']]=paths[0]
+    libs=target_libraries(output,target)
     if not {'moteframe_core','moteframe_ui','moteframe_device_foundation'}<=set(libs):
         raise ValueError('missing actual compiled composition libraries')
     return libs

@@ -50,7 +50,7 @@
         ".bss": 0,
         ".data": 0,
         ".rodata": 16,
-        ".text": 1346
+        ".text": 1334
       }
     },
     "shared": {
@@ -88,7 +88,7 @@
         ".bss": 0,
         ".data": 0,
         ".rodata": 16,
-        ".text": 1622
+        ".text": 1656
       }
     }
   },
@@ -103,7 +103,7 @@
       },
       "nontransport_configs_sha256": []
     },
-    "compiler": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+    "compiler": "rustc 1.100.1 (20ddd0171 2026-11-25)",
     "linker_sha256": "8633cf185e2c3829e2951927c794eb884528f794639281b24476a9a56d4960d6",
     "lock_sha256": "a2adbb726e5202257b953f260711876397dad932e2636ce557a43d928b9fb628",
     "probe_sha256": "9536c84159d06abee7dac7118584c15cef83e25dcc3cf80dbc5557b8fe11a431",

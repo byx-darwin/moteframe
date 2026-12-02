@@ -39,7 +39,7 @@ ROOT_FILES = {
     "Cargo.lock", "Makefile", "rust-toolchain.toml", "deny.toml", "README.md",
     "CONTRIBUTING.md", "LICENSE", "NOTICE", "NOTICE.md",
     ".github/workflows/check.yml",
-    "docs/progress.md", "docs/verification.md",
+    "docs/progress.md", "docs/verification.md", "docs/rust-1.100.1-evaluation.md",
     "docs/architecture/hardware-support.md",
     "devices/chips/freqchip/README.md", "devices/boards/fr8029d-evb/README.md",
     "docs/plans/2026-11-02-foundation-extraction.md", "specs/foundation-extraction.md",
@@ -65,7 +65,7 @@ ROOT_FILES = {
 }
 SCRIPTS = {
     "scripts/check_boundary.py", "scripts/commit_message.py", "scripts/check_example.py",
-    "scripts/check_packages.py", "scripts/tests/test_boundary.py",
+    "scripts/cargo_artifacts.py", "scripts/check_packages.py", "scripts/tests/test_boundary.py",
     "scripts/tests/test_commit_message.py", "scripts/tests/test_example.py",
     "scripts/tests/test_packages.py",
     "scripts/check_memory.py", "scripts/tests/test_memory.py", "scripts/check_ui_configuration.py", "scripts/check_ui_memory.py", "scripts/tests/test_ui_memory.py", "scripts/tests/test_ui_configuration.py",

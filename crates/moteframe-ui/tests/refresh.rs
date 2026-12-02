@@ -235,7 +235,7 @@ fn test_should_keep_dirty_region_on_scene_failure() {
         ),
         Err(RefreshError::Scene("scene"))
     );
-    assert!(screen.writes.is_empty());
+    assert_eq!(screen.writes.len(), 0);
     assert_eq!(dirty.pending(), Some(Rect::new(0, 0, 2, 1)));
 }
 
@@ -259,7 +259,7 @@ fn test_should_reject_empty_scratch_and_geometry_changes_before_drawing() {
         ),
         Err(RefreshError::DimensionsChanged)
     );
-    assert!(screen.writes.is_empty());
+    assert_eq!(screen.writes.len(), 0);
     assert_eq!(dirty.pending(), Some(Rect::new(0, 0, 2, 1)));
 }
 
@@ -274,7 +274,7 @@ fn test_should_skip_scene_and_io_when_nothing_is_dirty() {
     });
     assert_eq!(result, Ok(()));
     assert!(!called);
-    assert!(screen.writes.is_empty());
+    assert_eq!(screen.writes.len(), 0);
 }
 
 #[test]

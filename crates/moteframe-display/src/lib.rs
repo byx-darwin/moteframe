@@ -109,12 +109,12 @@ impl<B: DisplayBus> DcsDisplay<B> {
             self.bus.command(0x2b, &[y0, y1, y2, y3])?;
         }
         self.bus.command(0x2c, &[])?;
-        let mut buffer = [0; 64];
-        for chunk in pixels.chunks(32) {
-            for (destination, pixel) in buffer.chunks_exact_mut(2).zip(chunk) {
-                destination.copy_from_slice(&pixel.into_storage().to_be_bytes());
+        let mut buffer = [[0; 2]; 32];
+        for chunk in pixels.chunks(buffer.len()) {
+            for (destination, pixel) in buffer.iter_mut().zip(chunk) {
+                *destination = pixel.into_storage().to_be_bytes();
             }
-            self.bus.pixels(&buffer[..chunk.len() * 2])?;
+            self.bus.pixels(buffer[..chunk.len()].as_flattened())?;
         }
         self.window = Some(rectangle);
         Ok(())
