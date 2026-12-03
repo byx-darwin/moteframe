@@ -119,7 +119,7 @@ fn failed_open_preserves_queued_window_and_expiry_purges_only_history() -> Resul
         write(&mut ep, &mut board, &mut auth, &open)?[2],
         Status::Unavailable as u8
     );
-    assert!(board.dropped.is_empty());
+    assert_eq!(board.dropped.len(), 0);
     board.busy = false;
     assert!(ep.next_history(&mut board, |v| {
         assert_eq!(v[..2], [4, 0x81]);

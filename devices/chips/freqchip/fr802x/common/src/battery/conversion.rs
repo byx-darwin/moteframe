@@ -1,4 +1,10 @@
-use super::Error;
+use super::{AdcError, Error};
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Input {
+    Battery,
+    Pc1,
+}
 
 trait Bus {
     fn read(&mut self, at: usize) -> u32;
@@ -20,53 +26,86 @@ fn update(bus: &mut impl Bus, at: usize, mask: u32, bits: u32) -> u32 {
 // Exclusive ownership of the converter, clock and analog domain is required
 // throughout; restore the previous bridge/leaf gates in reverse order.
 fn sample(bus: &mut impl Bus, polls: u32) -> Result<u16, Error> {
+    sample_input(bus, polls, Input::Battery).map_err(|e| {
+        if e.restore_uncertain {
+            Error::Restore
+        } else {
+            e.first
+        }
+    })
+}
+
+fn sample_input(bus: &mut impl Bus, polls: u32, input: Input) -> Result<u16, AdcError> {
     let bridge = update(bus, SYS + 0xc, 1 << 6, 1 << 6);
     let serial = update(bus, SYS + 0x14, 8, 8);
     let gates = update(bus, SYS + 0x24, 3 << 14, 3 << 14);
     let result =
         if bus.read(ADC) & 3 != 0 || bus.read(ADC + 0x4c) & 0x100 != 0 || bus.read(ADC + 0x54) != 0
         {
-            Err(Error::Busy)
+            Err(AdcError {
+                first: Error::Busy,
+                restore_uncertain: false,
+            })
         } else {
-            with_power(bus, polls)
+            with_power(bus, polls, input)
         };
     update(bus, SYS + 0x24, 3 << 14, gates);
     // On an uncertain PMU transaction leave its clock on for recovery.
-    if result != Err(Error::Restore) {
+    if !result.as_ref().is_err_and(|e| e.restore_uncertain) {
         update(bus, SYS + 0x14, 8, serial);
     }
     update(bus, SYS + 0xc, 1 << 6, bridge);
     result
 }
 
-fn with_power(bus: &mut impl Bus, polls: u32) -> Result<u16, Error> {
-    let p0 = bus.pmu(0xee, None).ok_or(Error::Restore)?;
-    let p1 = bus.pmu(0xef, None).ok_or(Error::Restore)?;
+fn with_power(bus: &mut impl Bus, polls: u32, input: Input) -> Result<u16, AdcError> {
+    let unreadable = AdcError {
+        first: Error::Restore,
+        restore_uncertain: true,
+    };
+    let p0 = bus.pmu(0xee, None).ok_or(unreadable)?;
+    let p1 = bus.pmu(0xef, None).ok_or(unreadable)?;
     // SARADC, shared bias, ASP and VBAT sensor; leave other analog rails intact.
     let result = if bus.pmu(0xee, Some((p0 & !0x10) | 1)).is_some()
-        && bus.pmu(0xef, Some(p1 | 0x8b)).is_some()
+        && bus
+            .pmu(
+                0xef,
+                Some(p1 | if input == Input::Battery { 0x8b } else { 0x89 }),
+            )
+            .is_some()
     {
-        convert(bus, polls)
+        convert(bus, polls, input)
     } else {
         Err(Error::Timeout)
     };
     let r1 = bus.pmu(0xef, Some(p1)).is_some() && bus.pmu(0xef, None) == Some(p1);
     let r0 = bus.pmu(0xee, Some(p0)).is_some() && bus.pmu(0xee, None) == Some(p0);
     if r1 && r0 {
-        result
+        result.map_err(|first| AdcError {
+            first,
+            restore_uncertain: false,
+        })
     } else {
-        Err(Error::Restore)
+        Err(AdcError {
+            first: result.err().unwrap_or(Error::Restore),
+            restore_uncertain: true,
+        })
     }
 }
 
-fn convert(bus: &mut impl Bus, polls: u32) -> Result<u16, Error> {
+fn convert(bus: &mut impl Bus, polls: u32, input: Input) -> Result<u16, Error> {
     let sel = update(bus, SYS + 0x18, 1 << 20, 0);
     let div = update(bus, SYS + 0x20, 15 << 8, 0);
     bus.settle(); // Allow the newly powered analog rails to stabilize before enabling pads.
-    let analog = update(bus, ASP + 4, 0x162, 0x42); // pads, VBAT sensor; power on
+    let analog = update(
+        bus,
+        ASP + 4,
+        0x162,
+        if input == Input::Battery { 0x42 } else { 0x40 },
+    ); // pads, VBAT sensor; power on
     bus.settle();
     update(bus, ASP + 4, 1 << 8, 1 << 8);
-    let divider = update(bus, ASP + 0x28, 3 << 14, 0); // VBAT/4
+    let divider = (input == Input::Battery).then(|| update(bus, ASP + 0x28, 3 << 14, 0)); // VBAT/4
     let reference = update(bus, ASP + 0x4c, 7 << 8, 0); // IOLDO
     let cycles = update(bus, ASP + 0x50, 15 << 4, 15 << 4);
     let control = bus.read(ADC);
@@ -80,7 +119,15 @@ fn convert(bus: &mut impl Bus, polls: u32) -> Result<u16, Error> {
         bus.write(ADC + 4, 0x0c); // slot 0 only, FIFO bound to slot 0
         bus.write(ADC + 8, 0);
         bus.write(ADC + 0xc, 0xff0c);
-        bus.write(ADC + 0x64, 0x1f1f); // single-ended VBATP in both mux fields
+        // Single-ended input is selected in both mux fields (SDK v0.3.6 driver_saradc).
+        bus.write(
+            ADC + 0x64,
+            if input == Input::Battery {
+                0x1f1f
+            } else {
+                0x1313
+            },
+        );
         bus.write(ADC + 0x58, 0);
         bus.write(ADC + 0x5c, 1 << 5);
         if bus.read(ADC + 0x54) != 0 {
@@ -109,7 +156,9 @@ fn convert(bus: &mut impl Bus, polls: u32) -> Result<u16, Error> {
     bus.write(ADC, control & !3);
     update(bus, ASP + 0x50, 15 << 4, cycles);
     update(bus, ASP + 0x4c, 7 << 8, reference);
-    update(bus, ASP + 0x28, 3 << 14, divider);
+    if let Some(divider) = divider {
+        update(bus, ASP + 0x28, 3 << 14, divider);
+    }
     update(bus, ASP + 4, 0x162, analog);
     update(bus, SYS + 0x20, 15 << 8, div);
     update(bus, SYS + 0x18, 1 << 20, sel);
@@ -157,6 +206,18 @@ pub unsafe fn read_raw() -> Result<u16, Error> {
     sample(&mut Hardware, 16384)
 }
 
+/// Read one unsigned external PC1 sample without enabling the internal VBAT sensor.
+/// ADC_CH_MAP_PORTC_1 is 19 in the FR802x SDK v0.3.6 SARADC channel enumeration.
+/// # Safety
+/// Meet every clock, power and exclusive-converter condition of read_raw. PC1 must be
+/// bonded, high impedance, analog-safe, its digital input disabled and its source settled.
+/// # Errors
+/// Returns the first failed operation and whether the analog domain needs recovery.
+#[cfg(target_arch = "arm")]
+pub unsafe fn read_pc1() -> Result<u16, AdcError> {
+    sample_input(&mut Hardware, 16384, Input::Pc1)
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -168,6 +229,7 @@ mod tests {
         regs: BTreeMap<usize, u32>,
         power: [u32; 2],
         completion: bool,
+        external: bool,
         restored: bool,
         fail_restore: bool,
     }
@@ -175,6 +237,13 @@ mod tests {
         fn read(&mut self, at: usize) -> u32 {
             let ctrl = *self.regs.get(&ADC).unwrap_or(&0);
             if at == ADC + 0x54 && self.completion && ctrl & 1 != 0 {
+                if self.external {
+                    assert_eq!(self.regs[&(ADC + 0x64)], 0x1313);
+                    assert_eq!(self.regs[&(ASP + 4)] & 0x42, 0x40);
+                    assert_eq!(self.power[1] & 0x8b, 0x89);
+                    assert_eq!(self.regs[&(ASP + 0x28)] & 0xc000, 0xc000);
+                    return 1;
+                }
                 assert_eq!(self.regs[&(ADC + 0x64)], 0x1f1f);
                 assert_eq!(self.regs[&(ASP + 0x28)] & 0xc000, 0);
                 assert_eq!(self.regs[&(ASP + 4)] & 2, 2);
@@ -214,6 +283,21 @@ mod tests {
         assert_eq!(sample(&mut bus, 4), Ok(2048));
         assert_eq!(bus.power, [0x10, 0x40]);
         assert_eq!(bus.read(SYS + 0x24), 0);
+        assert_eq!(bus.read(ASP + 4), 0);
+    }
+
+    #[test]
+    fn external_pc1_uses_mux_19_without_powering_the_internal_battery_divider() {
+        let mut bus = Model {
+            completion: true,
+            external: true,
+            power: [0x10, 0x40],
+            ..Model::default()
+        };
+        bus.regs.insert(ASP + 0x28, 0xc000);
+        assert_eq!(sample_input(&mut bus, 4, Input::Pc1), Ok(2048));
+        assert_eq!(bus.power, [0x10, 0x40]);
+        assert_eq!(bus.read(ASP + 0x28), 0xc000);
         assert_eq!(bus.read(ASP + 4), 0);
     }
 

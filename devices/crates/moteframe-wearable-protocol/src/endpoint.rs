@@ -75,6 +75,8 @@ pub struct Endpoint {
     link: Link,
     history: HistorySession,
     raw: RawStream,
+    #[cfg(feature = "archive")]
+    archive: crate::archive::Archive,
 }
 impl Endpoint {
     /// Initially disconnected.
@@ -94,6 +96,10 @@ impl Endpoint {
         }
         self.raw = RawStream::default();
         self.history = HistorySession::new();
+        #[cfg(feature = "archive")]
+        {
+            self.archive = crate::archive::Archive::default();
+        }
         board.end_session();
     }
     /// Apply stack events before routing inbound or outbound frames.
@@ -258,5 +264,55 @@ impl Endpoint {
             .authorize_ota(value, self.link.capacity(), |id| {
                 board.permitted(id, Grant::Upgrade)
             })
+    }
+}
+
+#[cfg(feature = "archive")]
+impl Endpoint {
+    /// Cancel pending requests and a frozen view immediately when the owner
+    /// changes archive grants. No change to factory or base history subscriptions.
+    pub fn cancel_archive(&mut self) {
+        self.archive = crate::archive::Archive::default();
+    }
+
+    /// Discard the current accepted archive command when its ATT Read is rejected before
+    /// `archive_reply`. The command has not executed. The frozen view and a previously
+    /// delivered `ACK_SCOPE` remain available so the peer can re-request the operation.
+    pub fn discard_pending_archive_request(&mut self) {
+        self.archive.discard_pending_request();
+    }
+
+    /// Accept a write to the optional archive extension on this encrypted,
+    /// authenticated, subscribed link. Queue only its bounded request fields.
+    /// # Errors
+    /// Rejects insecure, busy, malformed or unauthorized requests before data access.
+    pub fn archive_request(
+        &mut self,
+        source: &impl crate::archive::Source,
+        raw: &[u8],
+    ) -> Result<(), Status> {
+        let who = self.session.installation().ok_or(Status::Unauthenticated)?;
+        if self.link.capacity() < 20 {
+            return Err(Status::Unavailable);
+        }
+        self.archive.request(source, who, raw)
+    }
+
+    /// Recheck the live grant, then hand at most one value directly to the current
+    /// ATT bearer. The callback must complete handoff synchronously; on backpressure
+    /// re-request the same operation. Discard the endpoint on physical handle reuse.
+    /// # Errors
+    /// Returns link, authorization or handoff failures; backend errors travel in replies.
+    pub fn archive_reply(
+        &mut self,
+        source: &mut impl crate::archive::Source,
+        send: impl FnOnce(&[u8]) -> Result<(), Status>,
+    ) -> Result<(), Status> {
+        let who = self.session.installation().ok_or(Status::Unauthenticated)?;
+        if self.link.capacity() < 20 {
+            return Err(Status::Unavailable);
+        }
+        self.archive
+            .reply(source, who, usize::from(self.link.capacity()), send)
     }
 }

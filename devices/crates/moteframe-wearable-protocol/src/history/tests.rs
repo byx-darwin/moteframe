@@ -134,10 +134,9 @@ fn batch_matches_published_ack_and_entire_event_then_eof() {
             73, 0, 0xf5
         ]
     );
-    assert!(
-        sent(&mut session, &mut backend, transport)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        sent(&mut session, &mut backend, transport).unwrap().len(),
+        0
     );
     let mut args = BATCH;
     args[0] = 3;
@@ -145,10 +144,9 @@ fn batch_matches_published_ack_and_entire_event_then_eof() {
         cmd(&mut session, &mut backend, transport, 4, &args).unwrap(),
         [0; 5]
     );
-    assert!(
-        sent(&mut session, &mut backend, transport)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        sent(&mut session, &mut backend, transport).unwrap().len(),
+        0
     );
 }
 
@@ -223,10 +221,9 @@ fn small_mtu_allows_single_and_replaces_fragment_offset() {
         &sent(&mut session, &mut backend, transport).unwrap()[6..11],
         &[16, 0, 16, 17, 18]
     );
-    assert!(
-        sent(&mut session, &mut backend, transport)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        sent(&mut session, &mut backend, transport).unwrap().len(),
+        0
     );
     assert_eq!(
         cmd(
@@ -267,10 +264,9 @@ fn generation_change_and_overwrite_prevent_pending_disclosure() {
         sent(&mut session, &mut backend, transport),
         Err(Status::Expired)
     );
-    assert!(
-        sent(&mut session, &mut backend, transport)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        sent(&mut session, &mut backend, transport).unwrap().len(),
+        0
     );
 }
 
@@ -306,10 +302,9 @@ fn failed_delivery_can_retry_reopened_query_clears_old_task() {
         &[2, 0, 0, 0, 0, 0, 0, 0, 0],
     )
     .unwrap();
-    assert!(
-        sent(&mut session, &mut backend, transport)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        sent(&mut session, &mut backend, transport).unwrap().len(),
+        0
     );
 }
 
@@ -336,10 +331,9 @@ fn rejected_link_or_unsubscribe_cannot_emit_stale_bytes() {
         sent(&mut session, &mut backend, off),
         Err(Status::Unavailable)
     );
-    assert!(
-        sent(&mut session, &mut backend, transport)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        sent(&mut session, &mut backend, transport).unwrap().len(),
+        0
     );
     cmd(&mut session, &mut backend, transport, 4, &BATCH).unwrap();
     assert_eq!(

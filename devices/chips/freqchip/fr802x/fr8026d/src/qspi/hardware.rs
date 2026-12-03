@@ -207,6 +207,10 @@ impl PartitionFlash<'_> {
     /// Rejects invalid geometry, protection or erased-byte readback.
     pub fn erase_sector(&mut self, offset: u32) -> Result<(), Error> {
         self.area.check_erase(offset)?;
+        self.erase_checked(offset)
+    }
+
+    fn erase_checked(&mut self, offset: u32) -> Result<(), Error> {
         let mut flash = self.bus.flash.borrow_mut();
         with_vectors(self.bus.vectors, || flash.erase_sector(offset))?;
         let mut chunk = [0; 32];
@@ -224,6 +228,11 @@ impl PartitionFlash<'_> {
     /// # Errors
     /// Rejects an invalid span, protection status or data readback.
     pub fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Error> {
+        self.check_program(offset, bytes)?;
+        self.program_checked(offset, bytes)
+    }
+
+    fn check_program(&self, offset: u32, bytes: &[u8]) -> Result<(), Error> {
         self.area.check_program(offset, bytes.len())?;
         let source = bytes.as_ptr() as usize;
         if source < self.bus.powered.start
@@ -233,6 +242,10 @@ impl PartitionFlash<'_> {
         {
             return Err(Error::Bounds);
         }
+        Ok(())
+    }
+
+    fn program_checked(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Error> {
         let mut flash = self.bus.flash.borrow_mut();
         with_vectors(self.bus.vectors, || flash.program(offset, bytes))?;
         let mut check = [0; 32];
@@ -270,4 +283,84 @@ fn with_vectors<T>(vectors: Option<u32>, run: impl FnOnce() -> T) -> T {
         asm!("dsb sy","isb sy","msr PRIMASK, {}",in(reg) mask,options(nostack,preserves_flags));
     }
     result
+}
+
+/// Exclusive access to an authorized, byte-readable XIP area. The controller owner remains
+/// mutably borrowed, excluding competing partition handles while any mapped bytes are live.
+#[derive(Debug)]
+pub struct MappedPartition<'a> {
+    partition: PartitionFlash<'a>,
+    readable: bool,
+}
+impl P25Q80 {
+    /// Lend the controller exclusively for a checked partition until the returned handle drops.
+    ///
+    /// # Safety
+    /// Meet the controller claim requirements, including SRAM command and vector residency.
+    /// Validate the board's physical ownership map. The XIP window must support coherent
+    /// normal-memory byte/slice reads, remain powered, and have no unaccounted writers or
+    /// cache aliases, including DMA, interrupts and debugger access, for the entire borrow.
+    ///
+    /// # Errors
+    /// Requires an idle controller and the expected device protection state.
+    pub unsafe fn mapped_partition(
+        &mut self,
+        area: Partition,
+    ) -> Result<MappedPartition<'_>, Error> {
+        with_vectors(self.vectors, || self.flash.get_mut().ready())?;
+        Ok(MappedPartition {
+            partition: PartitionFlash { bus: self, area },
+            readable: true,
+        })
+    }
+}
+impl MappedPartition<'_> {
+    /// Authorized physical offset range.
+    #[must_use]
+    pub const fn partition(&self) -> Partition {
+        self.partition.area
+    }
+
+    /// Borrow stable bytes until the next exclusive operation.
+    /// # Errors
+    /// Rejects an out-of-partition span and uncertain prior mutations.
+    pub fn view(&self, offset: u32, len: usize) -> Result<&[u8], Error> {
+        if !self.readable {
+            return Err(Error::Protection);
+        }
+        let span = self.partition.area.mapped_range(offset, len)?;
+        // SAFETY: exclusive controller borrow and the constructor's coherence requirements
+        // keep these initialized, readable NOR bytes stable for the returned borrow.
+        Ok(unsafe { core::slice::from_raw_parts(span.start as *const u8, len) })
+    }
+
+    /// Erase and verify one physical sector, with no simultaneous mapped reader.
+    /// # Errors
+    /// Report an invalid erase range without changing the handle. Invalidate the
+    /// handle if the erase or readback fails after validation.
+    pub fn erase_sector(&mut self, offset: u32) -> Result<(), Error> {
+        if !self.readable {
+            return Err(Error::Protection);
+        }
+        self.partition.area.check_erase(offset)?;
+        self.readable = false;
+        self.partition.erase_checked(offset)?;
+        self.readable = true;
+        Ok(())
+    }
+
+    /// Program and verify one page-bounded span from powered SRAM.
+    /// # Errors
+    /// Report an invalid range or SRAM source without changing the handle.
+    /// Invalidate the handle if the program or readback fails after validation.
+    pub fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Error> {
+        if !self.readable {
+            return Err(Error::Protection);
+        }
+        self.partition.check_program(offset, bytes)?;
+        self.readable = false;
+        self.partition.program_checked(offset, bytes)?;
+        self.readable = true;
+        Ok(())
+    }
 }

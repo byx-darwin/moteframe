@@ -20,6 +20,10 @@ pub unsafe fn exchange(address: u8, value: Option<u32>) -> Option<u32> {
         // SAFETY: These are fixed aligned FRSPIM TX, control and RX registers.
         // The caller owns the port under the critical section.
         unsafe {
+            // An earlier timed-out command may still occupy the port. Never overwrite it.
+            if read_volatile(FRSPIM as *const u32) & 1 != 0 {
+                return None;
+            }
             if let Some(data) = value {
                 write_volatile((FRSPIM + 4) as *mut u32, data);
                 command |= 1 << 8;

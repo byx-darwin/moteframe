@@ -17,6 +17,9 @@ pub mod i2c {
 #[cfg(all(feature = "trng", target_arch = "arm"))]
 pub use fr802x_common::trng;
 
+#[cfg(feature = "pmu-pins")]
+pub mod pmu_pins;
+
 #[cfg(feature = "gpio")]
 pub mod gpio;
 
@@ -35,6 +38,9 @@ pub mod timer0 {
 
 #[cfg(feature = "touchkey")]
 pub mod touchkey;
+
+#[cfg(feature = "pc1-adc")]
+pub mod pc1_adc;
 
 #[cfg(feature = "battery")]
 pub use fr802x_common::battery;

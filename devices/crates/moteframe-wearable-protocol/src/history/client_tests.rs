@@ -114,7 +114,7 @@ fn same_gap_retries_twice_no_progress_from_duplicate_bytes() {
     assert!(c.timeout(15102).unwrap().is_none());
     assert_eq!(c.progress(), Progress::Partial);
     assert_eq!(c.checkpoint().cursor, 0);
-    assert!(sink.ids.is_empty());
+    assert_eq!(sink.ids.len(), 0);
 }
 #[test]
 fn resume_original_count_and_generation_determine_completion() {
@@ -241,7 +241,7 @@ fn impossible_extra_record_ends_partial_preserving_last_commit() {
     ));
     assert_eq!(client.progress(), Progress::Partial);
     assert_eq!(client.checkpoint().stored, 1);
-    assert!(sink.ids.is_empty());
+    assert_eq!(sink.ids.len(), 0);
 }
 
 #[test]
@@ -268,7 +268,7 @@ fn invalid_batch_times_out_twice_and_keeps_original_cursor() {
     }
     assert_eq!(client.progress(), Progress::Partial);
     assert_eq!(client.checkpoint().stored, 0);
-    assert!(sink.ids.is_empty());
+    assert_eq!(sink.ids.len(), 0);
 }
 
 #[test]
@@ -358,7 +358,7 @@ fn oversize_or_bad_stress_content_never_reaches_sink() {
         .unwrap();
     batch.data(1, &event, &mut sink).unwrap();
     assert_eq!(batch.checkpoint().cursor, 0);
-    assert!(sink.ids.is_empty());
+    assert_eq!(sink.ids.len(), 0);
 }
 
 #[test]

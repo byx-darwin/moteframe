@@ -63,6 +63,15 @@ impl Partition {
         Ok(())
     }
 
+    /// Convert a physical offset into its checked, end-exclusive CPU XIP byte span.
+    /// # Errors
+    /// Rejects spans outside this board grant. Mapping requires a qualified NOR owner.
+    pub fn mapped_range(self, offset: u32, len: usize) -> Result<Range<usize>, Error> {
+        self.check_read(offset, len)?;
+        let start = fr802x_common::qspi::XIP_BASE + offset as usize;
+        Ok(start..start + len)
+    }
+
     /// # Errors
     /// Rejects an unaligned or partially granted sector.
     pub fn check_erase(self, offset: u32) -> Result<(), Error> {
@@ -85,7 +94,7 @@ impl Partition {
 #[cfg(target_arch = "arm")]
 mod hardware;
 #[cfg(target_arch = "arm")]
-pub use hardware::{P25Q80, PartitionFlash};
+pub use hardware::{MappedPartition, P25Q80, PartitionFlash};
 
 #[cfg(feature = "ota")]
 mod boot;

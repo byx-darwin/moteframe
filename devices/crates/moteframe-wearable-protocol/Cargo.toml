@@ -10,6 +10,10 @@ description = "Bounded wearable BLE application protocol, basic revision 2"
 [lints]
 workspace = true
 
+[features]
+archive = []
+skin-history = []
+
 [dependencies]
 aes = {version = "=0.9.4", default-features = false, features = ["zeroize"]}
 cmac = {version = "=0.8.0", default-features = false, features = ["zeroize"]}

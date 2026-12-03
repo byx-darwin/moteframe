@@ -271,3 +271,181 @@ fn watchdog_disable_stops_after_any_failed_transfer() {
         assert!(bus.0.is_empty());
     }
 }
+
+fn checked_profile() -> moteframe_sgm41562::ChargeProfile {
+    moteframe_sgm41562::ChargeProfile::from_registers([0x92, 2, 0x21, 0x9a, 0x3a, 0x80, 0x96, 4])
+        .unwrap_or_else(|_| panic!("valid supervised profile"))
+}
+const PROFILE_REGS: [(u8, u8); 8] = [
+    (0, 0x92),
+    (2, 2),
+    (3, 0x21),
+    (4, 0x9a),
+    (5, 0x3a),
+    (6, 0x80),
+    (7, 0x96),
+    (10, 4),
+];
+fn profile_steps() -> Vec<Step> {
+    let mut steps = vec![Read(11, Ok(0)), Read(1, Ok(0xac))];
+    for (reg, val) in PROFILE_REGS {
+        steps.push(Read(reg, Ok(if reg == 10 { val | 0x60 } else { val })));
+    }
+    steps
+}
+
+#[test]
+fn applies_each_supervised_setting_only_while_inhibited_and_reads_back() {
+    use moteframe_sgm41562::ProfileError;
+    let profile = checked_profile();
+    let mut steps = vec![Read(11, Ok(0)), Read(1, Ok(0xac))];
+    for (reg, val) in PROFILE_REGS {
+        steps.push(Write([reg, val], Ok(())));
+        steps.push(Read(reg, Ok(if reg == 10 { val | 0x60 } else { val })));
+    }
+    let mut bus = Bus(&steps);
+    assert_eq!(charger().apply_profile(&mut bus, &profile), Ok(()));
+    assert!(bus.0.is_empty());
+    let mut bus = Bus(&[Read(11, Ok(0)), Read(1, Ok(0xa4))]);
+    assert_eq!(
+        charger().apply_profile(&mut bus, &profile),
+        Err(ProfileError::InhibitRequired)
+    );
+}
+
+#[test]
+fn final_enable_uses_one_fresh_status_and_checks_the_live_interlock() {
+    use moteframe_sgm41562::ProfileError;
+    let p = checked_profile();
+    for (reg8, reg9, permit) in [(0, 0, true), (2, 4, true), (2, 0, false), (2, 0, true)] {
+        let mut steps = profile_steps();
+        steps.extend([Read(8, Ok(reg8)), Read(9, Ok(reg9))]);
+        if permit && reg8 == 2 && reg9 == 0 {
+            steps.extend([
+                Read(1, Ok(0xac)),
+                Write([1, 0xa4], Ok(())),
+                Read(1, Ok(0xa4)),
+            ]);
+        }
+        let mut bus = Bus(&steps);
+        let result = charger().enable_verified(&mut bus, &p, || permit);
+        if permit {
+            assert_eq!(
+                result.map(|s| (s.raw_status(), s.raw_fault())),
+                Ok((reg8, reg9))
+            );
+        } else {
+            assert!(matches!(result, Err(ProfileError::GateChanged)));
+        }
+        assert!(bus.0.is_empty());
+    }
+}
+
+#[test]
+fn reject_unsafe_commands_and_do_not_feed_a_changed_current_setting() {
+    use moteframe_sgm41562::{ChargeProfile, ProfileError};
+    for (i, v) in [
+        (1, 0x80),
+        (1, 0x40),
+        (1, 60),
+        (2, 0),
+        (4, 0x39),
+        (4, 0x18),
+        (5, 0),
+        (5, 0xa0),
+        (6, 0xc7),
+        (6, 0x17),
+        (7, 0x10),
+        (7, 2),
+    ] {
+        let mut image = PROFILE_REGS.map(|(_, v)| v);
+        image[i] = v;
+        assert_eq!(
+            ChargeProfile::from_registers(image),
+            Err(ProfileError::InvalidProfile)
+        );
+    }
+    let mut bus = Bus(&[Read(11, Ok(0)), Read(2, Ok(3))]);
+    assert_eq!(
+        charger().feed_watchdog(&mut bus, &checked_profile(), || true),
+        Err(ProfileError::Readback { register: 2 })
+    );
+    let mut bus = Bus(&[
+        Read(11, Ok(0)),
+        Read(2, Ok(2)),
+        Write([2, 0x42], Err(ControllerError::DataNack)),
+    ]);
+    assert_eq!(
+        charger().feed_watchdog(&mut bus, &checked_profile(), || true),
+        Err(ProfileError::Device(Error::Bus(ControllerError::DataNack)))
+    );
+    assert!(bus.0.is_empty());
+}
+
+#[test]
+fn gate_change_during_control_read_or_after_write_is_reported_without_replay() {
+    use moteframe_sgm41562::ProfileError;
+    for withdraw_at in [2, 3] {
+        let mut steps = profile_steps();
+        steps.extend([Read(8, Ok(2)), Read(9, Ok(0)), Read(1, Ok(0xac))]);
+        if withdraw_at == 3 {
+            steps.extend([Write([1, 0xa4], Ok(())), Read(1, Ok(0xa4))]);
+        }
+        let mut bus = Bus(&steps);
+        let mut calls = 0;
+        assert_eq!(
+            charger().enable_verified(&mut bus, &checked_profile(), || {
+                calls += 1;
+                calls < withdraw_at
+            }),
+            Err(ProfileError::GateChanged)
+        );
+        assert!(bus.0.is_empty());
+    }
+}
+
+#[test]
+fn partial_profile_never_replays_or_touches_a_later_register() {
+    use moteframe_sgm41562::ProfileError;
+    let mut done = vec![Read(11, Ok(0)), Read(1, Ok(8))];
+    for (reg, val) in PROFILE_REGS {
+        for write_failure in [false, true] {
+            let mut steps = done.clone();
+            let expected = if write_failure {
+                steps.push(Write([reg, val], Err(ControllerError::DataNack)));
+                ProfileError::Device(Error::Bus(ControllerError::DataNack))
+            } else {
+                steps.extend([Write([reg, val], Ok(())), Read(reg, Ok(val ^ 1))]);
+                ProfileError::Readback { register: reg }
+            };
+            let mut bus = Bus(&steps);
+            assert_eq!(
+                charger().apply_profile(&mut bus, &checked_profile()),
+                Err(expected)
+            );
+            assert!(bus.0.is_empty());
+        }
+        done.extend([Write([reg, val], Ok(())), Read(reg, Ok(val))]);
+    }
+}
+
+#[test]
+fn withdrawn_feed_permission_at_either_edge_never_replays_the_watchdog_write() {
+    use moteframe_sgm41562::ProfileError;
+    for at in [1, 2] {
+        let mut steps = vec![Read(11, Ok(0)), Read(2, Ok(2))];
+        if at == 2 {
+            steps.push(Write([2, 0x42], Ok(())));
+        }
+        let mut bus = Bus(&steps);
+        let mut calls = 0;
+        assert_eq!(
+            charger().feed_watchdog(&mut bus, &checked_profile(), || {
+                calls += 1;
+                calls < at
+            }),
+            Err(ProfileError::GateChanged)
+        );
+        assert!(bus.0.is_empty());
+    }
+}

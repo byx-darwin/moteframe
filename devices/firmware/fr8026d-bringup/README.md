@@ -90,6 +90,20 @@ sh check_profiles.sh
 
 有效载荷取各 `PT_LOAD` 段的文件字节数之和，含 `.data` 初值。FreeRTOS 的心跳任务及空闲任务各预留 1,024 B，已计入该行的 BSS。各镜像的 MSP 均单独预留 2,048 B。更改工具链、特性或依赖后可重新运行 ELF 检查；实际栈水位需要在板上测量。
 
+### 外设适配主机与 ARM 回归
+
+2026-12-03 在 `5939f1a` 基线的开发源码验证 FR8026D 的 PC1 ADC、PMU、普通 GPIO 和 QSPI 调用边界。主机故障注入覆盖 PP5 仍为输入但物理电平与输出请求相同，以及 GPIO 复用写入未生效。PP5 输入态不写数据寄存器，复用回读失败时输出保持禁用。Cortex-M33 寄存器模型另验证未对齐擦除、跨页编程和非 SRAM 源返回范围错误，已有 XIP 映射仍可读取，模型未收到介质修改命令。实物引脚、电气时序和 NOR 行为待板级验证。
+
+从仓库根目录复跑相关测试和目标构建：
+
+```sh
+cargo test --offline --locked --manifest-path devices/Cargo.toml -p fr8026d-chip -p fr802x-common --all-features
+cargo clippy --offline --locked --manifest-path devices/Cargo.toml -p fr8026d-chip --lib --target thumbv8m.main-none-eabi --no-default-features --features pc1-adc,pmu-pins,qspi -- -D warnings
+cargo build --offline --locked --manifest-path devices/Cargo.toml -p fr8026d-chip --all-features --target thumbv8m.main-none-eabi --release
+```
+
+主机 83 项通过，相关特性的严格 Clippy 和全特性 release 构建通过。全特性严格 Clippy 仍会报告既有 OTP 代码的 `chunks_exact_to_as_chunks` 项。
+
 ## SRAM 布局与进入方式
 
 | 用途 | 地址范围（末端不含） |
