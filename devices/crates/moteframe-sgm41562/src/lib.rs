@@ -215,3 +215,6 @@ impl Sgm41562b {
         Ok(value[0])
     }
 }
+
+mod profile;
+pub use profile::{ChargeProfile, ProfileError};

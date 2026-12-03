@@ -24,4 +24,13 @@ pub enum Error {
 #[cfg(any(test, target_arch = "arm"))]
 mod conversion;
 #[cfg(target_arch = "arm")]
-pub use conversion::read_raw;
+pub use conversion::{read_pc1, read_raw};
+
+/// One external-input failure and the independent restoration state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdcError {
+    /// First failed step, including a failed restoration if the sample completed.
+    pub first: Error,
+    /// Analog power/PMU state requires explicit board recovery before another use.
+    pub restore_uncertain: bool,
+}

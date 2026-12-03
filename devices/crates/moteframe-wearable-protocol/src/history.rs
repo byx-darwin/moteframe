@@ -6,6 +6,8 @@
 //! the same batch cursor, up to twice. Opening another query discards queued data.
 #[path = "history/client.rs"]
 pub mod client;
+#[cfg(feature = "skin-history")]
+pub mod skin;
 
 use crate::Status;
 use core::fmt;
@@ -34,6 +36,9 @@ pub enum HistoryKind {
     Activity,
     /// Start UTC, steps, metres (U32 each), and kcal (U16) for a daily total.
     Daily,
+    /// Independently qualified surface temperature with acquisition context and source identity.
+    #[cfg(feature = "skin-history")]
+    SkinTemperature = 11,
 }
 
 impl HistoryKind {
@@ -47,6 +52,8 @@ impl HistoryKind {
             Self::Stress => 5,
             Self::Sleep => 9,
             Self::Sport => 19,
+            #[cfg(feature = "skin-history")]
+            Self::SkinTemperature => 19,
             Self::Activity | Self::Daily => 14,
         }
     }
@@ -71,6 +78,8 @@ impl HistoryKind {
                 end > start && (1..=5).contains(&content[8])
             }
             Self::Sport | Self::Activity | Self::Daily => true,
+            #[cfg(feature = "skin-history")]
+            Self::SkinTemperature => skin::Observation::parse(content).is_ok(),
         }
     }
 }
@@ -89,6 +98,8 @@ impl TryFrom<u8> for HistoryKind {
             8 => Ok(Self::Sport),
             9 => Ok(Self::Activity),
             10 => Ok(Self::Daily),
+            #[cfg(feature = "skin-history")]
+            11 => Ok(Self::SkinTemperature),
             _ => Err(Status::Format),
         }
     }

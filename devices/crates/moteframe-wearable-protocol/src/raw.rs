@@ -69,7 +69,7 @@ impl RawStream {
         buf[..2].copy_from_slice(&[3, 0x84]);
         buf[2..4].copy_from_slice(&self.sequence.to_le_bytes());
         buf[4] = count;
-        for (out, s) in buf[5..end].chunks_exact_mut(5).zip(samples) {
+        for (out, s) in buf[5..end].as_chunks_mut::<5>().0.iter_mut().zip(samples) {
             out[0] = u8::from(s.contact);
             out[1..3].copy_from_slice(&s.pulse.to_le_bytes());
             out[3..5].copy_from_slice(&s.amplitude.to_le_bytes());
@@ -116,9 +116,8 @@ impl<'a> RawBatch<'a> {
         })
     }
     /// Return exactly the samples represented by the verified count and length.
-    #[must_use]
     pub fn samples(&self) -> impl ExactSizeIterator<Item = RawSample> + '_ {
-        self.data.chunks_exact(5).map(|data| RawSample {
+        self.data.as_chunks::<5>().0.iter().map(|data| RawSample {
             contact: data[0] == 1,
             pulse: u16::from_le_bytes([data[1], data[2]]),
             amplitude: u16::from_le_bytes([data[3], data[4]]),

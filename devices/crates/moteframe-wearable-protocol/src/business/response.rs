@@ -78,7 +78,11 @@ fn notification_reply(cmd: u8, request: &[u8], data: &[u8]) -> Result<(), Status
 fn history_reply(cmd: u8, request: &[u8], data: &[u8]) -> Result<(), Status> {
     match cmd {
         1 => {
-            check(request.len() == 9 && (1..=10).contains(&request[0]) && data.len() == 12)?;
+            check(
+                request.len() == 9
+                    && crate::history::HistoryKind::try_from(request[0]).is_ok()
+                    && data.len() == 12,
+            )?;
             let (start, end) = (u32_at(request, 1), u32_at(request, 5));
             let (high, count) = (u32_at(data, 4), u32_at(data, 8));
             check(

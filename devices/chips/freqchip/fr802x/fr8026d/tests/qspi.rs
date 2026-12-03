@@ -37,3 +37,12 @@ fn writable_partition_excludes_every_reserved_byte_and_whole_erase_units() {
     }
     assert!(area.check_program(0x4f00, 256).is_ok());
 }
+
+#[test]
+fn mapped_reads_never_escape_the_borrowed_nor_partition() {
+    let p = Partition::new(0x3000..0x5000, &[]).unwrap();
+    assert_eq!(p.mapped_range(0x3000, 4096), Ok(0x1000_3000..0x1000_4000));
+    assert_eq!(p.mapped_range(0x5000, 0), Ok(0x1000_5000..0x1000_5000));
+    assert_eq!(p.mapped_range(0x4fff, 2), Err(Error::Bounds));
+    assert_eq!(p.mapped_range(u32::MAX, usize::MAX), Err(Error::Bounds));
+}

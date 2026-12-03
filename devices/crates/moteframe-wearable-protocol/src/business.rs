@@ -227,7 +227,7 @@ pub fn validate_event(group: u8, cmd: u8, p: &[u8]) -> Result<(), Status> {
                 && p.len() <= 241
                 && p[2] != 0
                 && p.len() == 3 + 5 * usize::from(p[2])
-                && p[3..].chunks_exact(5).all(|s| s[0] <= 1)
+                && p[3..].as_chunks::<5>().0.iter().all(|s| s[0] <= 1)
         }
         (5, 0x85) => p.len() == 1 && p[0] <= 1,
         _ => return Err(Status::Unsupported),

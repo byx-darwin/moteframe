@@ -228,6 +228,8 @@ impl Session {
         Ok(())
     }
 }
+#[cfg(feature = "archive")]
+pub mod archive;
 pub mod business;
 pub mod client;
 pub mod endpoint;
