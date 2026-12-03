@@ -4,3 +4,15 @@ useDefault = true
 [[allowlists]]
 description = "Local build artifacts and Git internal storage are not publication inputs"
 paths = ['^target/', '^\.git/']
+
+# rustc embeds the upstream p256 0.14 README (including its public example) in
+# crate metadata. Keep detecting other keys in that metadata and all source files.
+[[rules]]
+id = "private-key"
+[[rules.allowlists]]
+description = "Published p256 README example embedded in device compiler metadata"
+condition = "AND"
+paths = ['^devices/(firmware/fr802[69]d-bringup/)?target/(.*/)?libp256-[0-9a-f]+\.rmeta$']
+regexTarget = "match"
+# The matched PEM heading is immediately followed by a Markdown fence and prose.
+regexes = ['^-----BEGIN PRIVATE KEY-----\r?\n```\r?\n\r?\nPKCS#8 support is gated under the `pkcs8` feature\.']

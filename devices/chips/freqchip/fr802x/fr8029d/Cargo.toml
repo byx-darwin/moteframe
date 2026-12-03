@@ -4,10 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 critical-section = { workspace = true, optional = true }
-fr802x-common = { path = "../common", features = ["radio-records"] }
+fr802x-common = { path = "../common", version = "=0.1.0", features = ["radio-records"] }
 
 [features]
 default = ["factory-trim", "gpio", "pwm", "saradc", "timer0", "touchkey"]

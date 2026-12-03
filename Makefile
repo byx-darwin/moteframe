@@ -76,9 +76,13 @@ independent:
 
 supply-chain:
 	cargo deny --offline --locked check --disable-fetch
+	@set -e; for manifest in devices/Cargo.toml devices/firmware/fr8026d-bringup/Cargo.toml devices/firmware/fr8029d-bringup/Cargo.toml; do \
+		echo "Auditing $$manifest"; \
+		cargo deny --manifest-path "$$manifest" --offline --locked check --config devices/deny.toml --disable-fetch; \
+	done
 
 secrets:
-	gitleaks dir . --redact --no-banner --max-target-megabytes 1 --timeout 60
+	$(PYTHON) scripts/check_secrets.py
 
 hooks-install:
 	pre-commit install --hook-type pre-commit --hook-type commit-msg

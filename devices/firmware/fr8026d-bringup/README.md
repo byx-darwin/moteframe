@@ -56,6 +56,18 @@ App 在加密连接上完成认证和升级授权，发送 BEGIN、DATA、FINISH
 
 ## 离线构建与验证
 
+TrouBLE 更新至 `91bb97c` 后，在缺少 `chacha20 0.10.2` 的独立 Cargo 缓存中执行了[设备依赖预取](../../README.md)，再离线运行 `check_maintenance.sh`。裸机、FreeRTOS 各自的标准包和长包镜像均通过链接和 12 项 Cortex-M33 SRAM 指令回放。板端配对与运行栈水位仍待实测。
+
+<details>
+<summary>本轮 SRAM 回放使用的维护镜像（ELF SHA-256）</summary>
+
+| 运行时 | 标准包 | 长包（DLE） |
+| --- | --- | --- |
+| 裸机 | `396ba2ef680f6a789060f6592202adcd16de8adfc36253d099fb9f3a4f0376e9` | `935955121a94a6fd0bc69d2d20e946992a220447f34cebdf4ced3aaa297b9d07` |
+| FreeRTOS | `effe2245545673cf9707855048e97d5e15109aa0d1e6f8f119920ddfe6186143` | `1db79d73ccaf775d58c01d583b3d2ee6c001ab2caee0c49f1872e6f702aa1aa1` |
+
+</details>
+
 在本目录执行，使用 Rust 1.100.1 和 `thumbv8m.main-none-eabi`。FreeRTOS 版另需支持 Cortex-M33 的 Clang 和 FreeRTOS-Kernel V11.2.0 的 Git 检出，提交为 `0adc196d4bd52a2d91102b525b0aafc1e14a2386`。可通过 `FREERTOS_CLANG` 指定 Clang 路径。
 
 ```sh

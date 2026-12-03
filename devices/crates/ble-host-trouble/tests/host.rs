@@ -14,6 +14,15 @@ use std::{
     rc::Rc,
     task::{Context, Poll, Waker},
 };
+
+#[cfg(feature = "smp")]
+#[test]
+fn downstream_can_generate_and_resolve_a_private_address() {
+    let key = IdentityResolvingKey::new(1).unwrap();
+    let address = BdAddr::new(key.generate_resolvable_address());
+    assert!(key.resolve_address(&address));
+}
+
 #[derive(Debug, Default)]
 struct State {
     advertised: bool,

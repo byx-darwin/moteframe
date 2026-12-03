@@ -9,6 +9,13 @@ pub use extended_pool::HostPacketPool;
 #[cfg(not(any(feature = "extended-mtu", feature = "smp")))]
 pub use host::prelude::DefaultPacketPool as HostPacketPool;
 
+// Register the software primitives used by LE Secure Connections. Bare-metal
+// boards supply the entropy driver; hosted builds use the OS random source.
+#[cfg(all(feature = "smp", not(target_os = "none")))]
+use embassy_crypto_rand as _;
+#[cfg(feature = "smp")]
+use embassy_crypto_rustcrypto as _;
+
 mod polling;
 pub use polling::{HostRunners, HostRunnersClosed, poll_host_runners};
 
@@ -24,7 +31,8 @@ pub type Resources = host::HostResources<HostPacketPool, 1, 3, 1, TEMPORARY_KEYS
 ///
 /// Poll its runner concurrently with peripheral/GATT futures. The final board
 /// binary must supply real critical sections and an embassy monotonic time
-/// driver. No service, application protocol or scene is created here.
+/// driver. On bare-metal targets with `smp`, register an `embassy-crypto`
+/// RNG backed by device entropy before starting the Host.
 pub fn build<C: host::Controller>(
     controller: C,
     resources: &mut Resources,

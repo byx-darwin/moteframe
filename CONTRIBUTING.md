@@ -19,6 +19,12 @@ cargo-deny, typos and gitleaks separately when needed. Use `make hooks-install`
 to activate pre-commit and Conventional Commit validation. Commits use subjects
 such as `fix(display): preserve failure after cleanup`.
 
+Run `make secrets` from the checkout you want to verify. From the parent
+checkout it scans each registered project worktree separately using the same
+policy. Each checkout's root `target/` is a build cache. Within `devices/`,
+the p256 compiler metadata exception is limited to the published README
+example. Unregistered directories under `.worktree/` stay in the parent scan.
+
 First-party contributions are accepted under Apache-2.0. Preserve applicable
 copyright and source notices and mark modified files as required by section 4.
 Each portable MoteFrame crate must carry the root LICENSE and NOTICE. The device

@@ -5,10 +5,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 critical-section = { workspace = true, optional = true }
-moteframe-i2c = { path = "../../../../../crates/moteframe-i2c", optional = true, features = ["controller"] }
+moteframe-i2c = { path = "../../../../../crates/moteframe-i2c", version = "=0.2.0", optional = true, features = ["controller"] }
 
 [features]
 radio-records = []

@@ -1,0 +1,36 @@
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = ["MIT", "Apache-2.0"]
+exceptions = [
+    { crate = "subtle@=2.6.1", allow = ["BSD-3-Clause"] },
+    { crate = "unicode-ident@=1.0.27", allow = ["Unicode-3.0"] },
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+skip = [
+    # FR802x OTA retains SHA-2 0.10.9. With 0.11.3 the default FR8026D boot
+    # link exceeds IMAGE by 4924 B. The SMP provider requires the newer family.
+    { crate = "sha2@=0.10.9", reason = "FR802x OTA image budget and compact feature" },
+    { crate = "digest@=0.10.7", reason = "sha2 0.10.9 digest ABI" },
+    { crate = "crypto-common@=0.1.7", reason = "digest 0.10.7 core traits" },
+    { crate = "block-buffer@=0.10.4", reason = "digest 0.10.7 block API" },
+    { crate = "cpufeatures@=0.2.17", reason = "sha2 0.10.9 CPU feature detection" },
+    { crate = "embedded-hal@=0.2.7", reason = "embassy-time 0.5.1 implements both embedded-hal 0.2 and 1.0 traits" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+required-git-spec = "rev"
+allow-git = [
+    "https://github.com/embassy-rs/trouble",
+    "https://github.com/embassy-rs/embassy",
+    "https://github.com/embassy-rs/unitrait",
+]

@@ -3,6 +3,8 @@ import ast
 from collections import Counter
 from pathlib import Path
 import importlib.util
+import os
+import subprocess
 import tempfile
 import unittest
 
@@ -74,6 +76,45 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(BOUNDARY.validate_files(self.root), [])
         self.write("docs/.git", "private text")
         self.assertTrue(any("outside portable scope: docs/.git" in e for e in BOUNDARY.validate_files(self.root)))
+
+    def test_only_live_registered_project_worktrees_are_excluded_from_disk_scan(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=Test",
+                 "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false", *args],
+                cwd=self.root, env=env, stderr=subprocess.PIPE,
+            )
+
+        git("init", "--quiet")
+        git("commit", "--quiet", "--allow-empty", "-m", "fixture")
+        nested = ".worktree/board test"
+        git("worktree", "add", "--detach", nested, "HEAD")
+        self.write(nested + "/dump.bin", "private run")
+        self.write(".worktree/other/notes.log", "unregistered")
+        (self.root / ".worktree/alias").symlink_to(self.root / nested, target_is_directory=True)
+        self.assertCountEqual(BOUNDARY.validate_files(self.root), [
+            "outside portable scope: .worktree/other/notes.log", "symlink: .worktree/alias",
+        ])
+
+        # A forced addition to the parent index is still a publication input.
+        git("add", "-f", nested)
+        tracked = os.fsdecode(git("ls-files", "--cached", "-z")).split("\0")
+        self.assertIn("unreviewed tracked file: " + nested,
+                      BOUNDARY.validate_tracked([path for path in tracked if path]))
+
+        # A stale registration also requires the correct checkout's Git pointer.
+        second = ".worktree/another board"
+        git("worktree", "add", "--detach", second, "HEAD")
+        self.write(nested + "/.git", (self.root / second / ".git").read_text())
+        self.assertIn("binary/resource: " + nested + "/dump.bin",
+                      BOUNDARY.validate_files(self.root))
+
+        (self.root / nested / ".git").unlink()
+        git("init", "--quiet", nested)
+        self.assertIn("binary/resource: " + nested + "/dump.bin",
+                      BOUNDARY.validate_files(self.root))
 
     def test_should_reject_symlinks_under_nested_artifact_directories(self):
         for directory in ["target", ".superpowers"]:

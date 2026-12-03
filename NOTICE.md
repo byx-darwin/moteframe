@@ -26,5 +26,13 @@ Direct upstream dependencies are:
   used directly by the RGB565 driver. Already present in the original lockfile.
   <https://github.com/embedded-graphics/embedded-graphics>
 
-The root workspace's locked dependency graph is audited by cargo-deny. See its
-Cargo.lock and the independent device Cargo.lock files for exact versions.
+Device builds with BLE pairing use TrouBLE and Embassy crypto drivers pinned
+to upstream commits. The device workspace and the two firmware lockfiles
+record the resolved sources. When redistributing components that use
+`subtle` 2.6.1, retain its BSD-3-Clause copyright, terms and disclaimer.
+The build-time `unicode-ident` 1.0.27 crate also ships Unicode data under
+`LICENSE-UNICODE`. The crate archives contain the license texts.
+
+Run `make supply-chain` to audit all four locked dependency graphs. The
+[device policy](devices/deny.toml) lists the exact license and duplicate-version
+exceptions used by the firmware.

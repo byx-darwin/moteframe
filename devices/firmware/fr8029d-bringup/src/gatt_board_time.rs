@@ -101,6 +101,50 @@ mod arm {
         },
     };
 
+    #[cfg(any(feature = "wearable-secure-probe", feature = "fr8026d-maintenance"))]
+    mod smp_entropy {
+        use chacha20::{
+            ChaCha12Rng,
+            rand_core::{Rng as _, SeedableRng},
+        };
+        use core::cell::RefCell;
+        use critical_section::Mutex;
+        use embassy_crypto::driver::Rng;
+        #[cfg(feature = "fr8026d-backend")]
+        use fr8026d_chip::trng;
+        #[cfg(not(feature = "fr8026d-backend"))]
+        use fr8029d_chip::trng;
+
+        // Embassy's synchronous RNG callback cannot report a hardware timeout.
+        // Seed once before starting the Host so a failed TRNG prevents advertising.
+        static GENERATOR: Mutex<RefCell<Option<ChaCha12Rng>>> = Mutex::new(RefCell::new(None));
+
+        pub(super) fn initialize() -> Result<(), trng::Error> {
+            let mut seed = [0; 32];
+            trng::fill(&mut seed)?;
+            critical_section::with(|cs| {
+                GENERATOR
+                    .borrow(cs)
+                    .replace(Some(ChaCha12Rng::from_seed(seed)));
+            });
+            Ok(())
+        }
+
+        struct BoardRng;
+        impl Rng for BoardRng {
+            fn fill_bytes(bytes: &mut [u8]) {
+                critical_section::with(|cs| {
+                    let mut generator = GENERATOR.borrow(cs).borrow_mut();
+                    match generator.as_mut() {
+                        Some(rng) => rng.fill_bytes(bytes),
+                        None => panic!("SMP entropy requested before initialization"),
+                    }
+                });
+            }
+        }
+        embassy_crypto::rng_impl!(BoardRng);
+    }
+
     struct SingleCore;
     critical_section::set_impl!(SingleCore);
 
@@ -484,6 +528,14 @@ mod arm {
         }
         diagnostic(DIAGNOSTIC_VERSION, 1);
         diagnostic(PHASE, 1);
+        #[cfg(any(feature = "wearable-secure-probe", feature = "fr8026d-maintenance"))]
+        if smp_entropy::initialize().is_err() {
+            diagnostic(APP_FAULT, 10);
+            diagnostic(PHASE, FAULTED);
+            loop {
+                spin_loop();
+            }
+        }
         #[cfg(feature = "i2c0-probe")]
         probe_i2c0();
 

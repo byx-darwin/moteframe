@@ -38,7 +38,7 @@ ROOT_FILES = {
     ".gitignore", ".pre-commit-config.yaml", ".typos.toml", ".gitleaks.toml", "AGENTS.md", "Cargo.toml",
     "Cargo.lock", "Makefile", "rust-toolchain.toml", "deny.toml", "README.md",
     "CONTRIBUTING.md", "LICENSE", "NOTICE", "NOTICE.md",
-    ".github/workflows/check.yml",
+    ".github/workflows/check.yml", "devices/deny.toml",
     "docs/progress.md", "docs/verification.md", "docs/rust-1.100.1-evaluation.md",
     "docs/architecture/hardware-support.md",
     "devices/chips/freqchip/README.md", "devices/boards/fr8029d-evb/README.md",
@@ -64,6 +64,7 @@ ROOT_FILES = {
     "docs/ui-configuration-review-r02.md", "docs/ui-configuration-implementation.md", "docs/ui-configuration.md", "docs/plans/2026-11-02-ui-configuration.md",
 }
 SCRIPTS = {
+    "scripts/check_secrets.py", "scripts/tests/test_secrets.py",
     "scripts/check_boundary.py", "scripts/commit_message.py", "scripts/check_example.py",
     "scripts/cargo_artifacts.py", "scripts/check_packages.py", "scripts/tests/test_boundary.py",
     "scripts/tests/test_commit_message.py", "scripts/tests/test_example.py",
@@ -218,9 +219,49 @@ def allowed(relative):
     return tail in RUST_FILES[parts[1]] | PACKAGE_DOCS.get(parts[1], set()) | {"Cargo.toml", "README.md", "LICENSE", "NOTICE"}
 
 
+def registered_project_worktrees(root):
+    """Only live linked checkouts of this repository can own a .worktree child."""
+    container = root / ".worktree"
+    if container.is_symlink() or not container.is_dir():
+        return set()
+
+    def git_path(*args):
+        result = subprocess.run(
+            ["git", "--git-dir", str(root / ".git"), "rev-parse", *args],
+            cwd=root, capture_output=True, check=False,
+        )
+        if result.returncode == 0:
+            return Path(os.fsdecode(result.stdout.removesuffix(b"\n")))
+        return None
+
+    registry = git_path("--path-format=absolute", "--git-path", "worktrees")
+    if registry is None or not registry.is_dir():
+        return set()
+    confirmed = set()
+    for path in container.iterdir():
+        if path.is_symlink() or not path.is_dir():
+            continue
+        marker = path / ".git"
+        if marker.is_symlink() or not marker.is_file():
+            continue
+        admin = git_path("--resolve-git-dir", str(marker))
+        if admin is None or admin.parent != registry:
+            continue
+        # Git's reverse pointer may be relative to the worktree admin directory.
+        try:
+            backlink = (admin / "gitdir").read_bytes().removesuffix(b"\n")
+        except OSError:
+            continue
+        if (admin / os.fsdecode(backlink)).resolve() == marker:
+            confirmed.add(path)
+    return confirmed
+
+
 def validate_files(root):
     """Return violations without reading outside root or following symlinks."""
+    root = root.resolve()
     errors = []
+    worktrees = registered_project_worktrees(root)
     for directory, directories, files in os.walk(root, followlinks=False):
         base = Path(directory)
         for name in list(directories):
@@ -229,6 +270,8 @@ def validate_files(root):
                 errors.append("symlink: " + path.relative_to(root).as_posix())
                 directories.remove(name)
             elif name == "__pycache__" or (base == root and name in {".git", "target", ".superpowers"}):
+                directories.remove(name)
+            elif path in worktrees:
                 directories.remove(name)
             elif path.relative_to(root).as_posix() in (
                 {"examples/ui-low-memory/target", "examples/device-foundation/target"} | DEVICE_BUILD_DIRS

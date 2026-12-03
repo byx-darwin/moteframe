@@ -4,9 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
-fr8029d-chip = { path = "../../chips/freqchip/fr802x/fr8029d", default-features = false }
+fr8029d-chip = { path = "../../chips/freqchip/fr802x/fr8029d", version = "=0.1.0", default-features = false }
 
 [features]
 default = ["gpio", "mic1", "touchkey"]

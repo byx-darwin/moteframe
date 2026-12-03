@@ -147,6 +147,8 @@ FreeRTOS 的 IRQ 主栈另剩 368 B，Idle 栈剩 944 B。表中水位取两组�
 
 ### 穿戴协议的加密连接验收
 
+TrouBLE 更新至 `91bb97c` 后，使用临时测试凭据重新链接了 `wearable-secure-probe` 的裸机和 FreeRTOS 镜像。下游主机回归验证了用同一把 IRK 生成并解析私有地址。该版本的实机配对与加密 OTA 尚待复测。
+
 `wearable-secure-probe` 生成名为 `FR29-SMP` 的 XIP 测试固件。TrouBLE 使用 LE Secure Connections Just Works 配对，FR8029D 的 TRNG 给配对和 App 挑战提供随机数，基带处理链路 AES-CCM。每次连接重新配对，临时 LTK 随连接释放。Just Works 不提供抗中间人认证。App 身份由设备单独校验安装实例的 AES-CMAC 证明。F1 控制写和 F2 通知订阅均要求链路加密。
 
 此配置的电量回复是 80%、未充电的台架值。OTA E1 使用布局 v1 的真实接收器。每次写入都检查当前安装实例的升级权限，接收器按构建时许可的长度、CRC-32 和 SHA-256 核验镜像。该配置的实测范围不含布局 v2 的 A/B 回退。

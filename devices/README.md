@@ -6,12 +6,27 @@
 
 穿戴基础协议修订 2 的 App 与设备端实现位于 [moteframe-wearable-protocol](crates/moteframe-wearable-protocol/README.md)，包含逐连接认证、业务控制、历史与工厂数据传输和产品 OTA 授权入口。共用升级接收器位于 [moteframe-ota](crates/moteframe-ota/src/lib.rs)。其他产品可单独接入自己的 BLE 栈、存储和启动安装策略。
 
+启用 `ble-host-trouble/smp` 的下游如需生成可解析私有地址（RPA），将旧调用
+`irk.generate_resolvable_address(&mut rng)` 改为 `irk.generate_resolvable_address()`。
+返回的六个字节可直接传给 `ble_host_trouble::host::prelude::BdAddr::new`。
+主机测试使用操作系统随机源。裸机和 FreeRTOS 最终镜像须注册与 Host 同版本的
+`embassy_crypto::rng_impl!` 驱动，并在首次生成地址或启动配对前用设备熵初始化。
+FR8026D 维护镜像和 FR8029D 安全探针在启动 Host 前用芯片 TRNG 完成初始化。
+
 从仓库根目录运行主机测试。
 
 ```sh
 cargo test --locked --manifest-path devices/Cargo.toml --workspace --all-features
 cargo test --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml \
   --features ble-gatt-probe
+```
+
+新机器先在联网时准备三份设备锁文件的依赖，随后可离线运行维护镜像回归。
+
+```sh
+for manifest in devices/Cargo.toml devices/firmware/fr8026d-bringup/Cargo.toml devices/firmware/fr8029d-bringup/Cargo.toml; do
+  cargo fetch --locked --manifest-path "$manifest"
+done
 ```
 
 交叉编译使用仓库固定的 Rust 工具链。`ble-gatt-board` 构建裸机 SRAM 探针。`ble-gatt-freertos,ble-gatt-xip` 构建 FreeRTOS Flash 执行版。FreeRTOS 版需要 Clang 和上游 FreeRTOS-Kernel V11.2.0。已有内核检出可通过 `FREERTOS_KERNEL_DIR` 指定。直接使用下面的检出目录时，固件构建会自动找到内核。
