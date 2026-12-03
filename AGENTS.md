@@ -29,3 +29,36 @@
   No `todo!`, `unimplemented!`, production `unwrap`/`expect`, or hidden failures.
 - Apply Conventional Commits. Keep secrets and private paths out of source,
   documentation, examples, logs intended for distribution, and commit messages.
+
+## Debug logs and firmware evidence
+
+- For routine sessions, log errors, state changes and counters. Configure the
+  host recorder to rotate at 10 MiB and keep three files per session, including
+  the active file. Keep routine logs from successful sessions for seven days.
+  Capture HCI or J-Link traces for a specific failure. Pin the failing run and
+  a successful comparison until the issue is closed. Keep formal acceptance
+  evidence outside the rotation.
+- Keep temporary builds in Cargo's target directory. Archive individual files
+  used for acceptance in a private store outside the checkout. For each flashed
+  image, record its SHA-256, source commit, board and build profile. Keep the
+  matching symbol ELF when crash analysis requires it. Store each distinct
+  artifact once under its SHA-256 and make the stored object read-only.
+- For each board restore, take a fresh full-chip readback into a new file.
+  Keep the pre-flash backup through restore and write-protection verification.
+  Before deduplicating, verify the size and SHA-256 of both the new file and
+  the stored object. Record the run ID, relative path, capture time and digest
+  before replacing the duplicate with a relative link. Reopen the run path and
+  check its digest. Preserve differing readbacks for diagnosis.
+
+## Acceptance records on main
+
+- Reuse the project checkout for sequential branches. Use a separate worktree
+  when tasks run concurrently or two versions need a side-by-side comparison.
+- On the feature branch, add a short acceptance entry to the relevant firmware
+  README. Include the tested commit and image digest, board and runtime profile,
+  checks performed, results and outstanding checks. Distinguish host tests, CI
+  and board measurements. Use a run ID to locate private evidence.
+- Include the acceptance entry in the same merge as the code it covers. Before
+  retiring the worktree, verify that the entry and tested changes reached
+  `main` and that each referenced run and artifact opens from the external
+  archive with its recorded digest. Leave the build cache out of the archive.
