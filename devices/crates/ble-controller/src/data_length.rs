@@ -71,11 +71,13 @@ impl DataLength {
     pub(crate) fn control(self, opcode: u8) -> [u8; 9] {
         let mut p = [0; 9];
         p[0] = opcode;
-        for (field, bytes) in [self.rx_octets, self.rx_time, self.tx_octets, self.tx_time]
-            .iter()
-            .zip(p[1..].chunks_exact_mut(2))
+        let (words, _) = p[1..].as_chunks_mut::<2>();
+        for (bytes, field) in
+            words
+                .iter_mut()
+                .zip([self.rx_octets, self.rx_time, self.tx_octets, self.tx_time])
         {
-            bytes.copy_from_slice(&field.to_le_bytes());
+            *bytes = field.to_le_bytes();
         }
         p
     }

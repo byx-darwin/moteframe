@@ -120,14 +120,15 @@ impl HciBuffer {
                 }
                 let mut p = [0; 11];
                 p[0] = 7;
-                for (bytes, field) in p[1..].chunks_exact_mut(2).zip([
+                let (words, _) = p[1..].as_chunks_mut::<2>();
+                for (bytes, field) in words.iter_mut().zip([
                     id.handle(),
                     limits.tx_octets,
                     limits.tx_time,
                     limits.rx_octets,
                     limits.rx_time,
                 ]) {
-                    bytes.copy_from_slice(&field.to_le_bytes());
+                    *bytes = field.to_le_bytes();
                 }
                 self.packet(0x3e, &p);
             }

@@ -47,6 +47,12 @@ jobs:
           cargo fmt "${packages[@]}" -- --check
           cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings
           cargo build --locked "${packages[@]}" --release --target thumbv8m.main-none-eabi
+      - name: Lint the shared BLE controller
+        working-directory: devices
+        run: |
+          cargo clippy --locked --offline -p ble-controller --all-targets -- -D warnings
+          cargo clippy --locked --offline -p ble-controller --all-targets --all-features -- -D warnings
+          cargo clippy --locked --offline -p ble-controller --lib --all-features --target thumbv8m.main-none-eabi -- -D warnings
       - name: Check FR8029D host and bare-metal build
         run: |
           cargo clippy --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --all-targets -- -D warnings
@@ -122,7 +128,7 @@ jobs:
             target=thumbv8m.main-none-eabi
             sh build-radio.sh --features "ble-gatt-xip-compact,ble-gatt-event-driven$extra"
             export FR29_OTA_IMAGE="$RUNNER_TEMP/$runtime-next.bin"
-            PYTHONPATH=tools python3 - "target/$target/release/fr8029d-ble-adv" "$FR29_OTA_IMAGE" <<'PYTHON'
+            PYTHONPATH=tools python3 - "${CARGO_TARGET_DIR:-target}/$target/release/fr8029d-ble-adv" "$FR29_OTA_IMAGE" <<'PYTHON'
           from pathlib import Path
           import sys
           from gatt_notify_memory import inspect_image
@@ -130,6 +136,28 @@ jobs:
           Path(sys.argv[2]).write_bytes(b"".join(data for _, data in image.loads))
           PYTHON
             sh build-radio.sh --features "ble-gatt-ota$extra"
+          done
+      - name: Link FR8029D secure GATT images for both runtimes and packet lengths
+        working-directory: devices/firmware/fr8029d-bringup
+        run: |
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/fr29-secure.XXXXXXXX")
+          export CARGO_TARGET_DIR="$lab/target"
+          export FR29_WEARABLE_CREDENTIAL="$lab/credentials/board.bin"
+          cargo run --offline --locked --manifest-path ../../Cargo.toml -p moteframe-wearable-protocol \
+            --example bench_credentials -- provision "$lab/credentials"
+          elf="$CARGO_TARGET_DIR/thumbv8m.main-none-eabi/release/fr8029d-ble-adv"
+          for runtime in bare freertos; do
+            export FR29_OTA_IMAGE="$RUNNER_TEMP/$runtime-next.bin"
+            base=wearable-secure-probe
+            if [ "$runtime" = freertos ]; then base="$base,ble-gatt-freertos"; fi
+            for packet in short long; do
+              features="$base"
+              if [ "$packet" = long ]; then features="$base,ble-gatt-dle"; fi
+              sh build-radio.sh --offline --features "$features"
+              install -m 400 "$elf" "$lab/$runtime-$packet.elf"
+              (cd "$lab" && sha256sum "$runtime-$packet.elf")
+            done
           done
       - name: Verify BLE OTA into both layout-v2 slots
         working-directory: devices/firmware/fr8029d-bringup

@@ -174,7 +174,7 @@ fn test_should_retry_full_fifo_and_credit_only_matching_air_ack() {
     core.send_acl(id, frame(1)).unwrap();
     core.send_acl(id, frame(2)).unwrap();
     core.service().unwrap();
-    assert!(core.backend_mut().sent.is_empty());
+    assert_eq!(core.backend_mut().sent.len(), 0);
     assert_eq!(core.pending_acl(), 2);
     core.backend_mut().busy = false;
     core.service().unwrap();
@@ -231,7 +231,7 @@ fn test_should_latch_uncertain_hardware_failure_until_successful_reset() {
     assert!(core.service().is_err());
     core.backend_mut().fail = false;
     assert!(core.service().is_err());
-    assert!(core.backend_mut().sent.is_empty());
+    assert_eq!(core.backend_mut().sent.len(), 0);
     core.reset().unwrap();
     assert!(core.service().is_ok());
     assert!(core.connection().is_none());

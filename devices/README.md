@@ -13,6 +13,21 @@
 `embassy_crypto::rng_impl!` 驱动，并在首次生成地址或启动配对前用设备熵初始化。
 FR8026D 维护镜像和 FR8029D 安全探针在启动 Host 前用芯片 TRNG 完成初始化。
 
+从已发布的 TrouBLE 0.8.0 迁移到仓库锁定的 `91bb97c` 时，穷举匹配
+`ConnectionEvent` 或 `GattConnectionEvent` 的代码需要为两个新事件补充分支。
+此变化也适用于关闭 `smp` 的构建。以下是添加到原 `match` 中的两个分支。
+使用普通连接时令 `E` 为 `ConnectionEvent`，使用 GATT 服务时令 `E` 为 `GattConnectionEvent`。
+
+```rust
+E::PhyUpdateFailed { status } => report_phy_failure(status.into_inner()),
+E::ConnectionParamsUpdateFailed { status } => report_params_failure(status.into_inner()),
+```
+
+示例中的两个 `report_*` 函数由应用提供，接收控制器返回的 HCI 状态码。
+PHY 更新失败时继续使用当前收发 PHY。连接参数更新失败时沿用当前间隔、外设延迟和监督超时。
+分别收到 `PhyUpdated` 或 `ConnectionParamsUpdated` 后，再更新对应的本地状态。
+可直接编译的两个穷举示例见[下游兼容性回归](crates/ble-host-trouble/tests/link_updates.rs)。
+
 从仓库根目录运行主机测试。
 
 ```sh
@@ -20,6 +35,14 @@ cargo test --locked --manifest-path devices/Cargo.toml --workspace --all-feature
 cargo test --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml \
   --features ble-gatt-probe
 ```
+
+2026-12-03 基于 `54e100d` 的 HCI 修订通过设备工作区 119 项默认配置测试和 244 项全特性测试。
+新增的[控制器回归](crates/ble-controller/tests/hci.rs)验证了丢弃尚未轮询的 Reset 后广播仍然开启，
+首次轮询时命令才读取控制器状态，以及不支持的同步和等时数据包在首次轮询时返回错误。
+长包用例将本端发送上限设为 100 B / 2000 µs，接收上限设为 251 B / 2120 µs，
+逐字节核对链路层请求先列接收参数、HCI 事件先列发送参数。分别对调两个报文的收发字段后，用例均按预期失败。
+设备 CI 直接对 `ble-controller` 执行严格 Clippy，覆盖主机默认和全特性配置（含测试），以及 Cortex-M33 全特性库。
+FR8026D 和 FR8029D 均完成裸机、FreeRTOS 的标准包和长包 SRAM 离线链接。
 
 新机器先在联网时准备三份设备锁文件的依赖，随后可离线运行维护镜像回归。
 

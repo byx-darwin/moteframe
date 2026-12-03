@@ -319,7 +319,7 @@ mod external_wake {
         ));
         backend.0.borrow_mut().tx_backpressured = true;
         h.service().unwrap();
-        assert!(backend.0.borrow().sent.is_empty());
+        assert_eq!(backend.0.borrow().sent.len(), 0);
         backend.0.borrow_mut().tx_backpressured = false;
         h.service().unwrap();
 
@@ -381,7 +381,7 @@ mod external_wake {
         h.command(0x200a, &[1]).unwrap();
         connect(&backend);
         h.service().unwrap();
-        assert!(backend.0.borrow().sent.is_empty());
+        assert_eq!(backend.0.borrow().sent.len(), 0);
         let next = AclPacket::new(
             ConnHandle::new(2),
             AclPacketBoundary::FirstNonFlushable,
@@ -466,6 +466,66 @@ fn advertise(h: &HciController<Backend>) {
     configure(h);
     h.command(0x200a, &[1]).unwrap();
 }
+
+#[test]
+fn reset_waits_for_the_first_poll() {
+    let (h, backend) = setup();
+    advertise(&h);
+    let reset = Reset::new();
+    drop(reset.exec(&h));
+    assert!(backend.0.borrow().radio_active);
+
+    let pending = reset.exec(&h);
+    assert!(backend.0.borrow().radio_active);
+    run(pending).unwrap();
+    assert!(!backend.0.borrow().radio_active);
+}
+
+#[test]
+fn async_command_observes_controller_state_at_first_poll() {
+    use bt_hci::{
+        cmd::{AsyncCmd, le::LeReadRemoteFeatures},
+        param::Error,
+    };
+
+    let h = HciController::new(Controller::new(
+        Backend::default(),
+        Version::new(8, 0xffff, 1),
+    ));
+    let query = LeReadRemoteFeatures::new(ConnHandle::new(1));
+    assert!(matches!(
+        run(query.exec(&h)),
+        Err(bt_hci::cmd::Error::Hci(Error::CMD_DISALLOWED))
+    ));
+
+    let pending = query.exec(&h);
+    run(Reset::new().exec(&h)).unwrap();
+    assert!(matches!(
+        run(pending),
+        Err(bt_hci::cmd::Error::Hci(Error::UNKNOWN_CMD))
+    ));
+}
+
+#[test]
+fn sync_and_iso_writes_report_unsupported_on_the_first_poll() {
+    use bt_hci::{
+        FromHciBytes,
+        data::{IsoPacket, SyncPacket},
+    };
+
+    let (h, _) = setup();
+    let sync = SyncPacket::from_hci_bytes_complete(&[1, 0, 0]).unwrap();
+    let iso = IsoPacket::from_hci_bytes_complete(&[1, 0x10, 0, 0]).unwrap();
+    assert!(matches!(
+        run(h.write_sync_data(&sync)),
+        Err(HciError::Unsupported)
+    ));
+    assert!(matches!(
+        run(h.write_iso_data(&iso)),
+        Err(HciError::Unsupported)
+    ));
+}
+
 #[test]
 fn test_should_use_real_typed_startup_commands_and_reject_unsupported_before_side_effects() {
     let (h, b) = setup();
@@ -754,6 +814,42 @@ fn negotiates_and_transfers_full_hci_acl_payload_both_ways() {
     assert!(
         matches!(run(h.read(&mut buf)).unwrap(), bt_hci::ControllerToHostPacket::Event(e) if e.kind == bt_hci::event::EventKind::NumberOfCompletedPackets)
     );
+}
+
+#[cfg(feature = "data-length")]
+#[test]
+fn asymmetric_data_length_reports_transmit_then_receive_limits_to_the_host() {
+    let (h, b) = setup();
+    b.0.borrow_mut().lengths = Some(DataLength::MAX);
+    // Suggest TX 100 octets / 2000 µs; RX remains 251 octets / 2120 µs.
+    h.command(0x2024, &[100, 0, 0xd0, 0x07]).unwrap();
+    advertise(&h);
+    b.0.borrow_mut().events.push_back(LinkEvent::Connected(
+        Peer::new([7; 6], true),
+        ConnectionParameters::new(24, 0, 72).unwrap(),
+    ));
+    let mut buf = h.alloc_buf().unwrap();
+    run(h.read(&mut buf)).unwrap();
+
+    let (token, request) = b.0.borrow().sent[0];
+    // On the radio LL_LENGTH_REQ advertises RX first, then TX.
+    assert_eq!(request.payload(), &[0x14, 251, 0, 0x48, 8, 100, 0, 0xd0, 7]);
+    let peer_response = LinkFrame::new(
+        FrameKind::Control,
+        &[0x15, 251, 0, 0x48, 8, 251, 0, 0x48, 8],
+    )
+    .unwrap();
+    b.0.borrow_mut().events.extend([
+        LinkEvent::Acknowledged(token),
+        LinkEvent::Received(peer_response),
+    ]);
+
+    let bt_hci::ControllerToHostPacket::Event(event) = run(h.read(&mut buf)).unwrap() else {
+        panic!("expected an HCI LE Data Length Change event");
+    };
+    assert_eq!(event.kind, bt_hci::event::EventKind::Le);
+    // Subevent, handle 1, effective TX octets/time, effective RX octets/time.
+    assert_eq!(event.data, [0x07, 1, 0, 100, 0, 0xd0, 7, 251, 0, 0x48, 8]);
 }
 
 #[cfg(feature = "data-length")]
@@ -1107,7 +1203,7 @@ mod encryption_tests {
         host.service().unwrap();
         send(AclPacketBoundary::Continuing, &[0x0b, 0x08]);
         host.service().unwrap();
-        assert!(b.0.borrow().smp.is_empty());
+        assert_eq!(b.0.borrow().smp.len(), 0);
         ack_last(&b);
         host.service().unwrap();
         for (kind, data) in [

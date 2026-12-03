@@ -147,7 +147,16 @@ FreeRTOS 的 IRQ 主栈另剩 368 B，Idle 栈剩 944 B。表中水位取两组�
 
 ### 穿戴协议的加密连接验收
 
-TrouBLE 更新至 `91bb97c` 后，使用临时测试凭据重新链接了 `wearable-secure-probe` 的裸机和 FreeRTOS 镜像。下游主机回归验证了用同一把 IRK 生成并解析私有地址。该版本的实机配对与加密 OTA 尚待复测。
+**2026-12-03 离线链接复验。** 固件源码为 MoteFrame 提交 `54e100dea2b9ebb4dc96cd3e1c166594637e1f0a`，TrouBLE 修订为 `91bb97c`。本机按设备 CI 步骤生成裸机和 FreeRTOS 各自的 OTA 输入，再用同一组临时凭据构建四份安全固件。工具链为 Rust 1.100.1，目标为 `thumbv8m.main-none-eabi`，使用 `release` 和 `build-radio.sh`。FreeRTOS 内核为 V11.2.0（`0adc196d`）。
+
+| 运行时 | 功能（均启用 `wearable-secure-probe`） | XIP 映像载荷（B） | 本次 ELF 的 SHA-256 |
+| --- | --- | ---: | --- |
+| 裸机 | 短包 | 140,860 | `40b48e4c9bc62c9cc656e148656edb1299fbee3c1cde324d2447f5f9ea029ca0` |
+| 裸机 | 长包（`ble-gatt-dle`） | 144,372 | `b1769a21ab946806bac42ecee207ed7b5f956852bd5e85da8fe2b9df8c97a167` |
+| FreeRTOS | 短包（`ble-gatt-freertos`） | 143,896 | `030db227b76de7d9ceb9e9cae8341dab5bfa7fc9524ddd6de953fd3f2850cbe0` |
+| FreeRTOS | 长包（`ble-gatt-freertos,ble-gatt-dle`） | 147,424 | `de28047a3e9d40b7d809a4a803d09fec7b654c7bfc795b75f297d7bb59e1df13` |
+
+私有验收记录 `fr29-secure-link-54e100d-d_4apuyw` 保留四份 ELF，均已按表中摘要复核。重新生成测试凭据会改变镜像摘要。主机回归另覆盖同一把 IRK 的私有地址生成与解析。此源码版本的板端配对、加密 OTA 和运行栈水位仍待实测。
 
 `wearable-secure-probe` 生成名为 `FR29-SMP` 的 XIP 测试固件。TrouBLE 使用 LE Secure Connections Just Works 配对，FR8029D 的 TRNG 给配对和 App 挑战提供随机数，基带处理链路 AES-CCM。每次连接重新配对，临时 LTK 随连接释放。Just Works 不提供抗中间人认证。App 身份由设备单独校验安装实例的 AES-CMAC 证明。F1 控制写和 F2 通知订阅均要求链路加密。
 

@@ -11,11 +11,9 @@ use bt_hci::{
     controller::{Controller as Hci, ControllerCmdAsync, ControllerCmdSync},
     data::{AclBroadcastFlag, AclPacket, AclPacketBoundary, IsoPacket, SyncPacket},
 };
-#[cfg(any(feature = "external-wake", feature = "data-length"))]
-use core::future::Future;
 use core::{
     cell::{Cell, RefCell},
-    future::poll_fn,
+    future::{Future, poll_fn, ready},
     task::{Poll, Waker},
 };
 /// HCI adapter error, preserving the underlying controller failure.
@@ -309,7 +307,7 @@ impl<B: LinkBackend> HciController<B> {
             return Err(bt_hci::param::Error::UNSUPPORTED.into());
         }
         cmd.params()
-            .write_hci(&mut &mut bytes[..len])
+            .write_hci(&mut bytes[..len])
             .map_err(|_| cmd::Error::Io(HciError::InvalidPacket))?;
         self.command(C::OPCODE.to_raw(), &bytes[..len])
     }
@@ -389,11 +387,11 @@ impl<B: LinkBackend> Hci for HciController<B> {
         })
         .await
     }
-    async fn write_sync_data(&self, _: &SyncPacket<'_>) -> Result<(), Self::Error> {
-        Err(HciError::Unsupported)
+    fn write_sync_data(&self, _: &SyncPacket<'_>) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(Err(HciError::Unsupported))
     }
-    async fn write_iso_data(&self, _: &IsoPacket<'_>) -> Result<(), Self::Error> {
-        Err(HciError::Unsupported)
+    fn write_iso_data(&self, _: &IsoPacket<'_>) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(Err(HciError::Unsupported))
     }
     async fn read<'a>(
         &self,
@@ -470,16 +468,27 @@ impl<B: LinkBackend> Hci for HciController<B> {
             .map_err(|_| HciError::InvalidPacket)
     }
 }
+// Host commands may change radio state. Submit once, only when the Host polls.
+fn on_first_poll<T>(command: impl FnOnce() -> T) -> impl Future<Output = T> {
+    let mut command = Some(command);
+    poll_fn(move |_| match command.take() {
+        Some(run) => Poll::Ready(run()),
+        None => Poll::Pending,
+    })
+}
+
 impl<B: LinkBackend, C: SyncCmd + ?Sized> ControllerCmdSync<C> for HciController<B> {
-    async fn exec(&self, cmd: &C) -> Result<C::Return, cmd::Error<Self::Error>> {
-        let reply = self.encode_command(cmd)?;
-        C::Return::from_hci_bytes_complete(reply.as_slice())
-            .map_err(|_| cmd::Error::Io(HciError::InvalidPacket))
+    fn exec(&self, cmd: &C) -> impl Future<Output = Result<C::Return, cmd::Error<Self::Error>>> {
+        on_first_poll(move || {
+            let reply = self.encode_command(cmd)?;
+            C::Return::from_hci_bytes_complete(reply.as_slice())
+                .map_err(|_| cmd::Error::Io(HciError::InvalidPacket))
+        })
     }
 }
 impl<B: LinkBackend, C: AsyncCmd + ?Sized> ControllerCmdAsync<C> for HciController<B> {
-    async fn exec(&self, cmd: &C) -> Result<(), cmd::Error<Self::Error>> {
-        self.encode_command(cmd).map(|_| ())
+    fn exec(&self, cmd: &C) -> impl Future<Output = Result<(), cmd::Error<Self::Error>>> {
+        on_first_poll(move || self.encode_command(cmd).map(|_| ()))
     }
 }
 
