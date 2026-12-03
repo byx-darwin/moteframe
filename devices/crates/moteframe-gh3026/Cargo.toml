@@ -1,0 +1,15 @@
+[package]
+workspace = "../.."
+name = "moteframe-gh3026"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+embedded-hal = { version = "=1.0.0", default-features = false }
+moteframe-i2c = { path = "../../../crates/moteframe-i2c", version = "=0.2.0", features = ["controller"] }
+
+[lints]
+workspace = true

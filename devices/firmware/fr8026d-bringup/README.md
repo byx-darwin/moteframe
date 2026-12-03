@@ -116,6 +116,8 @@ cargo build --offline --locked --manifest-path devices/Cargo.toml -p fr8026d-chi
 
 主机 83 项通过，相关特性的严格 Clippy 和全特性 release 构建通过。全特性严格 Clippy 仍会报告既有 OTP 代码的 `chunks_exact_to_as_chunks` 项。
 
+2026-12-04 的本地候选基于 `14cbf1848d861d7c68da005c20fccb95dcb243c8`。IRQ5 的唯一分派器可通过 `IrqEntry::acknowledge_only` 确认一个自有 PMU 引脚。主机模型验证单引脚 W1C、清 CPU pending 后出现其它来源、写入或随后复查失败时保留寄存器错误。芯片与系列层合计 84 项主机测试通过，Cortex-M33 全特性 release 构建及 `pmu-pins` 特性的严格 Clippy 通过。实机仍需核对持续有效电平如何重新置位、唤醒期间的 FRSPIM 时钟与中断延迟。
+
 ## SRAM 布局与进入方式
 
 | 用途 | 地址范围（末端不含） |

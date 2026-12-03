@@ -43,7 +43,7 @@ jobs:
       - name: Check shared I2C peripheral drivers on host and Cortex-M33
         working-directory: devices
         run: |
-          packages=(-p moteframe-gx112 -p moteframe-sc7a20 -p moteframe-sgm41562)
+          packages=(-p moteframe-bd1866 -p moteframe-gh3026 -p moteframe-gx112 -p moteframe-sc7a20 -p moteframe-sgm41562)
           cargo fmt "${packages[@]}" -- --check
           cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings
           cargo build --locked "${packages[@]}" --release --target thumbv8m.main-none-eabi

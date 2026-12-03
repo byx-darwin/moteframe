@@ -204,6 +204,44 @@ pub fn monitor_source(mut read: impl FnMut(u8) -> Option<u8>) -> Option<u8> {
     }
     read(0x37).filter(|&value| value != 0)
 }
+/// Result of servicing a single owned PMU monitor while IRQ5 remains enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonitorDispatch {
+    /// Only the requested pad was pending. Both the peripheral and CPU were serviced.
+    Handled,
+    /// Nothing was acknowledged. The snapshot is absent for a busy port or ambiguous group.
+    Deferred(Option<u8>),
+    /// The requested pad was acknowledged, but at least one peripheral reason remains.
+    PendingAfterAck,
+}
+
+/// Try one W1C only for an exclusive, exactly matching pad under the dispatcher's
+/// serialization. Clear the old CPU pend after W1C, then check the live pad and both
+/// groups. IRQ5 stays enabled so a later edge pends across exception return.
+/// Two pulses on the same sticky pad can coalesce. At most seven PMU exchanges.
+///
+/// # Errors
+/// Returns the first write or subsequent verification error. The dispatcher must
+/// retain it, mask IRQ5 and stop acknowledgements until explicit recovery.
+pub fn acknowledge_only(
+    pin: Pin,
+    mut exchange: impl FnMut(u8, Option<u8>) -> Option<u8>,
+    clear_cpu_pending: impl FnOnce(),
+) -> Result<MonitorDispatch, Error> {
+    let raw = monitor_source(|reg| exchange(reg, None));
+    if raw != Some(pin.mask()) {
+        return Ok(MonitorDispatch::Deferred(raw));
+    }
+    exchange(0x36, Some(pin.mask())).ok_or(Error::Write(0x36))?;
+    clear_cpu_pending();
+    for register in [0x37, 0x4c, 0x4d] {
+        if exchange(register, None).ok_or(Error::Read(register))? != 0 {
+            return Ok(MonitorDispatch::PendingAfterAck);
+        }
+    }
+    Ok(MonitorDispatch::Handled)
+}
+
 /// Shared IRQ5 dispatcher. Only its board-wide owner manipulates the NVIC line.
 pub trait SharedVector {
     fn clear_cpu_pending(&mut self);
@@ -230,9 +268,9 @@ pub mod hardware {
     use fr802x_common::pmu;
     /// Ownership token for the foreground configuration path.
     struct Bus<'a>(&'a DataLatch);
-    /// Independently movable read-only IRQ capability. It never clears a flag or updates a pad.
+    /// Independently movable IRQ monitor capability for the claimed pad mask.
     #[derive(Debug)]
-    pub struct MonitorPeek(());
+    pub struct MonitorPeek(u8);
 
     /// # Safety
     /// Reserve the specific pads, aliases and their monitor configuration for this owner
@@ -248,7 +286,7 @@ pub mod hardware {
                 bus: Bus(latch),
                 owned: owned & 0x38,
             },
-            MonitorPeek(()),
+            MonitorPeek(owned & 0x38),
         )
     }
     /// IRQ-side line mask and exclusive foreground rearm capability.
@@ -273,6 +311,30 @@ pub mod hardware {
         }
     }
     impl IrqEntry {
+        /// Service one claimed pad while IRQ5 stays enabled. The dispatcher serializes
+        /// the whole call against its foreground pending/acknowledge sequence, and
+        /// qualifies clocks and latency for up to seven bounded FRSPIM exchanges.
+        ///
+        /// # Errors
+        /// Rejects unclaimed pads before I/O. Propagates an uncertain W1C or failed verification.
+        pub fn acknowledge_only(
+            &mut self,
+            monitor: &mut MonitorPeek,
+            pin: Pin,
+        ) -> Result<super::MonitorDispatch, super::Error> {
+            if monitor.0 & pin.mask() == 0 {
+                return Err(super::Error::Unowned(pin));
+            }
+            super::acknowledge_only(
+                pin,
+                |r, v| {
+                    // SAFETY: claim reserves these pads and the shared serial clock. exchange
+                    // serializes transactions; this IRQ owner writes only its observed W1C bit.
+                    unsafe { pmu::exchange(r, v.map(u32::from)) }.map(|value| value as u8)
+                },
+                || nvic_write(0xe000_e280),
+            )
+        }
         /// Mask only IRQ5 to avoid repeated exception entry before deferred W1C.
         pub fn defer(&mut self) {
             nvic_write(0xe000_e180);

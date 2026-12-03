@@ -221,3 +221,59 @@ fn stale_gpio_flag_from_a_different_shared_cause_cannot_identify_this_irq() {
     assert_eq!(cause(Some(0), Some(0x20), Some(0x10)), Some(0x10));
     assert_eq!(cause(Some(0), None, Some(0x10)), None);
 }
+
+#[test]
+fn exclusive_interrupt_acknowledges_only_the_owned_bit_and_rechecks_after_clearing_cpu_pending() {
+    use fr8026d_chip::pmu_pins::{MonitorDispatch, acknowledge_only};
+    use std::cell::Cell;
+
+    let test = |before: u8, after: u8, shared_after: Option<u8>, write_ok: bool| {
+        let cleared_cpu = Cell::new(false);
+        let mut writes = vec![];
+        let result = acknowledge_only(
+            Pin::Pp4,
+            |r, v| match (r, v) {
+                (0x4c, None) => Some(0),
+                (0x4d, None) if cleared_cpu.get() => shared_after,
+                (0x4d, None) => Some(0x20),
+                (0x37, None) => Some(if cleared_cpu.get() { after } else { before }),
+                (0x36, Some(w)) => {
+                    writes.push(w);
+                    write_ok.then_some(0)
+                }
+                _ => panic!("unexpected PMU operation"),
+            },
+            || cleared_cpu.set(true),
+        );
+        (result, writes, cleared_cpu.get())
+    };
+    assert_eq!(
+        test(0x18, 0, Some(0), true),
+        (Ok(MonitorDispatch::Deferred(Some(0x18))), vec![], false)
+    );
+    assert_eq!(
+        test(0x10, 0, Some(0), true),
+        (Ok(MonitorDispatch::Handled), vec![0x10], true)
+    );
+    assert_eq!(
+        test(0x10, 8, Some(0), true).0,
+        Ok(MonitorDispatch::PendingAfterAck)
+    );
+    assert_eq!(
+        test(0x10, 0, Some(1), true).0,
+        Ok(MonitorDispatch::PendingAfterAck)
+    );
+    assert_eq!(test(0x10, 0, None, true).0, Err(Error::Read(0x4d)));
+    assert_eq!(
+        test(0x10, 0, Some(0), false),
+        (Err(Error::Write(0x36)), vec![0x10], false)
+    );
+    assert_eq!(
+        acknowledge_only(
+            Pin::Pp4,
+            |_, _| None,
+            || panic!("CPU clear before acknowledge")
+        ),
+        Ok(MonitorDispatch::Deferred(None))
+    );
+}

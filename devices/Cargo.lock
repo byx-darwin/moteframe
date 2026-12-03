@@ -666,6 +666,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "moteframe-bd1866"
+version = "0.1.0"
+dependencies = [
+ "moteframe-i2c",
+]
+
+[[package]]
+name = "moteframe-gh3026"
+version = "0.1.0"
+dependencies = [
+ "embedded-hal 1.0.0",
+ "moteframe-i2c",
+]
+
+[[package]]
 name = "moteframe-gx112"
 version = "0.1.0"
 dependencies = [

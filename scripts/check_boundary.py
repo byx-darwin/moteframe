@@ -89,6 +89,7 @@ BINARY_SUFFIXES = {".bin", ".lib", ".a", ".elf", ".hex", ".pdf", ".doc", ".docx"
 DEVICE_FIRMWARE = {"fr8026d-bringup", "fr8029d-bringup"}
 SHARED_DEVICE_CRATES = {
     "ble-controller", "ble-host-trouble", "moteframe-ota", "moteframe-wearable-protocol",
+    "moteframe-bd1866", "moteframe-gh3026",
     "moteframe-gx112", "moteframe-sc7a20", "moteframe-sgm41562",
 }
 DEVICE_ARTIFACT_DIRS = {
