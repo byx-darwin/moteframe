@@ -294,6 +294,7 @@ jobs:
           swift -D BLE_CONNECT_TESTS devices/scripts/ble_connect.swift
           swift -D BLE_SDK_COMPAT_TESTS devices/scripts/ble_sdk_compat.swift
           swift -D BLE_OTA_TESTS devices/scripts/ble_ota.swift
+          swift -D BLE_PERIPHERAL_TESTS devices/scripts/ble_peripheral.swift
           swiftc -warnings-as-errors -typecheck devices/scripts/ble_peripheral.swift
           swiftc -typecheck devices/scripts/ble_ota.swift
           swiftc -warnings-as-errors devices/scripts/ble_wearable_secure.swift -o "$RUNNER_TEMP/ble_wearable_secure"

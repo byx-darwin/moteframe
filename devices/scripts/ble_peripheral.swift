@@ -46,6 +46,10 @@ struct ReconnectCheck {
     var passed: Bool { completed == rounds && failure == nil }
     var finished: Bool { passed || failure != nil }
 
+    init(rounds: Int) {
+        self.rounds = rounds
+    }
+
     mutating func subscribe(_ peer: UUID, maxValueBytes: Int) -> Bool {
         guard !finished else { return false }
         guard case .subscription = stage, device == nil || device == peer else {
