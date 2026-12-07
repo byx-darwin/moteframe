@@ -29,6 +29,11 @@ use radio_chip::radio::records::{
 };
 const INVALID_ADV_STATUS: u16 = 0x003d;
 const CONNECT_REQUEST_BYTES: usize = 34;
+pub(super) const PACKET_BYTES: usize = if cfg!(feature = "ble-central-board") {
+    37
+} else {
+    CONNECT_REQUEST_BYTES
+};
 const SCAN_REQUESTS: usize = 16;
 const CONNECT_ACCEPTED: usize = 17;
 const CONNECT_STATUS_REJECTS: usize = 36;
@@ -50,7 +55,9 @@ pub(super) struct Packet {
     pub status: u16,
     pub time: PacketTime,
     pub link_id: u16,
-    pub payload: [u8; CONNECT_REQUEST_BYTES],
+    #[cfg(feature = "ble-central-board")]
+    pub phy: u8,
+    pub payload: [u8; PACKET_BYTES],
 }
 
 // A completed descriptor is still CPU-owned while RX_READY is set. The
@@ -179,7 +186,7 @@ impl Receiver {
         let Some(packet) = self.take_link()? else {
             return Ok(None);
         };
-        let mut payload = [0; CONNECT_REQUEST_BYTES];
+        let mut payload = [0; PACKET_BYTES];
         let length = usize::from(packet.header >> 8);
         if let Some(bytes) = payload.get_mut(..length) {
             for (index, byte) in bytes.iter_mut().enumerate() {
@@ -220,7 +227,9 @@ impl Receiver {
                 fine_countdown: rx_fine_countdown(fine),
             },
             link_id: rx_link_id(fine),
-            payload: [0; CONNECT_REQUEST_BYTES],
+            #[cfg(feature = "ble-central-board")]
+            phy: (halfword(address + 6) >> 14).to_le_bytes()[0],
+            payload: [0; PACKET_BYTES],
         };
         let length = usize::from(header >> 8);
         if length <= packet.payload.len() {
@@ -272,7 +281,8 @@ impl Receiver {
         if kind != 5 {
             return None;
         }
-        let request = match ConnectionRequest::decode(packet.header, &packet.payload, advertiser) {
+        let body = packet.payload.first_chunk::<CONNECT_REQUEST_BYTES>()?;
+        let request = match ConnectionRequest::decode(packet.header, body, advertiser) {
             Ok(request) => request,
             Err(error) => {
                 increment(CONNECT_DECODE_REJECTS);
@@ -287,7 +297,7 @@ impl Receiver {
         diagnostic(18, u32::from(packet.header));
         diagnostic(19, packet.time.coarse);
         diagnostic(20, u32::from(packet.time.fine_countdown));
-        for (index, bytes) in packet.payload.chunks(4).enumerate() {
+        for (index, bytes) in body.chunks(4).enumerate() {
             let mut word = [0; 4];
             word[..bytes.len()].copy_from_slice(bytes);
             diagnostic(21 + index, u32::from_le_bytes(word));

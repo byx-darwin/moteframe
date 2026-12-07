@@ -7,6 +7,11 @@ publish.workspace = true
 license.workspace = true
 
 [features]
+default = ["compact-peripheral"]
+peripheral = ["trouble-host/peripheral"]
+compact-peripheral = ["peripheral", "trouble-host/l2cap-rx-queue-size-2"]
+central = ["ble-controller/central", "trouble-host/scan", "trouble-host/gatt-client-notification-queue-size-2"]
+dual-role = ["central", "peripheral"]
 smp = ["dep:embassy-crypto-rustcrypto", "dep:embassy-crypto-rand", "trouble-host/security", "ble-controller/encryption", "dep:embassy-sync", "dep:static_cell"]
 extended-mtu = ["dep:embassy-sync", "dep:static_cell"]
 

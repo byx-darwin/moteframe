@@ -13,6 +13,8 @@ moteframe-i2c = { path = "../../../../../crates/moteframe-i2c", version = "=0.2.
 
 [features]
 radio-records = []
+radio-scan = ["radio-records"]
+radio-initiator = ["radio-scan"]
 radio-registers = ["radio-records", "factory-trim"]
 qspi = []
 boot-watchdog = []

@@ -6,8 +6,22 @@ use core::{
     sync::atomic::{Ordering, fence},
 };
 
+#[cfg(feature = "radio-initiator")]
+use super::records::{
+    CONNECTION_CONTROL, LINK_TX_HEAD, SCAN_TX_OFFSET, TX_DONE, TX_HEADER, TX_LINK_MASK, TX_OFFSET,
+    TX_PAYLOAD, TX_PAYLOAD_OFFSET,
+};
+
 #[path = "cold.rs"]
 mod cold;
+
+#[cfg(feature = "radio-initiator")]
+pub mod central_probe;
+#[cfg(feature = "radio-scan")]
+pub mod passive_probe;
+
+#[cfg(feature = "radio-initiator")]
+mod receiver;
 
 const BASEBAND: usize = 0x4000_0000;
 const IRQ_ACK: usize = BASEBAND + 0x20;
@@ -266,4 +280,75 @@ pub unsafe fn set_phy(control: u16, rates: u8) {
     let address = PACKET_RAM + usize::from(control) + 6;
     // SAFETY: This is the aligned rate word of the caller's connection record.
     unsafe { set_packet_halfword(address, phy_control_word(packet_halfword(address), rates)) };
+}
+
+/// One published, unencrypted short packet in the fixed connection TX pair.
+#[cfg(feature = "radio-initiator")]
+pub struct LegacyDataTx {
+    descriptor_offset: u16,
+}
+
+#[cfg(feature = "radio-initiator")]
+impl core::fmt::Debug for LegacyDataTx {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LegacyDataTx").finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "radio-initiator")]
+impl LegacyDataTx {
+    /// Publish one nonempty packet of up to 27 bytes in the installed TX pair.
+    ///
+    /// Returns `None` if the link header or descriptor is invalid or the
+    /// descriptor is still owned by the baseband.
+    ///
+    /// # Safety
+    /// The caller owns the idle fixed connection context and its TX pair.
+    /// The descriptors share one payload buffer. The caller must retain
+    /// exclusive ownership and cannot reuse it before acknowledgement or
+    /// a completed scheduler reset, even if another TX head is available.
+    pub unsafe fn submit(header: u8, payload: &[u8]) -> Option<Self> {
+        let length = u8::try_from(payload.len()).ok()?;
+        // SN and NESN belong to the baseband. Only the LLID and MD are supplied.
+        if !(1..=27).contains(&length) || header & !0x13 != 0 || header & 3 == 0 {
+            return None;
+        }
+        let head = PACKET_RAM + usize::from(CONNECTION_CONTROL) + LINK_TX_HEAD;
+        // SAFETY: The caller owns the installed link's head field.
+        let descriptor_offset = (unsafe { packet_halfword(head) } & TX_LINK_MASK) * 4;
+        if !matches!(descriptor_offset, TX_OFFSET | SCAN_TX_OFFSET) {
+            return None;
+        }
+        let descriptor = PACKET_RAM + usize::from(descriptor_offset);
+        // SAFETY: The head identifies one of the two known aligned descriptors.
+        let next = unsafe { packet_halfword(descriptor) };
+        if next & TX_DONE == 0 {
+            return None;
+        }
+
+        // SAFETY: The caller owns the idle TX pair and its bounded shared buffer.
+        unsafe {
+            for (index, &byte) in payload.iter().enumerate() {
+                set_packet_byte(PACKET_RAM + usize::from(TX_PAYLOAD_OFFSET) + index, byte);
+            }
+            set_packet_halfword(descriptor + TX_HEADER, u16::from_le_bytes([header, length]));
+            set_packet_halfword(descriptor + TX_PAYLOAD, TX_PAYLOAD_OFFSET);
+            fence(Ordering::Release);
+            set_packet_halfword(descriptor, next & !TX_DONE);
+        }
+        Some(Self { descriptor_offset })
+    }
+
+    /// Check the descriptor return after a matching connection event.
+    ///
+    /// # Safety
+    /// Only the original baseband owner can observe this token, after the slot
+    /// has completed. The slot must belong to the same link and scheduler run.
+    /// A reset or reinitialization invalidates the token.
+    #[must_use]
+    pub unsafe fn acknowledged(&self) -> bool {
+        // SAFETY: This token identifies an aligned descriptor in the owned TX pair.
+        let word = unsafe { packet_halfword(PACKET_RAM + usize::from(self.descriptor_offset)) };
+        word & TX_DONE != 0
+    }
 }

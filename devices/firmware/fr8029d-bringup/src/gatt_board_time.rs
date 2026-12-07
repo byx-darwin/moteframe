@@ -59,6 +59,14 @@ impl CoarseTime {
 #[cfg(target_arch = "arm")]
 pub(super) use arm::{rebase_clock, run};
 
+#[cfg(all(target_arch = "arm", feature = "ble-dual-role"))]
+#[path = "gatt_board_dual.rs"]
+mod dual;
+
+#[cfg(all(target_arch = "arm", feature = "ble-dual-role"))]
+#[path = "gatt_board_ota.rs"]
+mod ota_board;
+
 #[cfg(target_arch = "arm")]
 mod arm {
     use super::{ClockFault, CoarseTime};
@@ -606,7 +614,7 @@ mod arm {
                     spin_loop();
                 }
             };
-            #[cfg(feature = "ble-gatt-ota-ab")]
+            #[cfg(all(feature = "ble-gatt-ota-ab", not(feature = "ble-dual-role")))]
             let mut ota = {
                 use fr8029d_bringup::{boot_policy::Slot, ota::Receiver, ota_ab_flash::SlotFlash};
                 let running = if cfg!(feature = "boot-slot-a") {
@@ -632,9 +640,15 @@ mod arm {
                     true
                 }
             };
-            #[cfg(any(feature = "ble-gatt-ota-ab", feature = "wearable-secure-probe"))]
+            #[cfg(all(
+                not(feature = "ble-dual-role"),
+                any(feature = "ble-gatt-ota-ab", feature = "wearable-secure-probe")
+            ))]
             let mut ota_wait_from = None;
-            #[cfg(any(feature = "ble-gatt-ota-ab", feature = "wearable-secure-probe"))]
+            #[cfg(all(
+                not(feature = "ble-dual-role"),
+                any(feature = "ble-gatt-ota-ab", feature = "wearable-secure-probe")
+            ))]
             let mut receive = |request: Option<(&[u8], &Waker)>| {
                 use fr8029d_bringup::gatt_runner::OtaReply;
                 use fr8029d_bringup::wake::{OtaWindowAction, ota_window_action};
@@ -683,13 +697,23 @@ mod arm {
                 |event| report.record(event),
                 &mut receive
             ));
-            #[cfg(any(feature = "ble-gatt-ota-ab", feature = "wearable-secure-probe"))]
+            #[cfg(all(
+                not(feature = "ble-dual-role"),
+                any(feature = "ble-gatt-ota-ab", feature = "wearable-secure-probe")
+            ))]
             let mut app = pin!(fr8029d_bringup::gatt_runner::run_event_driven_stepped_ota(
                 backend,
                 &mut resources,
                 identity,
                 |event| report.record(event),
                 &mut receive
+            ));
+            #[cfg(feature = "ble-dual-role")]
+            let mut app = pin!(super::dual::run(
+                backend,
+                &mut resources,
+                identity,
+                |event| report.record(event),
             ));
             #[cfg(not(any(
                 feature = "ble-gatt-ota",

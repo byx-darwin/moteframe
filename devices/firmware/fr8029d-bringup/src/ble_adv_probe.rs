@@ -34,7 +34,10 @@ const BOARD_XIP_ENTRY: u32 = XIP_ENTRY;
     all(feature = "ble-connect-probe", not(feature = "ble-gatt-xip")),
     feature = "ble-gatt-xip-compact"
 ))]
-global_asm!(include_str!("compact_memory.s"), options(raw));
+global_asm!(
+    include_str!("../../../runtimes/cortex-m/compact_memory.s"),
+    options(raw)
+);
 
 global_asm!(
     ".set __fr26_sram_takeover, {fr26}",

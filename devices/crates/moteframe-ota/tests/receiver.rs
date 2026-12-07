@@ -50,13 +50,167 @@ impl<M: Medium, const E: u32, const R: u32, const P: usize> Install<M, P> for Po
         _: &mut M,
         _: &[u8; 40],
         active: Option<(u32, &mut [u8; P])>,
-        _: &mut impl FnMut(u32) -> bool,
+        permit_work: &mut impl FnMut(u32) -> bool,
     ) -> Poll<Result<(), Error>> {
+        if !permit_work(10) {
+            return Poll::Pending;
+        }
         Poll::Ready(if active.is_some() {
             Ok(())
         } else {
             Err(Error::Invalid)
         })
+    }
+}
+
+#[cfg(feature = "maintenance-status")]
+mod maintenance {
+    use super::*;
+    use moteframe_ota::MaintenanceStatus as Status;
+
+    const BEGIN: [u8; 9] = [1, 3, 0, 0, 0, 0, 0, 0, 0];
+    const DATA: [u8; 8] = [2, 0, 0, 0, 0, 11, 22, 33];
+    const RESUME: [u8; 13] = [4, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    fn pin() -> [u8; 40] {
+        let mut trusted = [0; 40];
+        trusted[..8].copy_from_slice(&BEGIN[1..]);
+        trusted
+    }
+
+    #[test]
+    fn a_partial_data_step_suspends_and_aborts_without_losing_the_resume_boundary() {
+        let mut flash = Flash::<1>([0; 32], 0);
+        let mut rx = Receiver::<_, _, 1>::with_policy(&mut flash, Policy::<1, 1>, pin());
+        assert_eq!(rx.maintenance_status(), Status::Idle);
+        rx.receive(&BEGIN).unwrap();
+        assert_eq!(rx.maintenance_status(), Status::Receiving);
+        assert_eq!(
+            rx.poll_receive_with_budget(&DATA, |us| us <= 79),
+            Poll::Pending
+        );
+        assert_eq!(rx.maintenance_status(), Status::WorkPending);
+        rx.suspend();
+        assert_eq!(rx.maintenance_status(), Status::Suspended);
+        assert_eq!(rx.receive(&DATA), Err(Error::Invalid));
+        assert_eq!(rx.maintenance_status(), Status::Suspended);
+        rx.receive(&RESUME).unwrap();
+        assert_eq!(rx.maintenance_status(), Status::Receiving);
+        rx.receive(&DATA).unwrap();
+        rx.abort();
+        assert_eq!(rx.maintenance_status(), Status::Idle);
+        assert_eq!(flash.0[..4], [11, 22, 33, 0]);
+        assert_eq!(flash.1, 4);
+    }
+
+    #[test]
+    fn an_unacknowledged_finish_survives_suspend_and_abort_after_publication() {
+        let mut flash = Flash::<1>([0; 32], 0);
+        let mut rx = Receiver::<_, _, 1>::with_policy(&mut flash, Policy::<1, 1>, pin());
+        rx.receive(&BEGIN).unwrap();
+        rx.receive(&DATA).unwrap();
+        assert_eq!(rx.poll_receive_with_budget(&[3], |_| false), Poll::Pending);
+        assert_eq!(rx.maintenance_status(), Status::WorkPending);
+        rx.suspend();
+        assert_eq!(rx.maintenance_status(), Status::Suspended);
+        rx.receive(&RESUME).unwrap();
+        rx.receive(&DATA).unwrap();
+        rx.receive(&[3]).unwrap();
+        assert_eq!(rx.maintenance_status(), Status::InstallPending);
+        rx.suspend();
+        rx.abort();
+        assert_eq!(rx.receive(&[3]), Err(Error::Invalid));
+        assert_eq!(rx.maintenance_status(), Status::InstallPending);
+    }
+
+    struct JournalPolicy {
+        published: bool,
+        fail_after_marking: bool,
+    }
+
+    impl<M: Medium> Install<M, 1> for JournalPolicy {
+        type Geometry = Policy<1, 1>;
+
+        fn poll_begin(
+            &mut self,
+            _: &mut M,
+            _: &[u8; 40],
+            permit_work: &mut impl FnMut(u32) -> bool,
+        ) -> Poll<Result<u32, Error>> {
+            if !permit_work(5) {
+                return Poll::Pending;
+            }
+            Poll::Ready(if self.published {
+                Err(Error::Pending)
+            } else {
+                Ok(0)
+            })
+        }
+
+        fn poll_finish(
+            &mut self,
+            medium: &mut M,
+            _: &[u8; 40],
+            transfer: Option<(u32, &mut [u8; 1])>,
+            _: &mut impl FnMut(u32) -> bool,
+        ) -> Poll<Result<(), Error>> {
+            if transfer.is_some() {
+                medium.erase(31)?;
+                medium.program(31, &[0x70])?;
+                self.published = true;
+                if self.fail_after_marking {
+                    return Poll::Ready(Err(Error::Media));
+                }
+            }
+            Poll::Ready(if self.published {
+                Ok(())
+            } else {
+                Err(Error::Invalid)
+            })
+        }
+    }
+
+    #[test]
+    fn a_published_install_from_a_previous_session_blocks_exit() {
+        let mut flash = Flash::<1>([0; 32], 0);
+        let policy = JournalPolicy {
+            published: true,
+            fail_after_marking: false,
+        };
+        let mut rx = Receiver::<_, _, 1>::with_policy(&mut flash, policy, pin());
+        assert_eq!(rx.maintenance_status(), Status::Idle);
+        assert_eq!(
+            rx.poll_receive_with_budget(&BEGIN, |_| false),
+            Poll::Pending
+        );
+        assert_eq!(rx.maintenance_status(), Status::WorkPending);
+        rx.suspend();
+        assert_eq!(rx.maintenance_status(), Status::Idle);
+        assert_eq!(rx.receive(&BEGIN), Err(Error::Pending));
+        assert_eq!(rx.maintenance_status(), Status::InstallPending);
+        rx.receive(&[3]).unwrap();
+        assert_eq!(rx.maintenance_status(), Status::InstallPending);
+        assert_eq!(flash.1, 0);
+    }
+
+    #[test]
+    fn a_failed_readback_after_marking_cannot_clear_the_media_fault() {
+        let mut flash = Flash::<1>([0; 32], 0);
+        let policy = JournalPolicy {
+            published: false,
+            fail_after_marking: true,
+        };
+        let mut rx = Receiver::<_, _, 1>::with_policy(&mut flash, policy, pin());
+        rx.receive(&BEGIN).unwrap();
+        rx.receive(&DATA).unwrap();
+        assert_eq!(rx.receive(&[3]), Err(Error::Media));
+        assert_eq!(rx.maintenance_status(), Status::MediaUncertain);
+        rx.suspend();
+        rx.abort();
+        assert_eq!(rx.receive(&BEGIN), Err(Error::Pending));
+        rx.receive(&[3]).unwrap(); // Even a read-only replay cannot clear the first fault.
+        assert_eq!(rx.maintenance_status(), Status::MediaUncertain);
+        assert_eq!(flash.0[31], 0x70);
     }
 }
 
@@ -172,6 +326,10 @@ fn tiny_target_accepts_a_multi_page_write_once_in_single_page_windows() {
 
 #[cfg(feature = "sha256")]
 #[test]
+#[expect(
+    clippy::mut_mut,
+    reason = "The fixture implements Medium for &mut Flash"
+)]
 fn two_byte_reads_verify_known_crc_and_digest_and_expose_the_padding() {
     use moteframe_ota::{ImageScan, manifest};
     let pin = manifest(b"abc").unwrap();

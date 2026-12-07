@@ -29,9 +29,9 @@ mod capture_buffer;
 pub mod capture_demo;
 pub mod connection;
 pub mod flash_layout;
-#[cfg(feature = "ble-gatt-probe")]
+#[cfg(feature = "ble-gatt-profile")]
 pub mod gatt;
-#[cfg(feature = "ble-gatt-probe")]
+#[cfg(feature = "ble-gatt-profile")]
 pub mod gatt_runner;
 #[cfg(feature = "m4-peripherals")]
 pub mod m4_session;
@@ -43,11 +43,16 @@ mod mic_config;
 pub mod mic_session;
 #[cfg(feature = "ota-v1")]
 pub mod ota;
-#[cfg(all(feature = "ble-gatt-ota-ab", target_arch = "arm"))]
+#[cfg(all(
+    any(feature = "ble-gatt-ota-ab", feature = "ble-ab-maintenance"),
+    target_arch = "arm"
+))]
 #[allow(unsafe_code)]
 pub mod ota_ab_flash;
 #[cfg(any(feature = "ota-v1", feature = "boot-supervisor"))]
 mod ota_policy;
+#[cfg(any(feature = "ble-ota-role-switch", feature = "ble-ab-maintenance"))]
+pub mod ota_roles;
 pub mod phy;
 #[cfg(feature = "wearable-guest-probe")]
 mod wearable_guest;

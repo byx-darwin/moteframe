@@ -147,6 +147,15 @@ impl<B: LinkBackend> Controller<B> {
         frame: &LinkFrame,
         authenticated: bool,
     ) -> Result<bool, ControllerError<B::Error>> {
+        #[cfg(feature = "central")]
+        if self.central_link() {
+            // This profile has no Central encryption procedure or authenticated RX.
+            return if authenticated {
+                Err(ControllerError::Protocol)
+            } else {
+                Ok(false)
+            };
+        }
         let phase = self.encryption.phase;
         if self.encryption.busy() && self.encryption.expired(self.backend.data_length_clock()) {
             self.end(0x22)?;

@@ -132,6 +132,10 @@ impl<F> ControllerEvent<F> {
             Self::EncryptionEnabled { id, refresh } => {
                 ControllerEvent::EncryptionEnabled { id, refresh }
             }
+            #[cfg(feature = "central")]
+            Self::InitiationFailed(status) => ControllerEvent::InitiationFailed(status),
+            #[cfg(feature = "central")]
+            Self::AdvertisingReport(report) => ControllerEvent::AdvertisingReport(report),
             Self::Completed { id, packets } => ControllerEvent::Completed { id, packets },
             Self::Connected {
                 id,
@@ -175,7 +179,7 @@ impl EventQueue {
         self.order.clear();
         self.received.clear();
     }
-    #[cfg(feature = "external-wake")]
+    #[cfg(any(feature = "central", feature = "external-wake"))]
     pub const fn is_empty(&self) -> bool {
         self.order.is_empty()
     }

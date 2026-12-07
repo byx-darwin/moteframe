@@ -5,6 +5,9 @@
 #define FR29_BLE_STACK_BYTES (21504U + 24U * 1024U)
 #elif defined(FR29_WEARABLE_SECURE)
 #define FR29_BLE_STACK_BYTES (19456U + 24U * 1024U)
+#elif defined(FR29_DUAL_ROLE)
+/* Includes the Host's Central GATT client and the OTA A/B receiver. */
+#define FR29_BLE_STACK_BYTES (21504U + 8192U)
 #elif defined(FR29_OTA_AB_XIP)
 /* Allow the pending ATT frame, slot verification and boot journal to coexist. */
 #define FR29_BLE_STACK_BYTES 21504U

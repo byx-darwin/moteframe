@@ -49,6 +49,11 @@ wearable-product-ota = ["ota-v1", "dep:moteframe-wearable-protocol"]
 ota-ab = ["ota-v1", "boot-supervisor"]
 ble-gatt-ota = ["ota-v1", "sha2/force-soft-compact", "qspi-config", "ble-gatt-xip-compact", "ble-gatt-event-driven"]
 ble-gatt-ota-ab = ["ota-ab", "ble-gatt-xip-compact", "ble-gatt-event-driven"]
+ble-ota-role-switch = ["ota-ab", "ble-controller/central", "moteframe-ota/maintenance-status"]
+ble-ab-maintenance = ["ota-ab", "ble-gatt-profile", "ble-host-trouble/peripheral", "ble-controller/external-wake", "ble-controller/att-write-receipt", "moteframe-ota/maintenance-status"]
+ble-dual-role-runner = ["ble-ota-role-switch", "ble-ab-maintenance", "ble-host-trouble/dual-role"]
+ble-peripheral = ["ble-gatt-ota-ab", "ble-gatt-1m-only"]
+ble-dual-role = ["ble-dual-role-runner", "ble-central-board", "ble-gatt-ota-ab", "ble-gatt-1m-only"]
 boot-supervisor = ["dep:sha2", "dep:moteframe-ota", "fr8029d-chip/boot-watchdog", "fr8029d-chip/qspi"]
 boot-slot-a = ["boot-supervisor", "ble-gatt-xip", "ble-gatt-event-driven"]
 boot-slot-b = ["boot-supervisor", "ble-gatt-xip", "ble-gatt-event-driven"]
@@ -60,7 +65,12 @@ ble-adv-probe = ["fr8029d-chip/radio"]
 ble-adv-cold = ["ble-adv-probe"]
 ble-adv-cold-xip = ["ble-adv-cold", "fr8029d-chip/radio-xip"]
 ble-connect-probe = ["ble-adv-cold"]
-ble-gatt-probe = ["dep:heapless", "dep:ble-controller", "dep:ble-host-trouble", "dep:bt-hci", "dep:embassy-sync", "dep:embassy-time", "dep:moteframe-ble"]
+ble-passive-scan-probe = ["fr8029d-chip/radio-scan"]
+ble-central-radio-records = ["fr8029d-chip/radio-initiator"]
+ble-central-sram-probe = ["ble-central-radio-records"]
+ble-central-board = ["ble-central-radio-records", "ble-gatt-probe", "ble-controller/central", "fr8029d-chip/trng"]
+ble-gatt-profile = ["dep:heapless", "dep:ble-controller", "dep:ble-host-trouble", "dep:bt-hci", "dep:embassy-sync", "dep:embassy-time", "dep:moteframe-ble"]
+ble-gatt-probe = ["ble-gatt-profile", "ble-host-trouble/compact-peripheral"]
 ble-gatt-board = ["ble-connect-probe", "ble-gatt-probe", "dep:critical-section", "dep:embassy-time-driver"]
 ble-gatt-encryption = ["ble-gatt-probe", "fr8029d-chip/trng", "fr8026d-chip?/trng", "ble-controller/encryption"]
 wearable-secure-probe = ["dep:embassy-crypto", "dep:chacha20", "wearable-product-ota", "ble-gatt-ota", "ble-host-trouble/smp", "ble-gatt-encryption", "ble-controller/smp-trace"]
@@ -96,6 +106,20 @@ bench = false
 name = "fr8026d-ble"
 path = "src/fr8026d_ble_entry.rs"
 required-features = ["fr8026d-radio"]
+test = false
+bench = false
+
+[[bin]]
+name = "fr8029d-ble-central"
+path = "src/fr8029d_ble_central.rs"
+required-features = ["ble-central-sram-probe"]
+test = false
+bench = false
+
+[[bin]]
+name = "fr8029d-ble-scan"
+path = "src/fr8029d_ble_scan.rs"
+required-features = ["ble-passive-scan-probe"]
 test = false
 bench = false
 

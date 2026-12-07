@@ -16,6 +16,8 @@ pub(super) struct Nor {
     pub(super) writes: usize,
     pub(super) fail_journal_marker: bool,
     pub(super) fail_slot_read: Option<u32>,
+    #[cfg(feature = "ble-dual-role-runner")]
+    pub(super) idle_protected: bool,
 }
 
 impl Nor {
@@ -36,6 +38,8 @@ impl Nor {
             writes: 0,
             fail_journal_marker: false,
             fail_slot_read: None,
+            #[cfg(feature = "ble-dual-role-runner")]
+            idle_protected: true,
         };
         append(
             &mut &mut nor,
@@ -96,6 +100,11 @@ impl boot_journal::Medium for &mut Nor {
 
     fn read(&mut self, offset: u32, out: &mut [u8]) -> Result<(), Error> {
         assert!(journal_span(offset, out.len()));
+        #[cfg(feature = "ble-dual-role-runner")]
+        assert!(
+            self.idle_protected,
+            "the journal must not be read while NOR is busy"
+        );
         Nor::read(self, offset, out);
         Ok(())
     }

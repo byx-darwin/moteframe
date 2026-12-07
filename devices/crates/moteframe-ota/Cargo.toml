@@ -11,6 +11,7 @@ description = "Allocation-free resumable firmware receiver with board-supplied f
 workspace = true
 
 [features]
+maintenance-status = []
 sha256 = ["dep:sha2"]
 
 [dependencies]

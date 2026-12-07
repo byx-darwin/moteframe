@@ -326,6 +326,51 @@ cargo build --offline --locked --release --target thumbv8m.main-none-eabi \
 
 本地取证位于 `target/fr8029d-cold-rf-20261125`。`pre-app-v2-trim.log` 和 `pre-app-timing-word.log` 为基带时序配置对照，`phone/` 为单频道实验日志，`three-channels/` 对应手机验收的三频道实验。`xip-boot1/retest.IcWsZb/` 对应 Flash 冷启动复测、写保护检查和完整读回校验。
 
+### HCI 主机射频后端
+
+可选的 `ble-central-board` 将 FR8029D 的 LE 1M 被动扫描、直接建链和 27 B 链路层收发接进现有 HCI 后端。寄存器夹具覆盖完整 31 B 广播数据、HCI Central 建链事件、ATT 载荷经 ACL 双向交付、描述符确认后归还发送额度、重复包过滤、无对端超时、断开后重新扫描和取消建链后切到从机广告。主机路径当前验证单连接和 CSA1，扫描提供未测得的 RSSI（127），未验证主动扫描、主机加密或 2M。
+
+```sh
+cargo test --locked --offline --features ble-central-board,ble-gatt-event-driven --test board_radio
+```
+
+现有裸机和 FreeRTOS 的普通 XIP 验收预算分别是 68 KiB 和 72 KiB。下面的 A/B 主从入口有独立的链接预算。FR8029D 主机实测见下表。FR8029DP 仍待实板验证。[寄存器夹具](tests/board_radio.rs) · [HCI 后端](src/central_board_radio.rs)
+
+**FR8029D DEV0.2 完整主从固件验收。** 测试从 Flash 槽 A 启动主从镜像的 Central 角色，连接同一台 Mac 提供的 GATT 外设。每轮重新扫描、建链并发现服务及特征，验收客户端额外读回 8 B 的 `FR29READ`。随后订阅、带响应写入逐轮变化的 20 B，逐字节比对 Notify，并核对后续 20 + 7 B 的两条通知。每版从启动起计前 12 次尝试，期间暂停 SWD 轮询，最后一次性取回板端结果。
+
+| Flash 验收镜像 | 完整交换 | Mac 读取 / 20 B 带响应写入 | 验收 ELF SHA-256 |
+|---|---:|---:|---|
+| 裸机 + TrouBLE | 12/12 | 12 / 12 | `3a4095bdb6359ac3fb1958f56176845f85e1127562d5df61d9dd8b48ef71b1d7` |
+| FreeRTOS + TrouBLE | 12/12 | 12 / 12 | `c64ddbdf2ddea063bc75be818c278e72cb0567da577bd40d26ee436141941620` |
+
+发起时隙的描述符准备可能耗尽剩余提前量。共享后端现在预先准备独立的数据连接控制区，在提交时重新读取基带时钟，取得锚点后立即安排第一个数据事件。若 E0 已过期，按原锚点和跳频序列尝试下一个连接事件，收到对端有效包后才报告已连接。FreeRTOS 故障注入的 12 轮都抑制了 E0，11 轮在 E1 收到首包，1 轮在 E2 收到，全部完成读写回显。Mac 对照期间有 15 ms 周期的其他蓝牙连接。回显验收客户端选用 31.25 ms 连接间隔，保留 720 ms 链路监督和 5 秒整轮交换上限。板上门控探针和正式验收分别运行。临时引脚采样能观测收发使能，无法还原历史故障的空口包。
+
+本地证据编号 `fr29d-central-schedule.ipG0ZkyY`，源码基线 `14cbf1848d861d7c68da005c20fccb95dcb243c8` 加本地修改。两份镜像均由 `build-radio.sh --role dual --offline` 的 release 配置构建，特性为 `boot-slot-a`，FreeRTOS 另启用 `ble-gatt-freertos`。验收副本包含读取断言和逐轮结果计数。本地 `make check`、射频和主从角色离线回归、两种运行时的 release 构建均通过。测试后恢复 SDK v0.3.6，写保护全字节回读 SR1=`0x7C`、SR2=`0x02`，1 MiB 全片与备份逐字节相同，SHA-256 为 `072524958e690a560a70e50ef64ac6d3992aaa8c908ff240d7042cc0d577b5ed`。
+
+归档中的 `rounds.tsv` 在两版第 1 至 12 轮均记录板端完成码 `0x3000`。下表按轮次列出 Mac 应用日志中从回复 8 B 读取到回复 20 B 写入的时间差（ms），其中包含订阅步骤。
+
+| 运行时 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 裸机 | 252 | 341 | 283 | 283 | 282 | 188 | 188 | 189 | 283 | 187 | 344 | 282 |
+| FreeRTOS | 343 | 312 | 188 | 187 | 188 | 218 | 189 | 219 | 283 | 184 | 285 | 282 |
+
+合入时从主线单独重建了两种 release 镜像。槽 A 裸机 payload 为 116,416 B，FreeRTOS 为 119,464 B；工作树归档的对应常规镜像分别为 116,424 B 和 119,464 B。两组 payload 的摘要分别有差异。上表的空口结果对应表中两份带读取断言的验收 ELF。
+
+### 裸机和 FreeRTOS 的两种 A/B OTA 镜像
+
+板级验收入口用 `build-radio.sh --role peripheral` 或 `--role dual`。两个入口都使用 LE 1M、短包和 layout-v2 A/B OTA。主从版在同一个 Host 上先扫描 Mac 测试服务，再执行带响应写入和 Notify 校验。它用独立的 Flash 和栈预算。构建脚本对主从版固定使用 8 个 TrouBLE L2CAP 接收槽，对仅从机版固定使用 2 个。共享 GATT Client 的离线回归验证服务和特征发现、订阅、20 B 写入回显和连续两条通知。进出 OTA 后再连同一对端时，夹具更换特征和订阅句柄，验证重新发现及丢弃旧句柄通知。[共享客户端](../../crates/ble-host-trouble/src/central_probe.rs) · [角色联测](tests/dual_runner.rs)
+
+在本目录执行。先准备要让本次实验接受的目标槽 ELF 和板级测试 ID，再选择当前镜像的槽。取 FreeRTOS 版本时，在同一组特性中追加 `ble-gatt-freertos`。构建脚本会验证目标 ELF 确实链接在对侧槽。
+
+```sh
+FR29_OTA_DEVICE_ID="$BOARD_ID" FR29_OTA_AB_ELF="$SLOT_B_ELF" \
+  sh build-radio.sh --role peripheral --offline --features boot-slot-a
+FR29_OTA_DEVICE_ID="$BOARD_ID" FR29_OTA_AB_ELF="$SLOT_B_ELF" \
+  sh build-radio.sh --role dual --offline --features boot-slot-a
+```
+
+主从参考镜像默认请求 Central。板级测试通过 SWD 写入 ELF 符号 `FR29_ROLE_REQUEST`，`1` 进入维护并授权本次预置 OTA 镜像，`2` 在安全退出时恢复 Central，`3` 显式丢弃已挂起且未发布的传输后请求退出。`FR29_ROLE_STATUS` 的三个字依次是角色阶段、成功回显轮数和失败轮数。若启动日志暂不可用，板端进入维护广播，写入仍需本地授权。这个入口服务于开发板验收，产品需接入可操作的维护入口和独立的发布授权。
+
 ## FR8029D 的 BLE 架构
 
 裸机版与 FreeRTOS 版共用下图中的 GATT 服务、Host、控制器和射频后端。实线沿发送方向标出各层使用的接口，接收的数据和事件沿相反方向返回。虚线标出回显服务直接使用的写入缓冲。[固件组装入口](src/gatt_runner.rs)

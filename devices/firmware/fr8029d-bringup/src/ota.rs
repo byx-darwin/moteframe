@@ -288,7 +288,8 @@ impl RomInstall {
 fn rom_prefix(version: u32, size: u32, expected_crc: u32) -> [u8; 48] {
     // SDK v0.3.6 examples/common/ota/ota.h: 12 words preceding ota_magic.
     let mut prefix = [0u8; 48];
-    for (out, value) in prefix.chunks_exact_mut(4).zip([
+    let (words, _) = prefix.as_chunks_mut::<4>();
+    for (out, value) in words.iter_mut().zip([
         version,
         STAGING.start,
         size,
@@ -301,7 +302,7 @@ fn rom_prefix(version: u32, size: u32, expected_crc: u32) -> [u8; 48] {
         0x00d0_2e83,
         0,
     ]) {
-        out.copy_from_slice(&value.to_le_bytes());
+        *out = value.to_le_bytes();
     }
     let info_crc = !crc_update(u32::MAX, &prefix[..44]);
     prefix[44..].copy_from_slice(&info_crc.to_le_bytes());

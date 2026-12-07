@@ -20,6 +20,8 @@ use ble_host_trouble::{
     poll_host_runners,
 };
 use bt_hci::{cmd::le::LeReadLocalSupportedFeatures, controller::ControllerCmdSync};
+#[cfg(feature = "ble-ab-maintenance")]
+mod maintenance;
 #[cfg(feature = "wearable-secure-probe")]
 #[path = "wearable_secure.rs"]
 mod secure;
@@ -31,6 +33,10 @@ use core::{
     task::{Context, Poll, Waker},
 };
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+#[cfg(feature = "ble-ab-maintenance")]
+pub use maintenance::run_peripheral_maintenance;
+#[cfg(feature = "ble-dual-role-runner")]
+pub(crate) use maintenance::serve_maintenance;
 use moteframe_ble::WriteBufferError;
 #[cfg(feature = "wearable-secure-probe")]
 pub use secure::OtaObservation;
@@ -337,6 +343,13 @@ enum OtaCallback<'a> {
     )]
     Immediate(ImmediateOta<'a>),
     #[cfg(any(feature = "ota-ab", feature = "wearable-secure-probe"))]
+    #[cfg_attr(
+        not(feature = "ble-gatt-event-driven"),
+        allow(
+            dead_code,
+            reason = "Dual-role OTA uses its own connection-aware dispatcher"
+        )
+    )]
     Stepped(SteppedOta<'a>),
 }
 
@@ -504,29 +517,37 @@ fn build_gap<'d>(
     let _ = ota;
     #[cfg(feature = "ota-ab")]
     if matches!(ota, Some(OtaCallback::Stepped(_))) {
-        use ble_host_trouble::host::prelude::{
-            CharacteristicProp, Service, appearance, characteristic, service,
-        };
-        if name.len() > 22 {
-            return Err("Device name is too long. Max length is 22 bytes");
-        }
-        let mut gap = table.add_service(Service::new(service::GAP));
-        gap.add_characteristic_ro(characteristic::DEVICE_NAME, name);
-        gap.add_characteristic_ro(characteristic::APPEARANCE, &appearance::UNKNOWN);
-        gap.build();
-
-        // Give cache-aware clients a real Generic Attribute service to probe.
-        // The database stays fixed for the lifetime of this BLE identity.
-        let mut gatt = table.add_service(Service::new(service::GATT));
-        gatt.add_characteristic_small(
-            characteristic::SERVICE_CHANGED,
-            [CharacteristicProp::Indicate],
-            [0_u8; 4],
-        );
-        gatt.build();
-        return Ok(());
+        return build_resumable_gap(table, name);
     }
     GapConfig::default(name).build(table)
+}
+
+#[cfg(feature = "ota-ab")]
+fn build_resumable_gap<'d>(
+    table: &mut AttributeTable<'d, NoopRawMutex, ATTRIBUTES>,
+    name: &'d str,
+) -> Result<(), &'static str> {
+    use ble_host_trouble::host::prelude::{
+        CharacteristicProp, Service, appearance, characteristic, service,
+    };
+    if name.len() > 22 {
+        return Err("Device name is too long. Max length is 22 bytes");
+    }
+    let mut gap = table.add_service(Service::new(service::GAP));
+    gap.add_characteristic_ro(characteristic::DEVICE_NAME, name);
+    gap.add_characteristic_ro(characteristic::APPEARANCE, &appearance::UNKNOWN);
+    gap.build();
+
+    // Give cache-aware clients a real Generic Attribute service to probe.
+    // The database stays fixed for the lifetime of this BLE identity.
+    let mut gatt = table.add_service(Service::new(service::GATT));
+    gatt.add_characteristic_small(
+        characteristic::SERVICE_CHANGED,
+        [CharacteristicProp::Indicate],
+        [0_u8; 4],
+    );
+    gatt.build();
+    Ok(())
 }
 
 #[cfg(any(feature = "ota-ab", feature = "wearable-secure-probe"))]

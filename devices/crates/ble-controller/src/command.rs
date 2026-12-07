@@ -46,6 +46,10 @@ fn word(data: &[u8], offset: usize) -> u16 {
 }
 impl<B: LinkBackend> HciState<B> {
     fn editable(&self) -> Result<(), Status> {
+        #[cfg(feature = "central")]
+        if self.core.radio_procedure_pending() {
+            return Err(Status::CMD_DISALLOWED);
+        }
         if self.core.is_advertising() || self.core.connection().is_some() {
             Err(Status::CMD_DISALLOWED)
         } else {
@@ -56,6 +60,8 @@ impl<B: LinkBackend> HciState<B> {
         result: Result<(), ControllerError<B::Error>>,
     ) -> Result<(), cmd::Error<HciError<B::Error>>> {
         result.map_err(|e| match e {
+            #[cfg(feature = "central")]
+            ControllerError::Unsupported => cmd::Error::Hci(Status::UNSUPPORTED),
             ControllerError::State => cmd::Error::Hci(Status::CMD_DISALLOWED),
             _ => cmd::Error::Io(HciError::Controller(e)),
         })
@@ -199,6 +205,66 @@ impl<B: LinkBackend> HciState<B> {
             _ => Err(Status::UNKNOWN_CMD.into()),
         }
     }
+    #[cfg(feature = "central")]
+    fn central_command(
+        &mut self,
+        opcode: u16,
+        p: &[u8],
+    ) -> Result<(), cmd::Error<HciError<B::Error>>> {
+        match opcode {
+            0x200d => {
+                let request = crate::Initiation::decode(p, self.address)?;
+                Self::core_result(self.core.initiate(request))
+            }
+            0x200e => {
+                length(p, 0)?;
+                Self::core_result(self.core.cancel_initiation())
+            }
+            _ => self.scan_command(opcode, p),
+        }
+    }
+    #[cfg(feature = "central")]
+    fn scan_command(
+        &mut self,
+        opcode: u16,
+        p: &[u8],
+    ) -> Result<(), cmd::Error<HciError<B::Error>>> {
+        if opcode == 0x200b {
+            self.editable()?;
+            let parameters = p.try_into().map_err(|_| Status::INVALID_HCI_PARAMETERS)?;
+            self.scan_parameters = Some(crate::central::ScanParameters::decode(parameters)?);
+            return Ok(());
+        }
+        let [enable @ (0 | 1), duplicates @ (0 | 1)] = *p else {
+            return Err(Status::INVALID_HCI_PARAMETERS.into());
+        };
+        if enable == 0 {
+            return Self::core_result(self.core.stop_scan());
+        }
+        let parameters = self.scan_parameters.ok_or(Status::CMD_DISALLOWED)?;
+        let address = self.address.ok_or(Status::CMD_DISALLOWED)?;
+        Self::core_result(
+            self.core
+                .start_scan(parameters.request(address, duplicates == 1)),
+        )
+    }
+    fn reset_host_parameters(&mut self) {
+        self.address = None;
+        self.parameters = None;
+        self.data = None;
+        self.scan = None;
+        #[cfg(feature = "central")]
+        {
+            self.scan_parameters = None;
+        }
+        self.event_mask = 0x0000_1fff_ffff_ffff;
+        self.le_mask = 1;
+        #[cfg(feature = "encryption")]
+        {
+            self.core.ltk_masked = true;
+            self.rpa_timeout = 900;
+        }
+    }
     #[allow(
         clippy::inline_always,
         reason = "Specialize fixed HCI opcodes without retaining the universal command frame"
@@ -217,17 +283,7 @@ impl<B: LinkBackend> HciState<B> {
             0x0c03 => {
                 length(p, 0)?;
                 Self::core_result(self.core.reset())?;
-                self.address = None;
-                self.parameters = None;
-                self.data = None;
-                self.scan = None;
-                self.event_mask = 0x0000_1fff_ffff_ffff;
-                self.le_mask = 1;
-                #[cfg(feature = "encryption")]
-                {
-                    self.core.ltk_masked = true;
-                    self.rpa_timeout = 900;
-                }
+                self.reset_host_parameters();
             }
             0x0c01 | 0x2001 => {
                 self.set_event_mask(opcode, p)?;
@@ -253,6 +309,8 @@ impl<B: LinkBackend> HciState<B> {
             0x2018 | 0x201a | 0x201b | 0x202e if self.core.supports_encryption() => {
                 return self.encryption_command(opcode, p);
             }
+            #[cfg(feature = "central")]
+            0x200b..=0x200e => self.central_command(opcode, p)?,
             0x200f => {
                 length(p, 0)?;
                 return Ok(CommandReply::new(&[0]));

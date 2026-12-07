@@ -1,10 +1,12 @@
 //! Serialized bt-hci adapter with cooperative foreground or board-driven service.
-#[cfg(feature = "external-wake")]
+#[cfg(any(feature = "external-wake", feature = "att-write-receipt"))]
 use crate::ConnectionId;
 use crate::{
     AdvertisingData, AdvertisingParameters, CommandReply, Controller, ControllerError, FrameKind,
     HciBuffer, LinkBackend, LinkFrame, RandomAddress,
 };
+#[cfg(feature = "att-write-receipt")]
+use crate::{AttWriteReply, att_write_receipt::ReceiptState};
 use bt_hci::{
     ControllerToHostPacket, FromHciBytes, WriteHci,
     cmd::{self, AsyncCmd, SyncCmd},
@@ -14,6 +16,7 @@ use bt_hci::{
 use core::{
     cell::{Cell, RefCell},
     future::{Future, poll_fn, ready},
+    num::NonZeroU32,
     task::{Poll, Waker},
 };
 /// HCI adapter error, preserving the underlying controller failure.
@@ -46,6 +49,8 @@ pub(crate) struct HciState<B: LinkBackend> {
     pub parameters: Option<AdvertisingParameters>,
     pub data: Option<AdvertisingData>,
     pub scan: Option<AdvertisingData>,
+    #[cfg(feature = "central")]
+    pub scan_parameters: Option<crate::central::ScanParameters>,
     pub event_mask: u64,
     pub le_mask: u64,
     #[cfg(feature = "encryption")]
@@ -97,6 +102,65 @@ impl<B: LinkBackend> Drop for WriteLease<'_, B> {
     }
 }
 
+/// Acknowledgement for the final link-layer fragment of one ATT Write reply.
+#[cfg(feature = "att-write-receipt")]
+#[derive(Debug)]
+pub struct AttWriteReceipt<'a, B: LinkBackend> {
+    hci: &'a HciController<B>,
+    id: ConnectionId,
+}
+
+#[cfg(feature = "att-write-receipt")]
+impl<B: LinkBackend> AttWriteReceipt<'_, B> {
+    /// Waits for the peer's link-layer acknowledgement. Keep the Host runner
+    /// and board radio service running while awaiting this receipt. Bound the
+    /// wait using the application's timeout.
+    ///
+    /// # Errors
+    /// Returns an error on disconnect, reset, controller fault or a conflicting
+    /// reply. Drop this guard after completion; dropping it early blocks new
+    /// receipts on this connection until it is closed.
+    pub async fn wait(&mut self) -> Result<(), HciError<B::Error>> {
+        poll_fn(|cx| {
+            if let Poll::Ready(result) = self.hci.att_write_receipt_status(self.id) {
+                return Poll::Ready(result);
+            }
+            let next = cx.waker().clone();
+            let status = self.hci.att_write_receipt_status(self.id);
+            if status.is_pending() {
+                let previous = self
+                    .hci
+                    .att_write_waker
+                    .borrow_mut()
+                    .replace((self.id, next));
+                drop(previous);
+            }
+            status
+        })
+        .await
+    }
+}
+
+#[cfg(feature = "att-write-receipt")]
+impl<B: LinkBackend> Drop for AttWriteReceipt<'_, B> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.hci.state.try_borrow_mut()
+            && state.core.connection() == Some(self.id)
+        {
+            state.core.write_receipt.release();
+        }
+        let waker = {
+            let mut slot = self.hci.att_write_waker.borrow_mut();
+            if slot.as_ref().is_some_and(|(id, _)| *id == self.id) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        drop(waker);
+    }
+}
+
 #[cfg(feature = "external-wake")]
 struct Readiness {
     events: bool,
@@ -140,8 +204,67 @@ pub struct HciController<B: LinkBackend> {
     writing: Cell<Option<ConnectionId>>,
     read_waker: RefCell<Option<Waker>>,
     write_waker: RefCell<Option<Waker>>,
+    #[cfg(feature = "att-write-receipt")]
+    att_write_waker: RefCell<Option<(ConnectionId, Waker)>>,
 }
 impl<B: LinkBackend> HciController<B> {
+    /// Sample a synchronous work window on the current connection.
+    /// This is a fresh observation, valid only for the current foreground
+    /// operation. Schedule and poll the radio again immediately afterward.
+    #[must_use]
+    pub fn work_window_us(&self) -> u32 {
+        let Ok(mut state) = self.state.try_borrow_mut() else {
+            return 0;
+        };
+        if state.core.connection().is_none() || state.core.check().is_err() {
+            return 0;
+        }
+        state.core.backend_mut().work_window_us()
+    }
+
+    /// Sample a synchronous board I/O window in the current radio state.
+    /// Supply the caller's bounded budget for an idle radio, or zero to schedule
+    /// board work only while connected or advertising. Service the controller
+    /// and Host before sampling and again after the operation. The connection
+    /// and advertising deadline guards are supplied by the backend.
+    #[cfg(feature = "external-wake")]
+    #[must_use]
+    pub fn board_work_window_us(&self, idle_budget_us: u32) -> u32 {
+        let Ok(mut state) = self.state.try_borrow_mut() else {
+            return 0;
+        };
+        let core = &mut state.core;
+        if core.check().is_err() || core.has_events() {
+            return 0;
+        }
+        if core.connection().is_some() {
+            return core.backend_mut().work_window_us();
+        }
+        if core.is_advertising() {
+            return core.backend_mut().advertising_work_window_us();
+        }
+        if matches!(core.radio_quiet(), Ok(true)) {
+            return idle_budget_us;
+        }
+        0
+    }
+
+    /// Run one synchronous operation when the active radio grants its full time budget.
+    ///
+    /// Supply a worst-case duration in microseconds, including recovery or
+    /// cleanup that runs before the operation returns. Call from the foreground
+    /// that services this controller. The result is `None` if the operation
+    /// was not called. Service the radio again after the operation, including
+    /// on error. This admission check does not preempt an operation that
+    /// outlasts its declared budget.
+    pub fn run_in_work_window<R>(
+        &self,
+        worst_case_us: NonZeroU32,
+        operation: impl FnOnce() -> R,
+    ) -> Option<R> {
+        (self.work_window_us() >= worst_case_us.get()).then(operation)
+    }
+
     /// Wraps a Controller; the Host issues the standard Reset command.
     #[must_use]
     pub const fn new(core: Controller<B>) -> Self {
@@ -153,6 +276,8 @@ impl<B: LinkBackend> HciController<B> {
                 parameters: None,
                 data: None,
                 scan: None,
+                #[cfg(feature = "central")]
+                scan_parameters: None,
                 event_mask: 0x0000_1fff_ffff_ffff,
                 le_mask: 1,
                 #[cfg(feature = "encryption")]
@@ -165,6 +290,8 @@ impl<B: LinkBackend> HciController<B> {
             writing: Cell::new(None),
             read_waker: RefCell::new(None),
             write_waker: RefCell::new(None),
+            #[cfg(feature = "att-write-receipt")]
+            att_write_waker: RefCell::new(None),
         }
     }
 
@@ -182,9 +309,72 @@ impl<B: LinkBackend> HciController<B> {
         hci
     }
 
+    /// Arms an exclusive receipt before submitting the ATT Write reply to the Host.
+    ///
+    /// Serialize ATT Write Requests on the fixed ATT bearer until the previous
+    /// reply is acknowledged or the link closes. The Host submits each complete
+    /// reply in one ACL packet. The controller can split it across radio frames.
+    ///
+    /// # Errors
+    /// Rejects an inactive or stale HCI handle, an overlapping receipt, a
+    /// cancelled receipt on this generation, or a controller fault.
+    #[cfg(feature = "att-write-receipt")]
+    pub fn arm_att_write_receipt(
+        &self,
+        handle: u16,
+        expected: AttWriteReply,
+    ) -> Result<AttWriteReceipt<'_, B>, HciError<B::Error>> {
+        let mut state = self.state.try_borrow_mut().map_err(|_| HciError::Busy)?;
+        state.core.check().map_err(HciError::Controller)?;
+        let id = state
+            .core
+            .connection()
+            .filter(|id| id.handle() == handle)
+            .ok_or(HciError::Controller(ControllerError::State))?;
+        if state.core.write_receipt != ReceiptState::Idle {
+            return Err(HciError::Busy);
+        }
+        state.core.write_receipt = ReceiptState::AwaitingHost(expected);
+        Ok(AttWriteReceipt { hci: self, id })
+    }
+
+    #[cfg(feature = "att-write-receipt")]
+    fn att_write_receipt_status(&self, id: ConnectionId) -> Poll<Result<(), HciError<B::Error>>> {
+        let state = self.state.try_borrow().map_err(|_| HciError::Busy)?;
+        state.core.check().map_err(HciError::Controller)?;
+        if state.core.connection() != Some(id) {
+            return Poll::Ready(Err(HciError::Controller(ControllerError::State)));
+        }
+        match state.core.write_receipt {
+            ReceiptState::AwaitingHost(_) | ReceiptState::AwaitingAck(_) => Poll::Pending,
+            ReceiptState::Acknowledged => Poll::Ready(Ok(())),
+            ReceiptState::Idle | ReceiptState::Invalid => Poll::Ready(Err(HciError::InvalidPacket)),
+        }
+    }
+
+    #[cfg(feature = "att-write-receipt")]
+    fn wake_att_write_receipt(&self) {
+        let waker = {
+            let mut slot = self.att_write_waker.borrow_mut();
+            if slot
+                .as_ref()
+                .is_some_and(|(id, _)| self.att_write_receipt_status(*id).is_ready())
+            {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if let Some((_, waker)) = waker {
+            waker.wake();
+        }
+    }
+
     fn wake(&self) {
         let r = self.read_waker.borrow_mut().take();
         let w = self.write_waker.borrow_mut().take();
+        #[cfg(feature = "att-write-receipt")]
+        self.wake_att_write_receipt();
         if let Some(w) = r {
             w.wake();
         }
@@ -216,6 +406,8 @@ impl<B: LinkBackend> HciController<B> {
         let w = write
             .then(|| self.write_waker.borrow_mut().take())
             .flatten();
+        #[cfg(feature = "att-write-receipt")]
+        self.wake_att_write_receipt();
         if let Some(w) = r {
             w.wake();
         }
@@ -226,7 +418,11 @@ impl<B: LinkBackend> HciController<B> {
     }
 
     /// Borrows the transport for a Host that takes ownership of its HCI endpoint.
-    #[cfg(any(feature = "external-wake", feature = "data-length"))]
+    #[cfg(any(
+        feature = "central",
+        feature = "external-wake",
+        feature = "data-length"
+    ))]
     #[must_use]
     pub const fn borrowed(&self) -> HciControllerRef<'_, B> {
         HciControllerRef(self)
@@ -240,6 +436,62 @@ impl<B: LinkBackend> HciController<B> {
         self.state
             .try_borrow()
             .map_or(true, |state| state.core.connection().is_some())
+    }
+
+    /// Inspect whether the controller has completed Reset and has no active
+    /// procedure, connection, or queued observation for the Host.
+    ///
+    /// Stop the departing role's application tasks and keep the Host runner
+    /// active during handoff. The controller cannot see Host tasks or handles
+    /// still retained by the application.
+    ///
+    /// # Errors
+    /// Returns a controller fault or a reentrant state access error.
+    #[cfg(any(feature = "central", feature = "external-wake"))]
+    pub fn radio_quiet(&self) -> Result<bool, HciError<B::Error>> {
+        self.state
+            .try_borrow()
+            .map_err(|_| HciError::Busy)?
+            .core
+            .radio_quiet()
+            .map_err(HciError::Controller)
+    }
+
+    /// Locally retire an unclaimed link that won a role cancellation race.
+    ///
+    /// Call after dropping the departing role's operation and before starting
+    /// its replacement. A link already accepted by the application should
+    /// be disconnected through the Host. This fallback stops the radio without
+    /// waiting for a peer acknowledgement and queues Disconnection Complete.
+    /// Continue running the Host until [`Self::radio_quiet`] reports readiness.
+    ///
+    /// # Errors
+    /// Returns a controller or reentrant access failure. An active link of the
+    /// opposite role is rejected. If the observation queue is full, drain it
+    /// and retry before starting a new role.
+    #[cfg(any(feature = "central", feature = "att-write-receipt"))]
+    pub fn retire_link_for_handoff(
+        &self,
+        role: crate::ConnectionRole,
+    ) -> Result<(), HciError<B::Error>> {
+        #[cfg(feature = "external-wake")]
+        if self.external_wake {
+            return self.update_external(|state| {
+                state
+                    .core
+                    .retire_link_for_handoff(role)
+                    .map_err(HciError::Controller)
+            })?;
+        }
+        let result = self
+            .state
+            .try_borrow_mut()
+            .map_err(|_| HciError::Busy)?
+            .core
+            .retire_link_for_handoff(role)
+            .map_err(HciError::Controller);
+        self.wake();
+        result
     }
 
     /// Executes one serialized raw standard command, returning bytes without status.
@@ -361,6 +613,8 @@ impl<B: LinkBackend> Hci for HciController<B> {
                 };
                 s.core.send_acl(id, frame)
             };
+            #[cfg(feature = "att-write-receipt")]
+            self.wake_att_write_receipt();
             match result {
                 Ok(()) => {
                     #[cfg(feature = "external-wake")]
@@ -442,6 +696,8 @@ impl<B: LinkBackend> Hci for HciController<B> {
                 }
                 Ok(false)
             })();
+            #[cfg(feature = "att-write-receipt")]
+            self.wake_att_write_receipt();
             match result {
                 Ok(true) => {
                     #[cfg(feature = "external-wake")]
@@ -493,23 +749,43 @@ impl<B: LinkBackend, C: AsyncCmd + ?Sized> ControllerCmdAsync<C> for HciControll
 }
 
 /// Borrowed bt-hci endpoint sharing the original controller's state and waiters.
-#[cfg(any(feature = "external-wake", feature = "data-length"))]
+#[cfg(any(
+    feature = "central",
+    feature = "external-wake",
+    feature = "data-length"
+))]
 #[derive(Debug)]
 pub struct HciControllerRef<'a, B: LinkBackend>(&'a HciController<B>);
 
-#[cfg(any(feature = "external-wake", feature = "data-length"))]
+#[cfg(any(
+    feature = "central",
+    feature = "external-wake",
+    feature = "data-length"
+))]
 impl<B: LinkBackend> Copy for HciControllerRef<'_, B> {}
-#[cfg(any(feature = "external-wake", feature = "data-length"))]
+#[cfg(any(
+    feature = "central",
+    feature = "external-wake",
+    feature = "data-length"
+))]
 impl<B: LinkBackend> Clone for HciControllerRef<'_, B> {
     fn clone(&self) -> Self {
         *self
     }
 }
-#[cfg(any(feature = "external-wake", feature = "data-length"))]
+#[cfg(any(
+    feature = "central",
+    feature = "external-wake",
+    feature = "data-length"
+))]
 impl<B: LinkBackend> embedded_io::ErrorType for HciControllerRef<'_, B> {
     type Error = HciError<B::Error>;
 }
-#[cfg(any(feature = "external-wake", feature = "data-length"))]
+#[cfg(any(
+    feature = "central",
+    feature = "external-wake",
+    feature = "data-length"
+))]
 impl<B: LinkBackend> Hci for HciControllerRef<'_, B> {
     type Buffer<'a> = HciBuffer;
 
@@ -532,13 +808,21 @@ impl<B: LinkBackend> Hci for HciControllerRef<'_, B> {
         self.0.read(buf)
     }
 }
-#[cfg(any(feature = "external-wake", feature = "data-length"))]
+#[cfg(any(
+    feature = "central",
+    feature = "external-wake",
+    feature = "data-length"
+))]
 impl<B: LinkBackend, C: SyncCmd + ?Sized> ControllerCmdSync<C> for HciControllerRef<'_, B> {
     fn exec(&self, cmd: &C) -> impl Future<Output = Result<C::Return, cmd::Error<Self::Error>>> {
         ControllerCmdSync::exec(self.0, cmd)
     }
 }
-#[cfg(any(feature = "external-wake", feature = "data-length"))]
+#[cfg(any(
+    feature = "central",
+    feature = "external-wake",
+    feature = "data-length"
+))]
 impl<B: LinkBackend, C: AsyncCmd + ?Sized> ControllerCmdAsync<C> for HciControllerRef<'_, B> {
     fn exec(&self, cmd: &C) -> impl Future<Output = Result<(), cmd::Error<Self::Error>>> {
         ControllerCmdAsync::exec(self.0, cmd)

@@ -56,6 +56,23 @@ compile_error!(
     "FR8026D SRAM GATT requires its own board identity; FR8029D Flash layouts, EVB peripherals, and product profiles require separate images."
 );
 
+#[cfg(all(
+    feature = "ble-central-board",
+    any(feature = "fr8026d-backend", feature = "ble-gatt-dle")
+))]
+compile_error!("Select the FR8029D short-packet board backend for ble-central-board");
+
+#[cfg(all(
+    feature = "ble-peripheral",
+    any(
+        feature = "ble-dual-role",
+        feature = "ble-central-board",
+        feature = "ble-dual-role-runner",
+        feature = "ble-ota-role-switch"
+    )
+))]
+compile_error!("Select one BLE role profile per firmware image");
+
 use std::{
     env,
     error::Error,
@@ -82,7 +99,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let startup_probe = env::var_os("CARGO_FEATURE_PROBE").is_some();
     let advertising_probe = env::var_os("CARGO_FEATURE_BLE_ADV_PROBE").is_some();
-    if !startup_probe && !advertising_probe {
+    let scan_probe = cfg!(feature = "ble-passive-scan-probe");
+    let central_probe = cfg!(feature = "ble-central-sram-probe");
+    if !startup_probe && !advertising_probe && !scan_probe && !central_probe {
         return Ok(());
     }
     if target != "thumbv8m.main-none-eabi" {
@@ -121,6 +140,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     } else {
         "link.x"
     });
+    if central_probe {
+        println!("cargo:rustc-link-arg-bin=fr8029d-ble-central=--defsym=__central_sram_probe=1");
+        link_probe("fr8029d-ble-central", &manifest_dir.join("link.x"), true);
+    }
+    if scan_probe {
+        link_probe("fr8029d-ble-scan", &manifest_dir.join("link.x"), true);
+    }
     println!("cargo:rerun-if-changed={}", script.display());
     println!("cargo:rerun-if-changed=link.x");
     if startup_probe {
@@ -169,6 +195,9 @@ fn configure_gatt(gatt_board: bool, connect_probe: bool) {
     if gatt_board {
         if cfg!(feature = "wearable-guest-probe") {
             println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_wearable_guest=1");
+        }
+        if cfg!(feature = "ble-dual-role") {
+            println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_dual_role=1");
         }
         if cfg!(feature = "m4-peripherals") {
             println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_m4=1");
@@ -273,6 +302,9 @@ fn build_freertos(manifest_dir: &Path) -> Result<(), Box<dyn Error>> {
             )
             .with_extension("o");
         let mut command = Command::new(&clang);
+        if cfg!(feature = "ble-dual-role") {
+            command.arg("-DFR29_DUAL_ROLE=1");
+        }
         if cfg!(feature = "ble-gatt-ota-ab") {
             command.arg("-DFR29_OTA_AB_XIP=1");
         } else if cfg!(feature = "ble-gatt-ota") {

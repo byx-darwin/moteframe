@@ -47,6 +47,50 @@ impl HciBuffer {
         }
         true
     }
+    fn connection_complete(
+        &mut self,
+        id: crate::ConnectionId,
+        peer: crate::Peer,
+        parameters: crate::ConnectionParameters,
+    ) {
+        let h = id.handle().to_le_bytes();
+        let mut p = [0; 19];
+        p[0] = 1;
+        p[2..4].copy_from_slice(&h);
+        p[4] = id.role() as u8;
+        p[5] = u8::from(peer.is_random());
+        p[6..12].copy_from_slice(&peer.address());
+        p[12..14].copy_from_slice(&parameters.interval().to_le_bytes());
+        p[14..16].copy_from_slice(&parameters.latency().to_le_bytes());
+        p[16..18].copy_from_slice(&parameters.timeout().to_le_bytes());
+        self.packet(0x3e, &p);
+    }
+    #[cfg(feature = "central")]
+    fn scan_report(&mut self, report: crate::ScanReport, event_mask: u64, le_mask: u64) -> bool {
+        if event_mask & (1 << 61) == 0 || le_mask & 2 == 0 {
+            return false;
+        }
+        let mut payload = [0; 43];
+        let len = report.encode(&mut payload);
+        self.packet(0x3e, &payload[..len]);
+        true
+    }
+    #[cfg(feature = "central")]
+    fn initiation_failed(
+        &mut self,
+        status: bt_hci::param::Error,
+        event_mask: u64,
+        le_mask: u64,
+    ) -> bool {
+        if event_mask & (1 << 61) == 0 || le_mask & 1 == 0 {
+            return false;
+        }
+        let mut p = [0; 19];
+        p[0] = 1;
+        p[1] = status.into();
+        self.packet(0x3e, &p);
+        true
+    }
     pub(crate) fn encode(
         &mut self,
         event: &ControllerEvent,
@@ -62,17 +106,15 @@ impl HciBuffer {
                 if event_mask & (1 << 61) == 0 || le_mask & 1 == 0 {
                     return false;
                 }
-                let h = id.handle().to_le_bytes();
-                let mut p = [0; 19];
-                p[0] = 1;
-                p[2..4].copy_from_slice(&h);
-                p[4] = 1;
-                p[5] = u8::from(peer.is_random());
-                p[6..12].copy_from_slice(&peer.address());
-                p[12..14].copy_from_slice(&parameters.interval().to_le_bytes());
-                p[14..16].copy_from_slice(&parameters.latency().to_le_bytes());
-                p[16..18].copy_from_slice(&parameters.timeout().to_le_bytes());
-                self.packet(0x3e, &p);
+                self.connection_complete(id, peer, parameters);
+            }
+            #[cfg(feature = "central")]
+            ControllerEvent::InitiationFailed(status) => {
+                return self.initiation_failed(status, event_mask, le_mask);
+            }
+            #[cfg(feature = "central")]
+            ControllerEvent::AdvertisingReport(report) => {
+                return self.scan_report(report, event_mask, le_mask);
             }
             #[cfg(feature = "encryption")]
             ControllerEvent::LongTermKeyRequest { id, reference } => {

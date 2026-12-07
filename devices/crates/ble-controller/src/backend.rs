@@ -70,8 +70,17 @@ pub enum TxAdmission {
     reason = "Transfers ownership directly to the polling caller without an allocator"
 )]
 pub enum LinkEvent {
-    /// Connection configuration has actually been accepted by hardware.
+    /// Hardware accepted an incoming connection while advertising (local Peripheral).
     Connected(Peer, ConnectionParameters),
+    /// Hardware completed the outstanding direct initiation (local Central).
+    #[cfg(feature = "central")]
+    CentralConnected(Peer, ConnectionParameters),
+    /// The outstanding initiation ended without establishing a link.
+    #[cfg(feature = "central")]
+    InitiationFailed(bt_hci::param::Error),
+    /// A legacy advertising PDU received during an active scan session.
+    #[cfg(feature = "central")]
+    AdvertisingReport(crate::ScanReport),
     /// Newly received data; duplicates must have been removed by the backend.
     Received(LinkFrame),
     /// Newly received nonempty plaintext whose link-layer MIC the backend verified.
@@ -158,6 +167,19 @@ pub enum EncryptionTransition {
 pub trait LinkBackend: core::fmt::Debug {
     /// Hardware or access error.
     type Error: core::fmt::Debug;
+
+    /// Conservative time until the next submission deadline, in microseconds.
+    /// Returns zero when this backend cannot grant a synchronous work window.
+    fn work_window_us(&mut self) -> u32 {
+        0
+    }
+    /// Conservative foreground budget before the next advertising submission.
+    /// Return zero while an event is submitted, a connection is forming, or the
+    /// backend cannot establish a deadline. This window is for board I/O.
+    #[cfg(feature = "external-wake")]
+    fn advertising_work_window_us(&mut self) -> u32 {
+        0
+    }
     /// Receive only completed SMP command metadata and the local HCI disconnect reason.
     #[cfg(feature = "smp-trace")]
     fn smp_observed(&mut self, _event: crate::SmpObservation) {}
@@ -275,6 +297,40 @@ pub trait LinkBackend: core::fmt::Debug {
     /// # Errors
     /// Returns invalid/unsupported hardware configuration or access failures.
     fn advertise(&mut self, advertisement: &Advertisement) -> Result<(), Self::Error>;
+    /// Starts a direct LE 1M initiation. Return false without side effects when
+    /// unsupported. On acceptance, report exactly one completion unless canceled.
+    /// An attempt that does not find the peer must end within a bounded backend
+    /// deadline and report `InitiationFailed`.
+    /// # Errors
+    /// Report hardware failures, including any partially applied configuration.
+    #[cfg(feature = "central")]
+    fn initiate(&mut self, _request: &crate::Initiation) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+    /// Cancels the pending initiation and discards its observations. Return false
+    /// if a completion won the race; that completion must remain available to poll.
+    /// # Errors
+    /// Report any ambiguous cancellation or access failure.
+    #[cfg(feature = "central")]
+    fn cancel_initiation(&mut self) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+    /// Begin one unfiltered legacy scan. Return false without side effects when
+    /// the backend cannot meet the requested options. Reports are delivered via
+    /// polling and may be dropped under backpressure.
+    /// # Errors
+    /// Report access failures, including partial configuration.
+    #[cfg(feature = "central")]
+    fn start_scan(&mut self, _request: &crate::ScanRequest) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+    /// Stop the scan and scrub pending scan observations before returning.
+    /// # Errors
+    /// Report access failures or an ambiguous stop.
+    #[cfg(feature = "central")]
+    fn stop_scan(&mut self) -> Result<(), Self::Error> {
+        self.stop()
+    }
     /// Stops radio activity and discards prior connection status and tokens.
     /// # Errors
     /// Returns a hardware access failure.

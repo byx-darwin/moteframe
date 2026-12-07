@@ -10,7 +10,8 @@ pub const TX_OFFSET: u16 = 0x0d18;
 pub const TX_PAYLOAD_OFFSET: u16 = 0x1984;
 /// Scan response descriptor byte offset in Packet RAM.
 pub const SCAN_TX_OFFSET: u16 = 0x0d28;
-const SCAN_PAYLOAD_OFFSET: u16 = 0x1a82;
+/// Scan-response data byte offset in Packet RAM.
+pub const SCAN_PAYLOAD_OFFSET: u16 = 0x1a82;
 /// Byte offset of the first receive descriptor.
 pub const RX_OFFSET: u16 = 0x0c40;
 /// Number of descriptors in the advertising receive ring.
@@ -90,7 +91,7 @@ pub const fn rx_descriptor_address(index: usize) -> usize {
     super::PACKET_RAM + RX_OFFSET as usize + index * RX_WORDS * size_of::<u16>()
 }
 
-/// Initial revision-specific control fields for a peripheral connection on LE 1M.
+/// Initial revision-specific control fields for a connection on LE 1M.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LinkControl {
     /// Over-the-air access address.
@@ -103,7 +104,7 @@ pub struct LinkControl {
     pub hop: u8,
     /// Event duration limit in 625 us slots.
     pub event_limit: u16,
-    /// Encoded receive window.
+    /// Encoded receive window for the receive-first peripheral profile.
     pub receive_window: u16,
     /// Hardware link ID.
     pub link_id: u8,
@@ -112,16 +113,33 @@ pub struct LinkControl {
 }
 
 impl LinkControl {
-    /// Encode the installed packet RAM control record.
+    /// Encode the peripheral packet RAM control record.
     #[must_use]
     pub fn encode(self) -> [u16; 74] {
+        self.encode_link(0x0003, self.receive_window)
+    }
+
+    /// Encode the legacy LE 1M Central record for a transmit-first link.
+    ///
+    /// The radio listens for the peer after its own transmission. The ROM
+    /// initializer programs a fixed turnaround window and includes the hop
+    /// increment in the upper byte of the final channel map word.
+    #[cfg(feature = "radio-initiator")]
+    #[must_use]
+    pub fn encode_central(self) -> [u16; 74] {
+        let mut words = self.encode_link(0x0002, 0x000e);
+        words[(LINK_CHANNEL_MAP + 4) / 2] |= u16::from(self.hop) << 8;
+        words
+    }
+
+    fn encode_link(self, mode: u16, receive_window: u16) -> [u16; 74] {
         let [aa0, aa1, aa2, aa3] = self.access_address.to_le_bytes();
         let [crc0, crc1, crc2, _] = self.crc_init.to_le_bytes();
         let [ch0, ch1, ch2, ch3, ch4] = self.channel_map;
         let mut words = [0; 74];
-        words[0] = 0x0003;
+        words[0] = mode;
         words[1] = u16::from_le_bytes([0x20, self.link_id]);
-        // TX/RX PHY both use code 0 for 1M. The peripheral role is in word 0.
+        // TX/RX PHY both use code 0 for 1M. The link role is in word 0.
         words[0x06 / 2] = 0x1100;
         words[0x0e / 2] = u16::from_le_bytes([aa0, aa1]);
         words[0x10 / 2] = u16::from_le_bytes([aa2, aa3]);
@@ -129,7 +147,7 @@ impl LinkControl {
         words[0x14 / 2] = u16::from(crc2);
         words[LINK_HOP / 2] = 0x8000 | (u16::from(self.hop) << 8);
         words[0x1a / 2] = 7;
-        words[LINK_RX_WINDOW / 2] = self.receive_window;
+        words[LINK_RX_WINDOW / 2] = receive_window;
         words[LINK_TX_HEAD / 2] = self.tx_offset / 4;
         words[LINK_RX_LIMIT / 2] = self.event_limit;
         words[LINK_TX_LIMIT / 2] = self.event_limit;
@@ -153,9 +171,31 @@ pub const fn connection_slot(
     control_offset: u16,
     duration: u16,
 ) -> [u16; 8] {
+    data_slot(0x2802, coarse, fine, control_offset, duration)
+}
+
+/// Encode the ROM's transmit-first LE 1M Central scheduler slot.
+#[cfg(feature = "radio-initiator")]
+#[must_use]
+pub const fn central_connection_slot(
+    coarse: u32,
+    fine: u16,
+    control_offset: u16,
+    duration: u16,
+) -> [u16; 8] {
+    data_slot(0x0002, coarse, fine, control_offset, duration)
+}
+
+const fn data_slot(
+    mode: u16,
+    coarse: u32,
+    fine: u16,
+    control_offset: u16,
+    duration: u16,
+) -> [u16; 8] {
     let [a, b, c, d] = (coarse & CLOCK_MASK).to_le_bytes();
     [
-        0x2802,
+        mode,
         u16::from_le_bytes([a, b]),
         u16::from_le_bytes([c, d]),
         fine,
@@ -204,6 +244,58 @@ pub const fn connectable_descriptors() -> [[u16; 8]; 2] {
         [SCAN_TX_OFFSET / 4, 0x1440, TX_PAYLOAD_OFFSET, 0, 0, 0, 0, 0],
         [TX_OFFSET / 4, 0x0644, SCAN_PAYLOAD_OFFSET, 0, 0, 0, 0, 0],
     ]
+}
+
+/// Control and TX records for a complete legacy connectable advertising set.
+pub struct ConnectableAdvertising {
+    /// Baseband advertising control words.
+    pub control: [u16; 74],
+    /// ADV_IND and SCAN_RSP descriptors, in that order.
+    pub tx: [[u16; 8]; 2],
+    extra_duration_us: u16,
+}
+
+impl core::fmt::Debug for ConnectableAdvertising {
+    fn fmt(&self, format: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        format
+            .debug_struct("ConnectableAdvertising")
+            .field("extra_duration_us", &self.extra_duration_us)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ConnectableAdvertising {
+    /// Build the event with a reservation for both PDUs on all primary channels.
+    #[must_use]
+    pub const fn slot(&self, clock: u32) -> [u16; 8] {
+        let mut slot = advertising_slot(clock);
+        slot[5] += self.extra_duration_us;
+        slot
+    }
+}
+
+/// Configure the all-channel static random advertising profile.
+/// Returns `None` when either application payload is larger than 31 bytes.
+#[must_use]
+pub const fn connectable_advertising(
+    address: [u8; 6],
+    advertising_len: u8,
+    scan_response_len: u8,
+) -> Option<ConnectableAdvertising> {
+    if advertising_len > 31 || scan_response_len > 31 {
+        return None;
+    }
+    let mut tx = connectable_descriptors();
+    tx[0][1] = u16::from_le_bytes([0x40, 6 + advertising_len]);
+    tx[1][1] = u16::from_le_bytes([0x44, 6 + scan_response_len]);
+    // The 1M reference duration already budgets fourteen advertising bytes
+    // and an empty scan response on each of three channels.
+    let extra = advertising_len.saturating_sub(14) + scan_response_len;
+    Some(ConnectableAdvertising {
+        control: advertising_control(address, 0xf100),
+        tx,
+        extra_duration_us: u16::from_le_bytes([extra, 0]) * 24,
+    })
 }
 
 /// Builds one descriptor in the fixed six-slot ring, with a private payload buffer.

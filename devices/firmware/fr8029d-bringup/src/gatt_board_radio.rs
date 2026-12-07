@@ -5,6 +5,10 @@ use fr8026d_chip as radio_chip;
 #[cfg(not(feature = "fr8026d-backend"))]
 use fr8029d_chip as radio_chip;
 
+#[cfg(feature = "ble-central-board")]
+#[path = "central_board_radio.rs"]
+mod central;
+
 use super::{
     CLOCK_MASK, PACKET_RAM, SLOT_LEAD_TICKS, clock,
     connect_probe::Receiver,
@@ -1120,10 +1124,10 @@ impl Link {
         if let Some((instant, map)) = self.map_update
             && instant == self.counter
         {
-            for (index, bytes) in map[..4].chunks_exact(2).enumerate() {
+            for (index, bytes) in map[..4].as_chunks::<2>().0.iter().enumerate() {
                 set_halfword(
                     CONTROL + LINK_CHANNEL_MAP + index * 2,
-                    u16::from_le_bytes([bytes[0], bytes[1]]),
+                    u16::from_le_bytes(*bytes),
                 );
             }
             set_halfword(
@@ -1139,6 +1143,8 @@ impl Link {
 #[derive(Debug)]
 pub(super) struct Radio {
     initialized: bool,
+    #[cfg(feature = "ble-central-board")]
+    central: central::Mode,
     receiver: Option<Receiver>,
     advertisement: Option<Advertisement>,
     link: Option<Link>,
@@ -1170,6 +1176,8 @@ impl Radio {
     pub(super) const fn new() -> Self {
         Self {
             initialized: false,
+            #[cfg(feature = "ble-central-board")]
+            central: central::Mode::Idle,
             receiver: None,
             advertisement: None,
             link: None,
@@ -1186,8 +1194,14 @@ impl Radio {
 
     #[cfg(feature = "ble-gatt-event-driven")]
     fn publish_deadline(&self) {
+        #[cfg(feature = "ble-central-board")]
+        let central_deadline = self.central_deadline();
+        #[cfg(not(feature = "ble-central-board"))]
+        let central_deadline = None;
         let deadline = if let Some(slot) = self.pending {
             Some(slot.deadline())
+        } else if let Some(deadline) = central_deadline {
+            Some(deadline)
         } else if let Some(link) = &self.link {
             Some(RadioDeadline::Connection {
                 start: link.event.start.coarse,
@@ -1481,6 +1495,13 @@ impl Radio {
             return Ok(());
         }
         let now = clock().ok_or(3_u32)?;
+        #[cfg(feature = "ble-central-board")]
+        if self.central.active() {
+            self.service_central(now)?;
+            #[cfg(feature = "ble-gatt-event-driven")]
+            self.publish_deadline();
+            return Ok(());
+        }
         #[cfg(feature = "ble-gatt-dle")]
         {
             self.last_clock = now;
@@ -1961,7 +1982,31 @@ impl LinkBackend for Radio {
         Ok(())
     }
 
+    #[cfg(feature = "ble-central-board")]
+    fn start_scan(&mut self, request: &ble_controller::ScanRequest) -> Result<bool, u32> {
+        self.start_central_scan(request)
+    }
+
+    #[cfg(feature = "ble-central-board")]
+    fn stop_scan(&mut self) -> Result<(), u32> {
+        self.stop_central_scan()
+    }
+
+    #[cfg(feature = "ble-central-board")]
+    fn initiate(&mut self, request: &ble_controller::Initiation) -> Result<bool, u32> {
+        self.start_central_connection(request)
+    }
+
+    #[cfg(feature = "ble-central-board")]
+    fn cancel_initiation(&mut self) -> Result<bool, u32> {
+        self.cancel_central_connection()
+    }
+
     fn advertise(&mut self, advertisement: &Advertisement) -> Result<(), u32> {
+        #[cfg(feature = "ble-central-board")]
+        if self.central.active() {
+            return Err(21);
+        }
         if !self.initialized
             || self.link.is_some()
             || self.pending.is_some()
@@ -1978,6 +2023,10 @@ impl LinkBackend for Radio {
     }
 
     fn stop(&mut self) -> Result<(), u32> {
+        #[cfg(feature = "ble-central-board")]
+        if self.central.active() {
+            return self.stop_central();
+        }
         if self.pending.is_some() {
             match wait_connection_event(self.slot) {
                 Ok(_) => {
@@ -2031,6 +2080,10 @@ impl LinkBackend for Radio {
     }
 
     fn transmit(&mut self, token: u32, frame: LinkFrame) -> Result<TxAdmission, u32> {
+        #[cfg(feature = "ble-central-board")]
+        if self.central.active() {
+            return self.transmit_central(token, &frame);
+        }
         let pdu = frame.as_pdu();
         self.commit_payload(token, frame.kind(), [pdu[0], pdu[1]], frame.payload())
     }

@@ -20,3 +20,9 @@ extend-glob = ["*.s"]
 [type.arm-assembly.extend-words]
 # Thumb bitwise AND with condition flags.
 ands = "ands"
+
+[type.corebluetooth]
+extend-glob = ["ble_peripheral.swift"]
+[type.corebluetooth.extend-identifiers]
+# CBAttributePermissions uses this spelling in Apple's Swift API.
+writeable = "writeable"

@@ -4,7 +4,7 @@ use crate::{
     TxAdmission,
 };
 
-#[cfg(not(feature = "data-length"))]
+#[cfg(any(not(feature = "data-length"), feature = "central"))]
 use crate::OwnedQueue;
 #[cfg(feature = "data-length")]
 use crate::dle_queues::{EventQueue, TxFragment, TxQueue};
@@ -48,8 +48,22 @@ const EVENT_CAPACITY: usize = 16 + cfg!(feature = "encryption") as usize;
 pub struct ConnectionId {
     handle: u16,
     generation: u32,
+    #[cfg(feature = "central")]
+    role: crate::ConnectionRole,
 }
 impl ConnectionId {
+    /// Local role established for this generation.
+    #[must_use]
+    pub const fn role(self) -> crate::ConnectionRole {
+        #[cfg(feature = "central")]
+        {
+            self.role
+        }
+        #[cfg(not(feature = "central"))]
+        {
+            crate::ConnectionRole::Peripheral
+        }
+    }
     /// HCI handle for this active generation.
     #[must_use]
     pub const fn handle(self) -> u16 {
@@ -59,7 +73,7 @@ impl ConnectionId {
 /// Host-facing observations, before HCI encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ControllerEvent<F = LinkFrame> {
-    /// One peripheral connection became active.
+    /// A connection became active in the role carried by its identity.
     Connected {
         /// Connection identity.
         id: ConnectionId,
@@ -68,6 +82,12 @@ pub enum ControllerEvent<F = LinkFrame> {
         /// Applied timing.
         parameters: ConnectionParameters,
     },
+    /// A pending local initiation ended without a connection.
+    #[cfg(feature = "central")]
+    InitiationFailed(bt_hci::param::Error),
+    /// An observation from the current legacy scan.
+    #[cfg(feature = "central")]
+    AdvertisingReport(crate::ScanReport),
     /// The remote requested encryption with the supplied HCI-order key reference.
     #[cfg(feature = "encryption")]
     LongTermKeyRequest {
@@ -139,6 +159,9 @@ pub enum ControllerError<E> {
     Faulted,
     /// Operation is invalid for the current state or connection.
     State,
+    /// The backend does not implement the requested procedure.
+    #[cfg(feature = "central")]
+    Unsupported,
     /// Static storage or transmit tokens have been exhausted.
     Capacity,
     /// Unexpected or malformed link procedure.
@@ -162,9 +185,19 @@ enum RunState {
     Fresh,
     Ready,
     Advertising,
+    #[cfg(feature = "central")]
+    Scanning,
+    #[cfg(feature = "central")]
+    Initiating(crate::Initiation),
+    // The Host must consume the old completion before starting the next request.
+    #[cfg(feature = "central")]
+    InitiationEnded,
+    // An explicit role handoff must deliver the old link's final event first.
+    #[cfg(any(feature = "central", feature = "att-write-receipt"))]
+    HandoffEnded(ConnectionId),
     Faulted,
 }
-/// Serialized, single-peripheral Controller with four host ACL credits.
+/// Serialized, single-connection Controller with four host ACL credits.
 #[derive(Debug)]
 pub struct Controller<B: LinkBackend> {
     backend: B,
@@ -182,8 +215,12 @@ pub struct Controller<B: LinkBackend> {
     events: OwnedQueue<ControllerEvent, EVENT_CAPACITY>,
     #[cfg(feature = "data-length")]
     events: EventQueue,
+    #[cfg(feature = "central")]
+    scan_reports: OwnedQueue<crate::ScanReport, 4>,
     inflight: Option<Inflight>,
     pending_acl: u8,
+    #[cfg(feature = "att-write-receipt")]
+    pub(crate) write_receipt: crate::att_write_receipt::ReceiptState,
     version_sent: bool,
     #[cfg(feature = "smp-trace")]
     smp_tx: crate::smp_trace::Fragments,
@@ -218,8 +255,12 @@ impl<B: LinkBackend> Controller<B> {
             events: OwnedQueue::new(),
             #[cfg(feature = "data-length")]
             events: EventQueue::new(),
+            #[cfg(feature = "central")]
+            scan_reports: OwnedQueue::new(),
             inflight: None,
             pending_acl: 0,
+            #[cfg(feature = "att-write-receipt")]
+            write_receipt: crate::att_write_receipt::ReceiptState::Idle,
             version_sent: false,
             #[cfg(feature = "smp-trace")]
             smp_tx: crate::smp_trace::Fragments::EMPTY,
@@ -238,13 +279,24 @@ impl<B: LinkBackend> Controller<B> {
     pub(crate) const fn initialized(&self) -> bool {
         !matches!(self.state, RunState::Fresh)
     }
-    #[cfg(feature = "external-wake")]
+    #[cfg(any(feature = "central", feature = "external-wake"))]
     pub(crate) const fn faulted(&self) -> bool {
         matches!(self.state, RunState::Faulted)
     }
-    #[cfg(feature = "external-wake")]
+    #[cfg(any(feature = "central", feature = "external-wake"))]
     pub(crate) const fn has_events(&self) -> bool {
+        #[cfg(feature = "central")]
+        if !self.scan_reports.is_empty() {
+            return true;
+        }
         !self.events.is_empty()
+    }
+    #[cfg(any(feature = "central", feature = "external-wake"))]
+    pub(crate) fn radio_quiet(&self) -> Result<bool, ControllerError<B::Error>> {
+        if self.faulted() {
+            return Err(ControllerError::Faulted);
+        }
+        Ok(self.state == RunState::Ready && self.connection.is_none() && !self.has_events())
     }
     #[cfg(feature = "external-wake")]
     pub(crate) const fn has_acl_room(&self) -> bool {
@@ -293,9 +345,30 @@ impl<B: LinkBackend> Controller<B> {
     pub const fn pending_acl(&self) -> u8 {
         self.pending_acl
     }
-    /// Removes the oldest owned host-facing observation.
+    /// Removes the oldest link observation, then any queued advertising reports.
     pub fn next_event(&mut self) -> Option<ControllerEvent> {
-        self.events.pop()
+        let event = self.events.pop();
+        #[cfg(feature = "central")]
+        if event.is_none() {
+            return self
+                .scan_reports
+                .pop()
+                .map(ControllerEvent::AdvertisingReport);
+        }
+        #[cfg(any(feature = "central", feature = "att-write-receipt"))]
+        match (&self.state, &event) {
+            #[cfg(feature = "central")]
+            (RunState::InitiationEnded, Some(ControllerEvent::InitiationFailed(_))) => {
+                self.state = RunState::Ready;
+            }
+            (RunState::HandoffEnded(retired), Some(ControllerEvent::Disconnected { id, .. }))
+                if retired == id =>
+            {
+                self.state = RunState::Ready;
+            }
+            _ => {}
+        }
+        event
     }
     /// Resets hardware, state and queues, preserving monotonic transmit tokens.
     /// # Errors
@@ -313,6 +386,8 @@ impl<B: LinkBackend> Controller<B> {
         }
         self.clear_link();
         self.events.clear();
+        #[cfg(feature = "central")]
+        self.scan_reports.clear();
 
         self.state = RunState::Ready;
         Ok(())
@@ -323,6 +398,10 @@ impl<B: LinkBackend> Controller<B> {
         self.tx.clear();
         self.inflight = None;
         self.pending_acl = 0;
+        #[cfg(feature = "att-write-receipt")]
+        {
+            self.write_receipt = crate::att_write_receipt::ReceiptState::Idle;
+        }
         self.version_sent = false;
         #[cfg(feature = "smp-trace")]
         {
@@ -347,6 +426,127 @@ impl<B: LinkBackend> Controller<B> {
             Ok(())
         }
     }
+    #[cfg(feature = "central")]
+    pub(crate) fn radio_procedure_pending(&self) -> bool {
+        matches!(
+            self.state,
+            RunState::Scanning
+                | RunState::Initiating(_)
+                | RunState::InitiationEnded
+                | RunState::HandoffEnded(_)
+        )
+    }
+
+    #[cfg(feature = "central")]
+    pub(crate) fn start_scan(
+        &mut self,
+        request: crate::ScanRequest,
+    ) -> Result<(), ControllerError<B::Error>> {
+        if self.state != RunState::Ready || self.connection.is_some() {
+            return Err(ControllerError::State);
+        }
+        match self.backend.start_scan(&request) {
+            Ok(true) => {
+                self.state = RunState::Scanning;
+                Ok(())
+            }
+            Ok(false) => Err(ControllerError::Unsupported),
+            Err(error) => {
+                self.state = RunState::Faulted;
+                Err(ControllerError::Backend(error))
+            }
+        }
+    }
+
+    #[cfg(feature = "central")]
+    pub(crate) fn stop_scan(&mut self) -> Result<(), ControllerError<B::Error>> {
+        if self.state == RunState::Scanning {
+            if let Err(error) = self.backend.stop_scan() {
+                self.state = RunState::Faulted;
+                return Err(ControllerError::Backend(error));
+            }
+            self.scan_reports.clear();
+            self.state = RunState::Ready;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "central")]
+    fn central_link(&self) -> bool {
+        self.connection
+            .is_some_and(|id| id.role() == crate::ConnectionRole::Central)
+    }
+
+    #[cfg(feature = "central")]
+    pub(crate) fn initiate(
+        &mut self,
+        request: crate::Initiation,
+    ) -> Result<(), ControllerError<B::Error>> {
+        if self.state != RunState::Ready || self.connection.is_some() {
+            return Err(ControllerError::State);
+        }
+        match self.backend.initiate(&request) {
+            Ok(true) => {
+                self.state = RunState::Initiating(request);
+                Ok(())
+            }
+            Ok(false) => Err(ControllerError::Unsupported),
+            Err(error) => {
+                self.state = RunState::Faulted;
+                Err(ControllerError::Backend(error))
+            }
+        }
+    }
+
+    #[cfg(feature = "central")]
+    pub(crate) fn cancel_initiation(&mut self) -> Result<(), ControllerError<B::Error>> {
+        if !matches!(self.state, RunState::Initiating(_)) || self.normal_events_full() {
+            return Err(ControllerError::State);
+        }
+        match self.backend.cancel_initiation() {
+            Ok(true) => self.initiation_failed(bt_hci::param::Error::UNKNOWN_CONN_IDENTIFIER),
+            Ok(false) => Err(ControllerError::State),
+            Err(error) => {
+                self.state = RunState::Faulted;
+                Err(ControllerError::Backend(error))
+            }
+        }
+    }
+
+    #[cfg(any(feature = "central", feature = "att-write-receipt"))]
+    pub(crate) fn retire_link_for_handoff(
+        &mut self,
+        role: crate::ConnectionRole,
+    ) -> Result<(), ControllerError<B::Error>> {
+        self.check()?;
+        let Some(id) = self.connection else {
+            return Ok(());
+        };
+        if id.role() != role {
+            return Err(ControllerError::State);
+        }
+        if self.normal_events_full() {
+            // Keep the link live until its disconnection event can be queued.
+            return Err(ControllerError::Capacity);
+        }
+        self.end(0x16)?;
+        self.state = RunState::HandoffEnded(id);
+        Ok(())
+    }
+
+    #[cfg(feature = "central")]
+    fn initiation_failed(
+        &mut self,
+        status: bt_hci::param::Error,
+    ) -> Result<(), ControllerError<B::Error>> {
+        if !matches!(self.state, RunState::Initiating(_)) {
+            return Err(ControllerError::Protocol);
+        }
+        self.emit(ControllerEvent::InitiationFailed(status))?;
+        self.state = RunState::InitiationEnded;
+        Ok(())
+    }
+
     /// Applies a complete advertiser configuration.
     /// # Errors
     /// Rejects active connections or a fault, and latches hardware failures.
@@ -355,6 +555,10 @@ impl<B: LinkBackend> Controller<B> {
         advertisement: Advertisement,
     ) -> Result<(), ControllerError<B::Error>> {
         self.check()?;
+        #[cfg(feature = "central")]
+        if self.radio_procedure_pending() {
+            return Err(ControllerError::State);
+        }
         if self.connection.is_some() || self.is_advertising() {
             return Err(ControllerError::State);
         }
@@ -370,6 +574,10 @@ impl<B: LinkBackend> Controller<B> {
     /// Rejects connected/faulted states and latches hardware failures.
     pub fn stop_advertising(&mut self) -> Result<(), ControllerError<B::Error>> {
         self.check()?;
+        #[cfg(feature = "central")]
+        if self.radio_procedure_pending() {
+            return Err(ControllerError::State);
+        }
         if self.connection.is_some() {
             return Err(ControllerError::State);
         }
@@ -411,6 +619,8 @@ impl<B: LinkBackend> Controller<B> {
             })
             .map_err(|_| ControllerError::Capacity)?;
         self.pending_acl += 1;
+        #[cfg(feature = "att-write-receipt")]
+        self.write_receipt.admitted(&frame, self.pending_acl);
         Ok(())
     }
     /// Queues link termination; completion waits for an actual peer ACK.
@@ -424,6 +634,12 @@ impl<B: LinkBackend> Controller<B> {
         self.check()?;
         if self.connection != Some(id) {
             return Err(ControllerError::State);
+        }
+        #[cfg(feature = "att-write-receipt")]
+        {
+            // A requested termination can drop unsent packets without returning
+            // Host credits. The receipt no longer has a live reply to supervise.
+            self.write_receipt = crate::att_write_receipt::ReceiptState::Invalid;
         }
         #[cfg(feature = "encryption")]
         if self.encryption.busy() {
@@ -570,6 +786,21 @@ impl<B: LinkBackend> Controller<B> {
         if let Some(reason) = self.received_length_end_reason(payload)? {
             return self.end(reason);
         }
+        #[cfg(feature = "central")]
+        if self.central_link() {
+            match payload {
+                // The initial Central profile supports 1M and legacy data lengths.
+                [0x0e, _, _, _, _, _, _, _, _] => {
+                    return self.control(&[9, 0, 0, 0, 0, 0, 0, 0, 0], false);
+                }
+                [0x02 | 0x07 | 0x0c, ..] | [] => {}
+                [opcode, ..] => return self.control(&[7, *opcode], false),
+            }
+        }
+        self.receive_legacy_control(payload)
+    }
+
+    fn receive_legacy_control(&mut self, payload: &[u8]) -> Result<(), ControllerError<B::Error>> {
         match payload {
             [0x00, ..] if payload.len() == 12 => self
                 .backend
@@ -690,37 +921,71 @@ impl<B: LinkBackend> Controller<B> {
         }
         Ok(())
     }
+    fn establish(
+        &mut self,
+        peer: Peer,
+        parameters: ConnectionParameters,
+        role: crate::ConnectionRole,
+    ) -> Result<(), ControllerError<B::Error>> {
+        #[cfg(not(feature = "central"))]
+        let _ = role;
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .ok_or(ControllerError::Capacity)?;
+        let id = ConnectionId {
+            handle: self.next_handle,
+            generation: self.generation,
+            #[cfg(feature = "central")]
+            role,
+        };
+        self.next_handle = if self.next_handle == 0x0eff {
+            1
+        } else {
+            self.next_handle + 1
+        };
+        #[cfg(feature = "data-length")]
+        if self.supports_data_length() {
+            self.lengths = LengthState::new(self.suggested_length);
+            #[cfg(feature = "central")]
+            if role == crate::ConnectionRole::Central {
+                self.lengths.procedure = Procedure::Unsupported;
+            }
+            self.backend.data_length_updated(DataLength::LEGACY);
+        }
+        self.connection = Some(id);
+        self.state = RunState::Ready;
+        self.emit(ControllerEvent::Connected {
+            id,
+            peer,
+            parameters,
+        })
+    }
     fn observe(&mut self, event: &LinkEvent) -> Result<(), ControllerError<B::Error>> {
         match *event {
             LinkEvent::Connected(peer, parameters) => {
                 if !self.is_advertising() || self.connection.is_some() {
                     return Err(ControllerError::Protocol);
                 }
-                self.generation = self
-                    .generation
-                    .checked_add(1)
-                    .ok_or(ControllerError::Capacity)?;
-                let id = ConnectionId {
-                    handle: self.next_handle,
-                    generation: self.generation,
-                };
-                self.next_handle = if self.next_handle == 0x0eff {
-                    1
-                } else {
-                    self.next_handle + 1
-                };
-                #[cfg(feature = "data-length")]
-                if self.supports_data_length() {
-                    self.lengths = LengthState::new(self.suggested_length);
-                    self.backend.data_length_updated(DataLength::LEGACY);
+                self.establish(peer, parameters, crate::ConnectionRole::Peripheral)
+            }
+            #[cfg(feature = "central")]
+            LinkEvent::CentralConnected(peer, parameters) => {
+                if !matches!(self.state, RunState::Initiating(request) if request.matches(peer, parameters))
+                {
+                    return Err(ControllerError::Protocol);
                 }
-                self.connection = Some(id);
-                self.state = RunState::Ready;
-                self.emit(ControllerEvent::Connected {
-                    id,
-                    peer,
-                    parameters,
-                })
+                self.establish(peer, parameters, crate::ConnectionRole::Central)
+            }
+            #[cfg(feature = "central")]
+            LinkEvent::InitiationFailed(status) => self.initiation_failed(status),
+            #[cfg(feature = "central")]
+            LinkEvent::AdvertisingReport(report) => {
+                if self.state == RunState::Scanning {
+                    // Scan observations are lossy and cannot crowd out link events.
+                    let _ = self.scan_reports.push(report);
+                }
+                Ok(())
             }
             LinkEvent::Acknowledged(token) => {
                 if let Some(inflight) = self.inflight.filter(|i| i.token == token) {
@@ -742,6 +1007,8 @@ impl<B: LinkBackend> Controller<B> {
                             .checked_sub(1)
                             .ok_or(ControllerError::Protocol)?;
                         self.emit(ControllerEvent::Completed { id, packets: 1 })?;
+                        #[cfg(feature = "att-write-receipt")]
+                        self.write_receipt.complete_host();
                     }
                 }
                 Ok(())
@@ -806,6 +1073,10 @@ impl<B: LinkBackend> Controller<B> {
         Ok(())
     }
     fn queue_local_control(&mut self) -> Result<(), ControllerError<B::Error>> {
+        #[cfg(feature = "central")]
+        if self.central_link() {
+            return Ok(());
+        }
         #[cfg(feature = "data-length")]
         if self.supports_data_length() && matches!(self.lengths.procedure, Procedure::Waiting(_)) {
             return Ok(());

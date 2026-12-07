@@ -2,10 +2,18 @@
 #[cfg(feature = "factory-trim")]
 pub use fr802x_common::radio::trim;
 pub use fr802x_common::radio::{
-    CLOCK_MASK, IRQ_EVENT_END, IRQ_STATUS, PACKET_RAM, SLOT_STRIDE, encryption, phy_control_word,
-    records,
+    CLOCK_MASK, IRQ_EVENT_END, IRQ_STATUS, PACKET_RAM, SLOT_STRIDE, connection, encryption,
+    phy_control_word, records,
 };
 
+#[cfg(all(feature = "radio-scan", target_arch = "arm"))]
+pub use fr802x_common::radio::hardware::passive_probe;
+#[cfg(all(feature = "radio-initiator", target_arch = "arm"))]
+pub use fr802x_common::radio::hardware::{LegacyDataTx, central_probe};
+#[cfg(feature = "radio-initiator")]
+pub use fr802x_common::radio::initiator;
+#[cfg(feature = "radio-scan")]
+pub use fr802x_common::radio::scanner;
 #[cfg(all(feature = "radio", target_arch = "arm"))]
 mod cold;
 #[cfg(all(feature = "radio", target_arch = "arm"))]

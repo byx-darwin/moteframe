@@ -77,6 +77,20 @@ jobs:
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-freertos,ble-gatt-xip
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-freertos,ble-gatt-xip,ble-gatt-event-driven,ble-gatt-dle
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-freertos,ble-gatt-xip,ble-gatt-dle
+      - name: Check FR8029D HCI Central radio in both runtimes
+        working-directory: devices/firmware/fr8029d-bringup
+        env:
+          FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
+        run: |
+          cargo test --locked --offline --manifest-path ../../Cargo.toml -p fr802x-common --features radio-initiator --test direct_initiation
+          cargo test --locked --offline --features ble-dual-role-runner --lib --test dual_runner
+          tests="ble-central-board,ble-gatt-event-driven"
+          cargo test --locked --offline --features "$tests" --test board_radio
+          cargo clippy --locked --offline --features "$tests" --test board_radio -- -D warnings
+          for features in "$tests,ble-gatt-xip" "$tests,ble-gatt-xip,ble-gatt-freertos"; do
+            cargo clippy --locked --offline --release --target thumbv8m.main-none-eabi \
+              --bin fr8029d-ble-adv --features "$features" -- -D warnings
+          done
       - name: Check FR8026D bare-metal and FreeRTOS SRAM startup
         working-directory: devices/firmware/fr8026d-bringup
         env:
@@ -191,6 +205,19 @@ jobs:
               done
             done
           done
+          for runtime in bare freertos; do
+            extra=""
+            if [ "$runtime" = freertos ]; then extra=",ble-gatt-freertos"; fi
+            for role in peripheral dual; do
+              for slot in a b; do
+                other=a
+                if [ "$slot" = a ]; then other=b; fi
+                FR29_OTA_AB_ELF="$images/$runtime-$other.elf" \
+                  sh build-radio.sh --role "$role" --offline --features "boot-slot-$slot$extra"
+                python3 tools/pack_boot_v2.py ota-payload "$slot" "$elf" > "$images/$runtime-$slot-$role.bin"
+              done
+            done
+          done
           FR29_AB_TEST_IMAGES="$images" cargo test --locked --features ota-ab --test ota_ab -- --ignored
       - name: Validate event-driven SRAM images and interrupt vectors
         working-directory: devices/firmware/fr8029d-bringup
@@ -267,6 +294,7 @@ jobs:
           swift -D BLE_CONNECT_TESTS devices/scripts/ble_connect.swift
           swift -D BLE_SDK_COMPAT_TESTS devices/scripts/ble_sdk_compat.swift
           swift -D BLE_OTA_TESTS devices/scripts/ble_ota.swift
+          swiftc -warnings-as-errors -typecheck devices/scripts/ble_peripheral.swift
           swiftc -typecheck devices/scripts/ble_ota.swift
           swiftc -warnings-as-errors devices/scripts/ble_wearable_secure.swift -o "$RUNNER_TEMP/ble_wearable_secure"
           "$RUNNER_TEMP/ble_wearable_secure" --self-test

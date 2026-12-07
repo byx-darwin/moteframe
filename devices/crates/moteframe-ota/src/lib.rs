@@ -4,6 +4,10 @@
 //! and publishes only the verified image; a FINISH without a transfer is a read-only replay.
 #![no_std]
 use core::task::{Poll, ready};
+#[cfg(feature = "maintenance-status")]
+mod maintenance;
+#[cfg(feature = "maintenance-status")]
+pub use maintenance::MaintenanceStatus;
 #[cfg(feature = "sha256")]
 mod scan;
 #[cfg(feature = "sha256")]
@@ -24,6 +28,7 @@ pub enum Error {
 }
 
 /// Exclusive board adapter. Returning success means the operation has completed.
+/// Report failed storage accesses or ambiguous completion as [`Error::Media`].
 pub trait Medium {
     /// Read bytes from an allowed mapped range.
     ///
@@ -65,6 +70,8 @@ pub struct Receiver<M, I, const PAGE: usize, const RETRY: usize = 15> {
     trusted: [u8; 40],
     transfer: Option<Transfer<PAGE>>,
     partial: Option<PartialWrite<RETRY>>,
+    #[cfg(feature = "maintenance-status")]
+    maintenance_work: maintenance::Work,
 }
 
 struct PartialWrite<const RETRY: usize> {
@@ -155,19 +162,39 @@ impl<M: Medium, I: Install<M, PAGE>, const PAGE: usize, const RETRY: usize>
             trusted,
             transfer: None,
             partial: None,
+            #[cfg(feature = "maintenance-status")]
+            maintenance_work: maintenance::Work::Idle,
         }
+    }
+
+    /// Report the receiver's observed work and publication state in RAM.
+    ///
+    /// To leave maintenance, separately drain pending ATT replies, stop admitting
+    /// writes and verify the board's medium and durable install state. In
+    /// particular, a new receiver does not inspect an existing install record.
+    #[cfg(feature = "maintenance-status")]
+    #[must_use]
+    pub fn maintenance_status(&self) -> MaintenanceStatus {
+        self.maintenance_work
+            .status(self.transfer.as_ref().map(|transfer| transfer.suspended))
+    }
+
+    fn cancel_work(&mut self) {
+        self.install.cancel_verification();
+        #[cfg(feature = "maintenance-status")]
+        self.maintenance_work.cancel_step();
     }
 
     /// Discard uncommitted state.
     pub fn abort(&mut self) {
-        self.install.cancel_verification();
+        self.cancel_work();
         self.transfer = None;
         self.partial = None;
     }
 
     /// Require a new BEGIN or RESUME before accepting data from a new connection.
     pub fn suspend(&mut self) {
-        self.install.cancel_verification();
+        self.cancel_work();
         if let Some(transfer) = &mut self.transfer {
             if let Some(partial) = self.partial.take() {
                 // The peer has received no acknowledgement for this frame.
@@ -207,6 +234,17 @@ impl<M: Medium, I: Install<M, PAGE>, const PAGE: usize, const RETRY: usize>
     /// DATA flush and each FINISH step. A denied step returns `Pending` before
     /// performing the work. Poll the same frame in the next window.
     pub fn poll_receive_with_budget(
+        &mut self,
+        frame: &[u8],
+        permit_work: impl FnMut(u32) -> bool,
+    ) -> Poll<Result<(), Error>> {
+        let result = self.poll_step(frame, permit_work);
+        #[cfg(feature = "maintenance-status")]
+        self.maintenance_work.observe(frame, result);
+        result
+    }
+
+    fn poll_step(
         &mut self,
         frame: &[u8],
         mut permit_work: impl FnMut(u32) -> bool,

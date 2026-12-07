@@ -35,6 +35,34 @@ fn test_should_decode_legacy_connection_little_endian() -> Result<(), ConnectErr
 }
 
 #[test]
+fn central_connect_ind_encodes_legacy_csa1_and_the_peer_address_type() -> Result<(), ConnectError> {
+    let request = ConnectionRequest::decode(0x22e5, &REQUEST, ADV_ADDRESS)?;
+    assert_eq!(request.encode_csa1(ADV_ADDRESS, true)?, (0x22c5, REQUEST));
+    assert_eq!(request.encode_csa1(ADV_ADDRESS, false)?, (0x2245, REQUEST));
+    Ok(())
+}
+
+#[test]
+fn central_connect_ind_rejects_an_invalid_data_access_address() -> Result<(), ConnectError> {
+    let mut request = ConnectionRequest::decode(0x22e5, &REQUEST, ADV_ADDRESS)?;
+    for address in [
+        0,
+        0x8e89_bed6,
+        0x8e89_bed7,
+        0x4949_4949,
+        0xaaaa_aaab,
+        0x1d52_6c51,
+    ] {
+        request.access_address = address;
+        assert!(
+            request.encode_csa1(ADV_ADDRESS, true).is_err(),
+            "AA {address:#x}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn test_should_reject_wrong_pdu_and_invalid_parameters() {
     for header in [0x22c3, 0x2185, 0x2205] {
         assert_eq!(
@@ -394,4 +422,158 @@ fn extended_event_allots_airtime_for_both_directions_without_moving_the_anchor()
         event.receive_window
     );
     Ok(())
+}
+
+#[cfg(feature = "ble-central-radio-records")]
+#[test]
+fn central_anchor_uses_transmitted_window_and_preserves_the_native_phase() {
+    let request = ConnectionRequest::decode(0x22c5, &REQUEST, ADV_ADDRESS).unwrap();
+    let tx_end = PacketTime {
+        coarse: 0x0fff_ffff,
+        fine_countdown: 100,
+    };
+    assert_eq!(
+        request.first_central_anchor(tx_end, 0, 3),
+        Ok(PacketTime {
+            coarse: 3,
+            fine_countdown: 97
+        })
+    );
+    assert_eq!(
+        request.first_central_anchor(tx_end, 3, 4_999),
+        Ok(PacketTime {
+            coarse: 23,
+            fine_countdown: 101
+        })
+    );
+    assert_eq!(
+        request.first_central_anchor(tx_end, 0, 5_000),
+        Err(ConnectError::Window)
+    );
+    assert_eq!(
+        request.first_central_anchor(tx_end, 25, 0),
+        Err(ConnectError::Window)
+    );
+    let invalid_time = PacketTime {
+        fine_countdown: 625,
+        ..tx_end
+    };
+    assert_eq!(
+        request.first_central_anchor(invalid_time, 0, 0),
+        Err(ConnectError::Window)
+    );
+}
+
+#[cfg(feature = "ble-central-radio-records")]
+#[test]
+fn central_request_produces_the_same_link_parameters_for_hardware() {
+    use core::num::NonZeroU16;
+    use fr8029d_chip::radio::scanner::PassiveScanWindow;
+
+    let mut request = ConnectionRequest::decode(0x22c5, &REQUEST, ADV_ADDRESS).unwrap();
+    let scan = PassiveScanWindow::new(20, NonZeroU16::MAX).unwrap();
+    assert_eq!(
+        request
+            .direct_initiator(scan, ADV_ADDRESS, true)
+            .unwrap_err(),
+        ConnectError::Window,
+    );
+    request.window_offset = 0;
+    let (_, payload) = request.encode_csa1(ADV_ADDRESS, true).unwrap();
+    let records = request
+        .direct_initiator(scan, ADV_ADDRESS, true)
+        .unwrap()
+        .prepare(0, 0)
+        .unwrap();
+    assert_eq!(records.ll_data, payload[12..]);
+    assert_eq!(records.tx_descriptor[1], 0x2285);
+    request.initiator_random = false;
+    assert_eq!(
+        request
+            .direct_initiator(scan, ADV_ADDRESS, false)
+            .unwrap_err(),
+        ConnectError::Header,
+    );
+}
+
+#[cfg(feature = "ble-central-radio-records")]
+#[test]
+fn central_data_link_starts_at_the_tx_anchor_and_keeps_its_cadence() {
+    use fr8029d_chip::radio::records::{
+        CONNECTION_CONTROL, SCAN_TX_OFFSET, TX_OFFSET, returned_tx_descriptor,
+    };
+
+    let request = ConnectionRequest::decode(0x22c5, &REQUEST, ADV_ADDRESS).unwrap();
+    let link = request
+        .central_data_link(
+            PacketTime {
+                coarse: 0x0fff_ffff,
+                fine_countdown: 100,
+            },
+            0,
+            3,
+        )
+        .unwrap();
+    assert_eq!(
+        request
+            .central_data_link_on_calendar(0x0123_45c0)
+            .unwrap_err(),
+        ConnectError::Window,
+    );
+    let calendar = ConnectionRequest {
+        window_offset: 0,
+        ..request
+    }
+    .central_data_link_on_calendar(0x0123_45c0)
+    .unwrap();
+    assert_eq!(
+        calendar.event(0).slot,
+        [
+            2,
+            0x45c0,
+            0x0123,
+            624,
+            CONNECTION_CONTROL / 4,
+            966,
+            0,
+            0xf00
+        ]
+    );
+    let records = link.initial_records();
+    assert_eq!(records.control[0], 2);
+    assert_eq!(records.control[0x02 / 2], 0x0120);
+    assert_eq!(records.control[0x1e / 2], 14);
+    assert_eq!(records.control[0x2e / 2], 45);
+    assert_eq!(records.control[0x24 / 2], TX_OFFSET / 4);
+    assert_eq!(
+        records.tx,
+        [
+            returned_tx_descriptor(SCAN_TX_OFFSET),
+            returned_tx_descriptor(TX_OFFSET)
+        ]
+    );
+
+    let first = link.event(0);
+    assert_eq!(first.counter, 0);
+    assert_eq!(first.unmapped_before_hop, 0);
+    assert_eq!(
+        first.slot,
+        [2, 3, 0, 97, CONNECTION_CONTROL / 4, 966, 0, 0xf00]
+    );
+
+    let third = link.event(2);
+    assert_eq!(third.counter, 2);
+    assert_eq!(third.unmapped_before_hop, 10);
+    assert_eq!(
+        third.slot,
+        [2, 195, 0, 97, CONNECTION_CONTROL / 4, 966, 0, 0xf00]
+    );
+
+    let wrapped = link.event(65_536);
+    assert_eq!(wrapped.counter, 0);
+    assert_eq!(wrapped.unmapped_before_hop, 8);
+    assert_eq!(
+        wrapped.slot,
+        [2, 3, 96, 97, CONNECTION_CONTROL / 4, 966, 0, 0xf00]
+    );
 }

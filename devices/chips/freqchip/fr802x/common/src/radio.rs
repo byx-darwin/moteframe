@@ -1,6 +1,11 @@
 //! FR802x packet RAM ABI for the 0x1949_1001 baseband revision.
 //! The chip adapter supplies the approved cold-start profile and timing.
+pub mod connection;
+#[cfg(feature = "radio-initiator")]
+pub mod initiator;
 pub mod records;
+#[cfg(feature = "radio-scan")]
+pub mod scanner;
 #[cfg(feature = "factory-trim")]
 pub mod trim;
 
@@ -38,3 +43,6 @@ mod tests {
 
 /// Link encryption control and exchange-memory encodings.
 pub mod encryption;
+
+#[cfg(all(test, feature = "radio-initiator"))]
+mod central_exchange_tests;

@@ -102,3 +102,10 @@ impl boot_journal::Medium for SlotFlash {
         self.access(|flash| boot_journal::Medium::program(&mut JournalFlash(flash), offset, bytes))
     }
 }
+
+#[cfg(feature = "ble-ab-maintenance")]
+impl crate::ota_roles::ab::AbMedium for SlotFlash {
+    fn check_idle_protection(&mut self) -> Result<(), Error> {
+        self.access(QspiFlash::ready)
+    }
+}

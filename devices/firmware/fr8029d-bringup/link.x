@@ -1,6 +1,6 @@
 ENTRY(Reset_Handler)
 
-__sram_image_size = DEFINED(__wide_sram_probe) ? 8K : 4K;
+__sram_image_size = DEFINED(__central_sram_probe) ? 10K : (DEFINED(__wide_sram_probe) ? 8K : 4K);
 __wearable_vectors = DEFINED(__wearable_vectors_enabled);
 __gatt_sram = DEFINED(__gatt_board_probe) && DEFINED(__probe_in_sram);
 __secure_bench = DEFINED(__gatt_wearable_secure);
@@ -36,7 +36,9 @@ __image_origin = __gatt_sram ? (__rtos ? (__gatt_event ? __rtos_event_image : 0x
 /* Secure Connections P-256, SMP, App CMAC and the approved OTA receiver share
    the layout-v1 XIP partition. Both variants reserve 24 KiB more task stack. */
 __secure_stack = __secure_bench ? 24K : 0;
-__gatt_flash_budget = (__secure_bench ? 84K : 0) + (__boot_slots ? 4K : 0) +
+__dual_role = DEFINED(__gatt_dual_role);
+__dual_stack = __dual_role ? 8K : 0;
+__gatt_flash_budget = (__dual_role ? 36K : 0) + (__secure_bench ? 84K : 0) + (__boot_slots ? 4K : 0) +
     (DEFINED(__gatt_ota) ? 2K + (__rtos ? 0 : (DEFINED(__gatt_ota_ab) ? 256 : 320)) : 0) +
     /* v2 includes interval negotiation and separately budgeted Flash steps. */
     (DEFINED(__gatt_ota_ab) ? 6K + (__rtos ? 0 : 768) : 0) +
@@ -56,9 +58,9 @@ __ram_limit = (__rtos ? (__event_rtos_sram ? 0x20003300 : 0x20003400) :
     (__bare_gatt_sram ? 0x20003a00 : (DEFINED(__gatt_board_probe) ? 0x20004000 : 0x20006f00))) - __sram_shift + __pool_space - __wearable_stack_extra - __wearable_task_extra;
 /* The XIP OTA receiver needs additional BLE task stack for image verification. */
 __ota_task_space = __rtos && DEFINED(__gatt_ota) ? (DEFINED(__gatt_ota_ab) ? 5K : 3K) : 0;
-__diag_origin = __gatt_sram ? __image_origin - 0x100 : (__rtos ? 0x20007f00 + __ota_task_space + __boot_runtime_space + __secure_stack :
-    (DEFINED(__gatt_board_probe) ? 0x20009700 + __secure_stack : 0x20006f00)) + __pool_space;
-__stack_bottom = (__rtos ? (__event_rtos_sram ? __rtos_event_image - 0x300 : 0x20007800 + __ota_task_space + __boot_runtime_space + __secure_stack) :
+__diag_origin = __gatt_sram ? __image_origin - 0x100 : (__rtos ? 0x20007f00 + __ota_task_space + __boot_runtime_space + __secure_stack + __dual_stack :
+    (DEFINED(__gatt_board_probe) ? 0x20009700 + __secure_stack + __dual_stack : 0x20006f00)) + __pool_space;
+__stack_bottom = (__rtos ? (__event_rtos_sram ? __rtos_event_image - 0x300 : 0x20007800 + __ota_task_space + __boot_runtime_space + __secure_stack + __dual_stack) :
     (__bare_gatt_sram ? 0x20003a00 : (DEFINED(__gatt_board_probe) ? 0x20004000 : 0x20007000))) - __sram_shift + __pool_space - __wearable_stack_extra;
 __stack_limit = DEFINED(__gatt_board_probe) ? __diag_origin : 0x20008000;
 
@@ -141,3 +143,5 @@ __application_end = DEFINED(__boot_slot_end) ? __boot_slot_end : 0x1003c000;
 ASSERT(DEFINED(__probe_in_sram) || __fr29_image_end <= __application_end, "XIP payload exceeds application partition")
 
 ASSERT(!__secure_bench || __stack_top <= 0x20018000, "secure profile exceeds application SRAM")
+
+ASSERT(!__dual_role || (__boot_slots && __stack_top <= 0x20018000), "dual-role requires an A/B application slot and internal SRAM")

@@ -19,12 +19,22 @@ use std::{
 struct State {
     events: VecDeque<LinkEvent>,
     lengths: Option<DataLength>,
+    #[cfg(feature = "att-write-receipt")]
+    acl_fragment_limit: Option<u8>,
     sent: Vec<(u32, LinkFrame)>,
     #[cfg(feature = "external-wake")]
     tx_backpressured: bool,
     #[cfg(feature = "external-wake")]
     poll_error: Option<()>,
+    #[cfg(feature = "external-wake")]
+    work_window_us: u32,
+    #[cfg(feature = "external-wake")]
+    advertising_window_us: u32,
     adv: usize,
+    #[cfg(feature = "central")]
+    initiator: Option<central::Initiator>,
+    #[cfg(feature = "central")]
+    scanner: Option<central::Scanner>,
     fail_advertise: bool,
     radio_active: bool,
     #[cfg(feature = "encryption")]
@@ -45,6 +55,14 @@ struct State {
 struct Backend(Rc<RefCell<State>>);
 impl LinkBackend for Backend {
     type Error = ();
+    #[cfg(feature = "external-wake")]
+    fn work_window_us(&mut self) -> u32 {
+        self.0.borrow().work_window_us
+    }
+    #[cfg(feature = "external-wake")]
+    fn advertising_work_window_us(&mut self) -> u32 {
+        self.0.borrow().advertising_window_us
+    }
     fn supports_data_length(&self) -> bool {
         self.0.borrow().lengths.is_some()
     }
@@ -101,6 +119,10 @@ impl LinkBackend for Backend {
         self.0.borrow_mut().lengths = Some(limits);
     }
     fn max_acl_fragment_len(&self) -> u8 {
+        #[cfg(feature = "att-write-receipt")]
+        if let Some(limit) = self.0.borrow().acl_fragment_limit {
+            return limit;
+        }
         if self.supports_data_length() { 251 } else { 27 }
     }
     fn reset(&mut self) -> Result<(), ()> {
@@ -117,6 +139,43 @@ impl LinkBackend for Backend {
         } else {
             Ok(())
         }
+    }
+    #[cfg(feature = "central")]
+    fn initiate(&mut self, request: &Initiation) -> Result<bool, ()> {
+        let mut state = self.0.borrow_mut();
+        let Some(initiator) = &mut state.initiator else {
+            return Ok(false);
+        };
+        initiator.pending = Some(*request);
+        Ok(true)
+    }
+    #[cfg(feature = "central")]
+    fn cancel_initiation(&mut self) -> Result<bool, ()> {
+        Ok(self
+            .0
+            .borrow_mut()
+            .initiator
+            .as_mut()
+            .and_then(|initiator| initiator.pending.take())
+            .is_some())
+    }
+    #[cfg(feature = "central")]
+    fn start_scan(&mut self, request: &ScanRequest) -> Result<bool, ()> {
+        let mut state = self.0.borrow_mut();
+        let Some(scanner) = &mut state.scanner else {
+            return Ok(false);
+        };
+        scanner.request = Some(*request);
+        Ok(true)
+    }
+    #[cfg(feature = "central")]
+    fn stop_scan(&mut self) -> Result<(), ()> {
+        let mut state = self.0.borrow_mut();
+        state.scanner.as_mut().unwrap().request = None;
+        state
+            .events
+            .retain(|event| !matches!(event, LinkEvent::AdvertisingReport(_)));
+        Ok(())
     }
     fn stop(&mut self) -> Result<(), ()> {
         let mut state = self.0.borrow_mut();
@@ -190,6 +249,81 @@ mod external_wake {
         let mut buf = h.alloc_buf().unwrap();
         run(h.read(&mut buf)).unwrap();
         (h, backend)
+    }
+
+    #[test]
+    fn synchronous_work_requires_a_fresh_grant_from_a_live_link() {
+        use std::num::NonZeroU32;
+
+        let (h, backend) = external_hci();
+        let needed = NonZeroU32::new(120).unwrap();
+        backend.0.borrow_mut().work_window_us = 120;
+        assert_eq!(h.run_in_work_window(needed, || 9), None);
+        run(Reset::new().exec(&h)).unwrap();
+        advertise(&h);
+        assert_eq!(h.run_in_work_window(needed, || 9), None);
+        connect(&backend);
+        h.service().unwrap();
+
+        assert_eq!(h.run_in_work_window(needed, || 9), Some(9));
+        backend.0.borrow_mut().work_window_us = 119;
+        assert_eq!(
+            h.run_in_work_window(needed, || panic!("insufficient window")),
+            None::<()>
+        );
+
+        {
+            let mut state = backend.0.borrow_mut();
+            state.work_window_us = 120;
+            state.poll_error = Some(());
+        }
+        assert!(h.service().is_err());
+        assert_eq!(h.work_window_us(), 0);
+        assert_eq!(
+            h.run_in_work_window(needed, || panic!("faulted controller")),
+            None::<()>
+        );
+    }
+
+    #[test]
+    fn board_work_can_continue_before_and_between_connections_without_granting_flash_time() {
+        let (h, backend) = external_hci();
+        assert_eq!(h.board_work_window_us(2000), 0);
+        run(Reset::new().exec(&h)).unwrap();
+        assert_eq!(h.board_work_window_us(2000), 2000);
+        assert_eq!(h.work_window_us(), 0);
+        advertise(&h);
+        assert_eq!(h.board_work_window_us(2000), 0);
+        {
+            let mut state = backend.0.borrow_mut();
+            state.advertising_window_us = 1234;
+            state.work_window_us = 5100;
+        }
+        assert_eq!(h.board_work_window_us(2000), 1234);
+        backend.0.borrow_mut().advertising_window_us = 27;
+        assert_eq!(h.board_work_window_us(2000), 27);
+        assert_eq!(h.work_window_us(), 0);
+        connect(&backend);
+        h.service().unwrap();
+        // Link transitions still waiting for the Host take priority.
+        assert_eq!(h.board_work_window_us(2000), 0);
+        let mut buf = h.alloc_buf().unwrap();
+        run(h.read(&mut buf)).unwrap();
+        assert_eq!(h.board_work_window_us(2000), 5100);
+        backend
+            .0
+            .borrow_mut()
+            .events
+            .push_back(LinkEvent::Disconnected(0x08));
+        h.service().unwrap();
+        assert_eq!(h.board_work_window_us(2000), 0);
+        run(h.read(&mut buf)).unwrap();
+        assert_eq!(h.board_work_window_us(2000), 2000);
+        advertise(&h);
+        assert_eq!(h.board_work_window_us(2000), 27);
+        backend.0.borrow_mut().poll_error = Some(());
+        assert!(h.service().is_err());
+        assert_eq!(h.board_work_window_us(2000), 0);
     }
 
     #[test]
@@ -341,6 +475,85 @@ mod external_wake {
         assert_eq!(counter.0.load(Ordering::Relaxed), 1);
         assert!(matches!(write.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
         assert_eq!(backend.0.borrow().sent.len(), 2);
+    }
+
+    #[cfg(feature = "att-write-receipt")]
+    #[test]
+    fn external_receipt_wakes_on_final_ack_with_a_staged_hci_event_or_on_disconnect() {
+        let (h, backend) = external_connected();
+        let packet = AclPacket::new(
+            ConnHandle::new(1),
+            AclPacketBoundary::FirstNonFlushable,
+            AclBroadcastFlag::PointToPoint,
+            &[1, 0, 4, 0, 0x13],
+        );
+        let mut receipt = h
+            .arm_att_write_receipt(1, AttWriteReply::Any { handle: 0x1234 })
+            .unwrap();
+        let (counter, waker) = counting_waker();
+        let mut cx = Context::from_waker(&waker);
+        {
+            let mut wait = pin!(receipt.wait());
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+            run(h.write_acl_data(&packet)).unwrap();
+            backend.0.borrow_mut().tx_backpressured = true;
+            h.service().unwrap();
+            assert_eq!(backend.0.borrow().sent.len(), 0);
+            assert_eq!(counter.0.load(Ordering::Relaxed), 0);
+            {
+                let mut radio = backend.0.borrow_mut();
+                radio.tx_backpressured = false;
+                radio.events.push_back(LinkEvent::Received(
+                    LinkFrame::new(FrameKind::Start, &[1, 0, 4, 0, 0x0a]).unwrap(),
+                ));
+            }
+            h.service().unwrap(); // A staged ACL already keeps HCI read readiness true.
+            assert_eq!(counter.0.load(Ordering::Relaxed), 0);
+            let token = backend.0.borrow().sent[0].0;
+            backend
+                .0
+                .borrow_mut()
+                .events
+                .push_back(LinkEvent::Acknowledged(token));
+            h.service().unwrap();
+            assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+            assert!(matches!(wait.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
+        }
+        drop(receipt);
+
+        let mut receipt = h.arm_att_write_receipt(1, AttWriteReply::Accepted).unwrap();
+        let mut wait = pin!(receipt.wait());
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        backend
+            .0
+            .borrow_mut()
+            .events
+            .push_back(LinkEvent::Disconnected(0x08));
+        h.service().unwrap();
+        assert_eq!(counter.0.load(Ordering::Relaxed), 2);
+        assert!(matches!(
+            wait.as_mut().poll(&mut cx),
+            Poll::Ready(Err(HciError::Controller(ControllerError::State)))
+        ));
+    }
+
+    #[cfg(feature = "att-write-receipt")]
+    #[test]
+    fn bounded_peripheral_retirement_delivers_end_before_reporting_idle() {
+        let (h, backend) = external_connected();
+        assert!(h.has_active_connection());
+        h.retire_link_for_handoff(ble_controller::ConnectionRole::Peripheral)
+            .unwrap();
+        assert_eq!(backend.0.borrow().stops, 1);
+        assert!(!h.has_active_connection());
+        assert!(!h.radio_quiet().unwrap());
+        let mut bytes = h.alloc_buf().unwrap();
+        let bt_hci::ControllerToHostPacket::Event(ended) = run(h.read(&mut bytes)).unwrap() else {
+            panic!("missing disconnection event");
+        };
+        assert_eq!(ended.kind, bt_hci::event::EventKind::DisconnectionComplete);
+        assert_eq!(ended.data, &[0, 1, 0, 0x16]);
+        assert!(h.radio_quiet().unwrap());
     }
 
     #[test]
@@ -1240,5 +1453,600 @@ mod encryption_tests {
                 SmpObservation::Disconnected(0x13),
             ]
         );
+    }
+}
+
+#[cfg(feature = "central")]
+mod central {
+    use super::*;
+    use bt_hci::{cmd::Error::Hci, param::Error as Status};
+
+    #[derive(Default, Debug)]
+    pub(super) struct Initiator {
+        pub(super) pending: Option<Initiation>,
+    }
+
+    #[derive(Default, Debug)]
+    pub(super) struct Scanner {
+        pub(super) request: Option<ScanRequest>,
+    }
+
+    const CREATE: [u8; 25] = [
+        16, 0, 8, 0, 0, 1, 7, 7, 7, 7, 7, 7, 1, 18, 0, 24, 0, 0, 0, 72, 0, 0, 0, 4, 0,
+    ];
+    const SCAN: [u8; 7] = [1, 16, 0, 8, 0, 1, 0];
+
+    fn scanner() -> (HciController<Backend>, Backend) {
+        let (h, b) = initiator();
+        b.0.borrow_mut().scanner = Some(Scanner::default());
+        h.command(0x2001, &[3, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        h.command(0x200b, &SCAN).unwrap();
+        (h, b)
+    }
+
+    fn report(rssi: i8) -> LinkEvent {
+        LinkEvent::AdvertisingReport(
+            ScanReport::new(
+                bt_hci::param::LeAdvEventKind::AdvInd,
+                Peer::new([7; 6], true),
+                AdvertisingData::new(&[2, 1, 6]).unwrap(),
+                rssi,
+            )
+            .unwrap(),
+        )
+    }
+
+    fn initiator() -> (HciController<Backend>, Backend) {
+        let (h, backend) = setup();
+        configure(&h);
+        backend.0.borrow_mut().initiator = Some(Initiator::default());
+        (h, backend)
+    }
+
+    fn complete(peer: Peer, interval: u16) -> LinkEvent {
+        LinkEvent::CentralConnected(peer, ConnectionParameters::new(interval, 0, 72).unwrap())
+    }
+
+    fn le_event(h: &HciController<Backend>) -> Vec<u8> {
+        let mut buf = h.alloc_buf().unwrap();
+        let bt_hci::ControllerToHostPacket::Event(event) = run(h.read(&mut buf)).unwrap() else {
+            panic!("missing HCI LE event")
+        };
+        assert_eq!(event.kind, bt_hci::event::EventKind::Le);
+        event.data.to_vec()
+    }
+
+    #[test]
+    fn role_handoff_waits_for_scan_stop_and_initiation_cancel_delivery() {
+        let uninitialized = HciController::new(Controller::new(
+            Backend::default(),
+            Version::new(8, 0xffff, 1),
+        ));
+        assert!(!uninitialized.radio_quiet().unwrap());
+        let (h, b) = scanner();
+        assert!(h.radio_quiet().unwrap());
+        #[cfg(feature = "external-wake")]
+        assert_eq!(h.board_work_window_us(2000), 2000);
+        h.command(0x200c, &[1, 1]).unwrap();
+        b.0.borrow_mut().events.push_back(report(-62));
+        h.service().unwrap();
+        assert!(!h.radio_quiet().unwrap());
+        #[cfg(feature = "external-wake")]
+        assert_eq!(h.board_work_window_us(2000), 0);
+        h.command(0x200c, &[0, 0]).unwrap();
+        assert!(h.radio_quiet().unwrap());
+
+        h.command(0x200d, &CREATE).unwrap();
+        assert!(!h.radio_quiet().unwrap());
+        #[cfg(feature = "external-wake")]
+        assert_eq!(h.board_work_window_us(2000), 0);
+        h.command(0x200e, &[]).unwrap();
+        assert!(!h.radio_quiet().unwrap());
+        #[cfg(feature = "external-wake")]
+        assert_eq!(h.board_work_window_us(2000), 0);
+        assert_eq!(le_event(&h)[1], 2);
+        assert!(h.radio_quiet().unwrap());
+        #[cfg(feature = "external-wake")]
+        assert_eq!(h.board_work_window_us(2000), 2000);
+        h.command(0x200a, &[1]).unwrap();
+        assert!(!h.radio_quiet().unwrap());
+        h.command(0x200a, &[0]).unwrap();
+        assert!(h.radio_quiet().unwrap());
+    }
+
+    #[test]
+    fn role_handoff_rejects_wrong_role_and_drains_disconnect_before_reporting_idle() {
+        let (h, b) = initiator();
+        h.command(0x200d, &CREATE).unwrap();
+        let peer = Peer::new([7; 6], true);
+        b.0.borrow_mut().events.push_back(complete(peer, 24));
+        h.service().unwrap();
+        assert!(matches!(
+            h.retire_link_for_handoff(ConnectionRole::Peripheral),
+            Err(HciError::Controller(ControllerError::State))
+        ));
+        assert!(!h.radio_quiet().unwrap());
+        h.retire_link_for_handoff(ConnectionRole::Central).unwrap();
+        h.retire_link_for_handoff(ConnectionRole::Central).unwrap();
+        assert_eq!(b.0.borrow().stops, 1);
+        assert!(!h.radio_quiet().unwrap());
+        assert!(matches!(
+            h.command(0x200a, &[1]),
+            Err(Hci(Status::CMD_DISALLOWED))
+        ));
+        assert!(matches!(
+            h.command(0x200d, &CREATE),
+            Err(Hci(Status::CMD_DISALLOWED))
+        ));
+        assert_eq!(&le_event(&h)[..5], &[1, 0, 1, 0, 0]);
+        assert!(!h.radio_quiet().unwrap());
+        let mut buf = h.alloc_buf().unwrap();
+        let bt_hci::ControllerToHostPacket::Event(end) = run(h.read(&mut buf)).unwrap() else {
+            panic!("missing disconnection event");
+        };
+        assert_eq!(end.kind, bt_hci::event::EventKind::DisconnectionComplete);
+        assert_eq!(end.data, &[0, 1, 0, 0x16]);
+        assert!(h.radio_quiet().unwrap());
+        h.command(0x200a, &[1]).unwrap();
+        b.0.borrow_mut().events.push_back(LinkEvent::Connected(
+            peer,
+            ConnectionParameters::new(24, 0, 72).unwrap(),
+        ));
+        assert_eq!(&le_event(&h)[..5], &[1, 0, 2, 0, 1]);
+    }
+
+    #[test]
+    fn role_handoff_preserves_the_live_link_if_host_backpressure_blocks_retirement() {
+        let (h, b) = initiator();
+        h.command(0x200d, &CREATE).unwrap();
+        b.0.borrow_mut()
+            .events
+            .push_back(complete(Peer::new([7; 6], true), 24));
+        le_event(&h);
+        let inbound = LinkEvent::Received(LinkFrame::new(FrameKind::Start, &[0, 0, 4, 0]).unwrap());
+        let limit = if cfg!(feature = "data-length") { 2 } else { 16 };
+        b.0.borrow_mut()
+            .events
+            .extend(std::iter::repeat_n(inbound, limit));
+        h.service().unwrap();
+        h.service().unwrap();
+        assert!(matches!(
+            h.retire_link_for_handoff(ConnectionRole::Central),
+            Err(HciError::Controller(ControllerError::Capacity))
+        ));
+        assert_eq!(b.0.borrow().stops, 0);
+
+        let mut buf = h.alloc_buf().unwrap();
+        assert!(matches!(
+            run(h.read(&mut buf)).unwrap(),
+            bt_hci::ControllerToHostPacket::Acl(_)
+        ));
+        h.retire_link_for_handoff(ConnectionRole::Central).unwrap();
+        assert!(!h.radio_quiet().unwrap());
+        for _ in 1..limit {
+            assert!(matches!(
+                run(h.read(&mut buf)).unwrap(),
+                bt_hci::ControllerToHostPacket::Acl(_)
+            ));
+        }
+        let bt_hci::ControllerToHostPacket::Event(end) = run(h.read(&mut buf)).unwrap() else {
+            panic!("missing disconnection event");
+        };
+        assert_eq!(end.kind, bt_hci::event::EventKind::DisconnectionComplete);
+        assert!(h.radio_quiet().unwrap());
+    }
+
+    #[test]
+    fn direct_initiation_applies_validated_request_and_encodes_central() {
+        let (h, b) = initiator();
+        h.command(0x200d, &CREATE).unwrap();
+        let request = b.0.borrow().initiator.as_ref().unwrap().pending.unwrap();
+        assert_eq!(request.local.bytes(), [1, 2, 3, 4, 5, 0xc0]);
+        assert_eq!((request.scan_window, request.scan_interval), (8, 16));
+        assert_eq!(
+            (request.min_interval, request.parameters.interval()),
+            (18, 24)
+        );
+        assert_eq!((request.min_event_length, request.max_event_length), (0, 4));
+        assert_eq!(request.peer, Peer::new([7; 6], true));
+        for (opcode, params) in [
+            (0x200d, CREATE.as_slice()),
+            (0x200a, &[1][..]),
+            (0x2005, &[3; 6][..]),
+        ] {
+            assert!(matches!(
+                h.command(opcode, params),
+                Err(Hci(Status::CMD_DISALLOWED))
+            ));
+        }
+        b.0.borrow_mut()
+            .events
+            .push_back(complete(request.peer, 22));
+        assert_eq!(
+            le_event(&h),
+            [1, 0, 1, 0, 0, 1, 7, 7, 7, 7, 7, 7, 22, 0, 0, 0, 72, 0, 0]
+        );
+        assert!(matches!(
+            h.command(0x200e, &[]),
+            Err(Hci(Status::CMD_DISALLOWED))
+        ));
+    }
+
+    #[test]
+    fn direct_initiation_rejects_unsolicited_wrong_peer_timing_or_role() {
+        let peer = Peer::new([7; 6], true);
+        for (event, pending) in [
+            (complete(peer, 24), false),
+            (complete(Peer::new([7; 6], false), 24), true),
+            (complete(Peer::new([6; 6], true), 24), true),
+            (complete(peer, 25), true),
+            (
+                LinkEvent::Connected(peer, ConnectionParameters::new(24, 0, 72).unwrap()),
+                true,
+            ),
+        ] {
+            let (h, b) = initiator();
+            if pending {
+                h.command(0x200d, &CREATE).unwrap();
+            } else {
+                h.command(0x200a, &[1]).unwrap();
+            }
+            b.0.borrow_mut().events.push_back(event);
+            assert!(matches!(
+                h.service(),
+                Err(HciError::Controller(ControllerError::Protocol))
+            ));
+            assert!(matches!(
+                h.radio_quiet(),
+                Err(HciError::Controller(ControllerError::Faulted))
+            ));
+            assert!(matches!(
+                h.service(),
+                Err(HciError::Controller(ControllerError::Faulted))
+            ));
+        }
+    }
+
+    #[test]
+    fn cancellation_and_radio_failure_end_only_the_outstanding_attempt() {
+        let (h, b) = initiator();
+        h.command(0x200d, &CREATE).unwrap();
+        h.command(0x200e, &[]).unwrap();
+        assert!(b.0.borrow().initiator.as_ref().unwrap().pending.is_none());
+        assert!(matches!(
+            h.command(0x200e, &[]),
+            Err(Hci(Status::CMD_DISALLOWED))
+        ));
+        assert!(matches!(
+            h.command(0x200d, &CREATE),
+            Err(Hci(Status::CMD_DISALLOWED))
+        ));
+        assert_eq!(&le_event(&h)[..6], &[1, 2, 0, 0, 0, 0]);
+        h.command(0x200d, &CREATE).unwrap();
+        // The radio completed first; cancellation must preserve the original event.
+        b.0.borrow_mut().initiator.as_mut().unwrap().pending.take();
+        b.0.borrow_mut()
+            .events
+            .push_back(LinkEvent::InitiationFailed(Status::CONN_TIMEOUT));
+        assert!(matches!(
+            h.command(0x200e, &[]),
+            Err(Hci(Status::CMD_DISALLOWED))
+        ));
+        assert_eq!(&le_event(&h)[..6], &[1, 8, 0, 0, 0, 0]);
+        h.command(0x200d, &CREATE).unwrap();
+        b.0.borrow_mut()
+            .events
+            .push_back(complete(Peer::new([7; 6], true), 24));
+        assert_eq!(&le_event(&h)[..6], &[1, 0, 1, 0, 0, 1]);
+    }
+
+    #[test]
+    fn unsupported_radio_and_scan_commands_cannot_report_success() {
+        let (h, _) = setup();
+        configure(&h);
+        assert!(matches!(
+            h.command(0x200d, &CREATE),
+            Err(Hci(Status::UNSUPPORTED))
+        ));
+        h.command(0x200b, &SCAN).unwrap();
+        assert!(matches!(
+            h.command(0x200c, &[1, 0]),
+            Err(Hci(Status::UNSUPPORTED))
+        ));
+        let mut args = CREATE;
+        args[4] = 1;
+        assert!(matches!(
+            h.command(0x200d, &args),
+            Err(Hci(Status::UNSUPPORTED))
+        ));
+        h.command(0x200a, &[1]).unwrap();
+    }
+
+    #[test]
+    fn active_scan_reports_legacy_payload_and_releases_radio_for_initiation() {
+        let (h, b) = scanner();
+        h.command(0x200c, &[1, 1]).unwrap();
+        let request = b.0.borrow().scanner.as_ref().unwrap().request.unwrap();
+        assert_eq!((request.interval, request.window), (16, 8));
+        assert!(request.active && request.filter_duplicates);
+        assert_eq!(request.local.bytes(), [1, 2, 3, 4, 5, 0xc0]);
+        assert!(matches!(
+            h.command(0x200d, &CREATE),
+            Err(Hci(Status::CMD_DISALLOWED))
+        ));
+        assert!(matches!(
+            h.command(0x200a, &[1]),
+            Err(Hci(Status::CMD_DISALLOWED))
+        ));
+        b.0.borrow_mut().events.push_back(report(-62));
+        assert_eq!(
+            le_event(&h),
+            [2, 1, 0, 1, 7, 7, 7, 7, 7, 7, 3, 2, 1, 6, 194]
+        );
+        h.command(0x200c, &[0, 0]).unwrap();
+        assert!(b.0.borrow().scanner.as_ref().unwrap().request.is_none());
+        h.command(0x200d, &CREATE).unwrap();
+    }
+
+    #[test]
+    fn scan_overflow_and_stop_do_not_leak_old_advertisements_into_a_new_scan() {
+        let (h, b) = scanner();
+        h.command(0x200c, &[1, 0]).unwrap();
+        b.0.borrow_mut()
+            .events
+            .extend((0..12).map(|i| report(-90 + i)));
+        h.service().unwrap();
+        assert_eq!(le_event(&h).last(), Some(&166));
+        h.command(0x200c, &[0, 0]).unwrap();
+        h.command(0x200c, &[1, 0]).unwrap();
+        b.0.borrow_mut().events.push_back(report(-30));
+        assert_eq!(le_event(&h).last(), Some(&226));
+    }
+
+    #[test]
+    fn rejects_invalid_scan_interval_before_programming_radio() {
+        let (h, b) = scanner();
+        let mut scan = SCAN;
+        scan[3] = 17;
+        assert!(matches!(
+            h.command(0x200b, &scan),
+            Err(Hci(Status::INVALID_HCI_PARAMETERS))
+        ));
+        assert!(b.0.borrow().scanner.as_ref().unwrap().request.is_none());
+        h.command(0x200c, &[1, 0]).unwrap();
+        assert_eq!(
+            b.0.borrow()
+                .scanner
+                .as_ref()
+                .unwrap()
+                .request
+                .unwrap()
+                .window,
+            8
+        );
+    }
+
+    #[test]
+    fn central_does_not_answer_as_an_encrypted_or_phy_capable_peripheral() {
+        let (h, b) = initiator();
+        #[cfg(feature = "data-length")]
+        {
+            b.0.borrow_mut().lengths = Some(DataLength::MAX);
+        }
+        h.command(0x200d, &CREATE).unwrap();
+        b.0.borrow_mut()
+            .events
+            .push_back(complete(Peer::new([7; 6], true), 24));
+        let _ = le_event(&h);
+        assert!(
+            b.0.borrow().sent.is_empty(),
+            "no automatic peripheral procedures"
+        );
+        for (incoming, reply) in [
+            (&[0u8; 12][..], &[7, 0][..]),
+            (&[0x08; 9][..], &[7, 8][..]),
+            (&[3u8; 23][..], &[7, 3][..]),
+            (&[0x14; 9][..], &[7, 0x14][..]),
+            (&[0x0e; 9][..], &[9, 0, 0, 0, 0, 0, 0, 0, 0][..]),
+        ] {
+            b.0.borrow_mut().events.push_back(LinkEvent::Received(
+                LinkFrame::new(FrameKind::Control, incoming).unwrap(),
+            ));
+            h.service().unwrap();
+            let (token, frame) = b.0.borrow().sent.last().copied().unwrap();
+            assert_eq!(frame.payload(), reply);
+            b.0.borrow_mut()
+                .events
+                .push_back(LinkEvent::Acknowledged(token));
+        }
+    }
+
+    #[test]
+    fn create_checks_scan_window_before_starting_hardware() {
+        let (h, _) = setup();
+        configure(&h);
+        let mut args = CREATE;
+        args[2] = 17;
+        assert!(matches!(
+            h.command(0x200d, &args),
+            Err(Hci(Status::INVALID_HCI_PARAMETERS))
+        ));
+    }
+
+    #[test]
+    fn legacy_connection_complete_keeps_the_peripheral_role() {
+        let (h, b) = setup();
+        advertise(&h);
+        b.0.borrow_mut().events.push_back(LinkEvent::Connected(
+            Peer::new([7; 6], true),
+            ConnectionParameters::new(24, 0, 72).unwrap(),
+        ));
+        assert_eq!(&le_event(&h)[..6], &[1, 0, 1, 0, 1, 1]);
+    }
+}
+
+#[cfg(feature = "att-write-receipt")]
+mod write_receipt {
+    use super::*;
+
+    const WRITE_RESPONSE: &[u8] = &[1, 0, 4, 0, 0x13];
+    const WRITE_ERROR: &[u8] = &[5, 0, 4, 0, 0x01, 0x12, 0x34, 0x12, 0x0e];
+
+    fn connect(h: &HciController<Backend>, backend: &Backend) {
+        advertise(h);
+        backend
+            .0
+            .borrow_mut()
+            .events
+            .push_back(LinkEvent::Connected(
+                Peer::new([7; 6], true),
+                ConnectionParameters::new(24, 0, 72).unwrap(),
+            ));
+        h.service().unwrap();
+        let mut buf = h.alloc_buf().unwrap();
+        run(h.read(&mut buf)).unwrap();
+    }
+
+    fn send(h: &HciController<Backend>, handle: u16, bytes: &[u8]) {
+        run(h.write_acl_data(&AclPacket::new(
+            ConnHandle::new(handle),
+            AclPacketBoundary::FirstNonFlushable,
+            AclBroadcastFlag::PointToPoint,
+            bytes,
+        )))
+        .unwrap();
+    }
+
+    fn ack(h: &HciController<Backend>, backend: &Backend, token: u32) {
+        backend
+            .0
+            .borrow_mut()
+            .events
+            .push_back(LinkEvent::Acknowledged(token));
+        h.service().unwrap();
+    }
+
+    fn last_token(backend: &Backend) -> u32 {
+        backend.0.borrow().sent.last().unwrap().0
+    }
+
+    #[test]
+    fn receipt_waits_for_the_exact_fixed_cid_reply_and_its_final_ack() {
+        let (h, backend) = setup();
+        connect(&h, &backend);
+
+        // This packet already occupies a Host credit before the receipt is armed.
+        send(&h, 1, &[1, 0, 4, 0, 0x0b]);
+        h.service().unwrap();
+        let ahead = last_token(&backend);
+        let mut receipt = h.arm_att_write_receipt(1, AttWriteReply::Accepted).unwrap();
+        assert!(matches!(
+            h.arm_att_write_receipt(1, AttWriteReply::Accepted),
+            Err(HciError::Busy)
+        ));
+        let mut wait = pin!(receipt.wait());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+
+        // Matching bytes on a different L2CAP CID, and a Notify on ATT, do not count.
+        ack(&h, &backend, ahead);
+        send(&h, 1, &[1, 0, 5, 0, 0x13]);
+        h.service().unwrap();
+        ack(&h, &backend, last_token(&backend));
+        send(&h, 1, &[3, 0, 4, 0, 0x1b, 1, 0]);
+        h.service().unwrap();
+        let notify = last_token(&backend);
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+
+        backend.0.borrow_mut().acl_fragment_limit = Some(4);
+        send(&h, 1, WRITE_RESPONSE);
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        ack(&h, &backend, notify);
+        let first = last_token(&backend);
+        assert_ne!(first, notify);
+        assert_eq!(
+            backend.0.borrow().sent.last().unwrap().1.payload(),
+            &[1, 0, 4, 0]
+        );
+        ack(&h, &backend, first);
+        let last = last_token(&backend);
+        assert_eq!(backend.0.borrow().sent.last().unwrap().1.payload(), &[0x13]);
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        ack(&h, &backend, first); // A late duplicate fragment ACK cannot complete it.
+        ack(&h, &backend, last + 1); // An unmatched future token cannot complete it.
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        // Still succeeds with a following unacknowledged Host packet in flight.
+        send(&h, 1, &[3, 0, 4, 0, 0x1b, 1, 0]);
+        ack(&h, &backend, last);
+        assert!(matches!(wait.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
+        assert_ne!(last_token(&backend), last);
+    }
+
+    #[test]
+    fn receipt_rejects_wrong_error_handle_and_duplicate_reply() {
+        let (h, backend) = setup();
+        connect(&h, &backend);
+        let mut receipt = h
+            .arm_att_write_receipt(1, AttWriteReply::Rejected { handle: 0x1235 })
+            .unwrap();
+        send(&h, 1, WRITE_ERROR);
+        assert!(matches!(run(receipt.wait()), Err(HciError::InvalidPacket)));
+        drop(receipt);
+        assert!(h.arm_att_write_receipt(1, AttWriteReply::Accepted).is_err());
+
+        run(Reset::new().exec(&h)).unwrap();
+        connect(&h, &backend);
+        let mut receipt = h
+            .arm_att_write_receipt(2, AttWriteReply::Rejected { handle: 0x1234 })
+            .unwrap();
+        send(&h, 2, WRITE_ERROR);
+        send(&h, 2, WRITE_ERROR);
+        h.service().unwrap();
+        ack(&h, &backend, last_token(&backend));
+        assert!(matches!(run(receipt.wait()), Err(HciError::InvalidPacket)));
+    }
+
+    #[test]
+    fn cancelling_before_hci_admission_blocks_rearm_on_the_same_link() {
+        let (h, backend) = setup();
+        connect(&h, &backend);
+        let receipt = h.arm_att_write_receipt(1, AttWriteReply::Accepted).unwrap();
+        drop(receipt);
+        assert!(matches!(
+            h.arm_att_write_receipt(1, AttWriteReply::Accepted),
+            Err(HciError::Busy)
+        ));
+        // A late Host reply may still arrive, but cannot be claimed as a new one.
+        send(&h, 1, WRITE_RESPONSE);
+        h.service().unwrap();
+        ack(&h, &backend, last_token(&backend));
+        assert!(h.arm_att_write_receipt(1, AttWriteReply::Accepted).is_err());
+    }
+
+    #[test]
+    fn receipt_is_invalid_after_reset_and_ignores_old_ll_token_on_next_link() {
+        let (h, backend) = setup();
+        connect(&h, &backend);
+        let mut old = h.arm_att_write_receipt(1, AttWriteReply::Accepted).unwrap();
+        send(&h, 1, WRITE_RESPONSE);
+        h.service().unwrap();
+        let stale = last_token(&backend);
+        run(Reset::new().exec(&h)).unwrap();
+        assert!(run(old.wait()).is_err());
+
+        connect(&h, &backend);
+        let mut current = h
+            .arm_att_write_receipt(2, AttWriteReply::Rejected { handle: 0x1234 })
+            .unwrap();
+        drop(old);
+        send(&h, 2, WRITE_ERROR);
+        h.service().unwrap();
+        let expected = last_token(&backend);
+        let mut wait = pin!(current.wait());
+        let mut cx = Context::from_waker(Waker::noop());
+        ack(&h, &backend, stale);
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        ack(&h, &backend, expected);
+        assert!(matches!(wait.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
     }
 }

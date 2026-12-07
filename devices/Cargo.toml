@@ -27,7 +27,7 @@ publish = false
 bt-hci = { version = "=0.10.0", default-features = false }
 embedded-io = { version = "=0.7.1", default-features = false }
 ble-controller = { path = "crates/ble-controller", version = "0.1.0" }
-trouble-host = { version = "=0.8.0", git = "https://github.com/embassy-rs/trouble", rev = "91bb97cc8e915f1c88089b6663b053906051cb76", default-features = false, features = ["peripheral", "gatt", "default-packet-pool-size-4", "default-packet-pool-mtu-27", "connection-event-queue-size-4", "l2cap-rx-queue-size-2", "l2cap-tx-queue-size-2"] }
+trouble-host = { version = "=0.8.0", git = "https://github.com/embassy-rs/trouble", rev = "91bb97cc8e915f1c88089b6663b053906051cb76", default-features = false, features = ["gatt", "default-packet-pool-size-4", "default-packet-pool-mtu-27", "connection-event-queue-size-4", "l2cap-tx-queue-size-2"] }
 embassy-sync = { version = "=0.8.0", default-features = false }
 embassy-time = { version = "=0.5.1", default-features = false }
 critical-section = { version = "=1.2.0", default-features = false }

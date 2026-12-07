@@ -95,9 +95,9 @@ pub(super) fn submit_slot(slot: u32, words: &[u16; 8]) {
     unsafe { radio::submit_slot(slot, words) };
 }
 
-#[cfg(not(feature = "ble-gatt-board"))]
+#[cfg(any(not(feature = "ble-gatt-board"), feature = "ble-central-board"))]
 pub(super) fn arm_slot(slot: u32) {
-    // SAFETY: The standalone probe has initialized this slot and wraps it modulo 16.
+    // SAFETY: The exclusive radio owner has initialized this idle slot and wraps its index modulo 16.
     unsafe { radio::arm_slot(slot) };
 }
 
@@ -144,4 +144,24 @@ pub(super) fn packet_word(address: usize) -> u32 {
 pub(super) fn set_phy(control: u16, rates: u8) {
     // SAFETY: The link owns this connection record and applies the rates at the instant.
     unsafe { radio::set_phy(control, rates) };
+}
+
+#[cfg(feature = "ble-central-board")]
+pub(super) type CentralTx = radio::LegacyDataTx;
+
+#[cfg(feature = "ble-central-board")]
+pub(super) fn central_transmit(header: u8, bytes: &[u8]) -> Option<CentralTx> {
+    // SAFETY: The board owns the idle short Central link and retains its token.
+    unsafe { CentralTx::submit(header, bytes) }
+}
+
+#[cfg(feature = "ble-central-board")]
+pub(super) fn central_acknowledged(tx: &CentralTx) -> bool {
+    // SAFETY: The board only polls this token after a matching slot returns.
+    unsafe { tx.acknowledged() }
+}
+
+#[cfg(feature = "ble-central-board")]
+pub(super) fn central_random(seed: &mut [u8; 8]) -> Result<(), u32> {
+    fr8029d_chip::trng::fill(seed).map_err(|_| 26)
 }
