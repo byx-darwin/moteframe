@@ -11,7 +11,10 @@ pub use embedded_graphics_core::pixelcolor::Rgb565;
 use embedded_graphics_core::prelude::IntoStorage;
 use moteframe_core::{DelayMs, Dimensions, Display, DisplayBus, Rect};
 
-/// One operation in the caller's verified panel initialization sequence.
+mod sequence;
+pub use sequence::{CommandSequence, OwnedCommandSequence, SequenceError, SequenceProgress};
+
+/// One operation in a caller-verified panel command sequence.
 #[derive(Clone, Copy, Debug)]
 pub enum InitStep<'a> {
     /// Command and parameters, sent synchronously.
@@ -59,6 +62,11 @@ impl<B: DisplayBus> DcsDisplay<B> {
             window: None,
         }
     }
+    /// Logical panel geometry, available before initialization or during sleep.
+    #[must_use]
+    pub const fn logical_dimensions(&self) -> Dimensions {
+        self.dimensions
+    }
     /// Executes the complete caller-supplied initialization sequence.
     /// An empty sequence means the caller already initialized the panel.
     /// # Errors
@@ -68,8 +76,90 @@ impl<B: DisplayBus> DcsDisplay<B> {
         sequence: &[InitStep<'_>],
         delay: &mut D,
     ) -> Result<(), Error<B::Error>> {
+        self.invalidate();
+        self.run_sequence(sequence, delay)?;
+        self.initialized = true;
+        Ok(())
+    }
+
+    /// Executes a caller-supplied panel sleep sequence and disables drawing.
+    ///
+    /// Wake with [`Self::initialize`] using the panel's wake or initialization
+    /// sequence. The caller supplies the commands, settling times and any
+    /// board-specific backlight or power control.
+    ///
+    /// # Errors
+    /// Rejects an unavailable panel and propagates bus errors. A failed sleep
+    /// sequence also leaves drawing disabled until initialization succeeds.
+    pub fn suspend<D: DelayMs>(
+        &mut self,
+        sequence: &[InitStep<'_>],
+        delay: &mut D,
+    ) -> Result<(), Error<B::Error>> {
+        if !self.initialized {
+            return Err(Error::NotInitialized);
+        }
+        self.invalidate();
+        self.run_sequence(sequence, delay)
+    }
+
+    /// Begin an incremental initialization or wake using a verified sequence.
+    ///
+    /// Poll the returned operation from the owning task. Dropping it before
+    /// completion leaves drawing unavailable. The first successful completion
+    /// enables drawing and starts with an empty address-window cache.
+    pub fn begin_initialize<'display, 'steps>(
+        &'display mut self,
+        sequence: &'steps [InitStep<'steps>],
+    ) -> CommandSequence<'display, 'steps, B> {
+        CommandSequence::new(self, sequence, true)
+    }
+
+    /// Disable drawing and begin an incremental sleep sequence.
+    ///
+    /// # Errors
+    /// Rejects a display that has not been initialized or has failed.
+    pub fn begin_suspend<'display, 'steps>(
+        &'display mut self,
+        sequence: &'steps [InitStep<'steps>],
+    ) -> Result<CommandSequence<'display, 'steps, B>, Error<B::Error>> {
+        if !self.initialized {
+            return Err(Error::NotInitialized);
+        }
+        Ok(CommandSequence::new(self, sequence, false))
+    }
+
+    /// Move the display into a wake sequence that can be retained between polls.
+    pub fn into_initialize<'steps>(
+        self,
+        sequence: &'steps [InitStep<'steps>],
+    ) -> OwnedCommandSequence<'steps, B> {
+        OwnedCommandSequence::new(self, sequence, true)
+    }
+
+    /// Move the display into a sleep sequence that can be retained between polls.
+    /// # Errors
+    /// Returns the original display if initialization has not succeeded.
+    pub fn into_suspend<'steps>(
+        self,
+        sequence: &'steps [InitStep<'steps>],
+    ) -> Result<OwnedCommandSequence<'steps, B>, (Self, Error<B::Error>)> {
+        if !self.initialized {
+            return Err((self, Error::NotInitialized));
+        }
+        Ok(OwnedCommandSequence::new(self, sequence, false))
+    }
+
+    fn invalidate(&mut self) {
         self.initialized = false;
         self.window = None;
+    }
+
+    fn run_sequence<D: DelayMs>(
+        &mut self,
+        sequence: &[InitStep<'_>],
+        delay: &mut D,
+    ) -> Result<(), Error<B::Error>> {
         for step in sequence {
             match step {
                 InitStep::Command(command, data) => {
@@ -78,7 +168,6 @@ impl<B: DisplayBus> DcsDisplay<B> {
                 InitStep::DelayMs(milliseconds) => delay.delay_ms(*milliseconds),
             }
         }
-        self.initialized = true;
         Ok(())
     }
     /// Releases the bus for board-specific power/reset or recovery.
@@ -124,7 +213,7 @@ impl<B: DisplayBus> Display for DcsDisplay<B> {
     type Color = Rgb565;
     type Error = Error<B::Error>;
     fn dimensions(&self) -> Dimensions {
-        self.dimensions
+        self.logical_dimensions()
     }
     fn write(&mut self, rectangle: Rect, pixels: &[Rgb565]) -> Result<(), Self::Error> {
         if !self.initialized {
@@ -150,8 +239,7 @@ impl<B: DisplayBus> Display for DcsDisplay<B> {
         match self.send(rectangle, pixels) {
             Ok(()) => Ok(()),
             Err(error) => {
-                self.initialized = false;
-                self.window = None;
+                self.invalidate();
                 Err(Error::Bus(error))
             }
         }
@@ -159,7 +247,7 @@ impl<B: DisplayBus> Display for DcsDisplay<B> {
 }
 
 mod spi;
-pub use spi::{SpiError, SpiPanelBus};
+pub use spi::{GuardedSpiError, GuardedSpiPanelBus, SpiError, SpiPanelBus};
 
 mod shared;
 pub use shared::SharedPanelBus;

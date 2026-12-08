@@ -90,9 +90,19 @@ dependencies = [
  "moteframe-assets",
  "moteframe-ble",
  "moteframe-core",
+ "moteframe-display",
  "moteframe-input",
  "moteframe-storage",
  "moteframe-ui",
+]
+
+[[package]]
+name = "moteframe-display"
+version = "0.2.0"
+dependencies = [
+ "embedded-graphics-core",
+ "embedded-hal",
+ "moteframe-core",
 ]
 
 [[package]]

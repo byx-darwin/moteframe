@@ -22,6 +22,7 @@ const SRAM_FLOOR: u32 = 0x2000_3000;
 const SRAM_END: u32 = 0x2001_8000;
 const VECTOR_TABLE_BYTES: u32 = 320;
 const THUMB_HALFWORD_BYTES: u32 = 2;
+pub(crate) const MIN_IMAGE_BYTES: u32 = VECTOR_TABLE_BYTES + THUMB_HALFWORD_BYTES;
 const MAGIC: &[u8; 4] = b"MFB2";
 const HEADER_BYTES: usize = 8;
 const IMAGE_FIELDS_BYTES: usize = 36;
@@ -57,7 +58,7 @@ impl Slot {
     #[must_use]
     pub const fn contains_image(self, length: u32) -> bool {
         let range = self.physical_range();
-        length >= VECTOR_TABLE_BYTES + THUMB_HALFWORD_BYTES && length <= range.end - range.start
+        length >= MIN_IMAGE_BYTES && length <= range.end - range.start
     }
 
     fn decode(value: u8) -> Result<Self, BootStateError> {

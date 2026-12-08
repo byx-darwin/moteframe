@@ -7,7 +7,7 @@ import struct
 import sys
 from zlib import crc32
 
-from gatt_notify_memory import ELF_HEADER, PROGRAM, elf_rows
+from gatt_notify_memory import ELF_HEADER, PROGRAM, elf_rows, elf_sections_and_symbols
 from pack_probe import APP_ADDRESS, APP_OFFSET, FLASH_BASE, SECTOR_BYTES, validate_image
 
 SUPERVISOR_END = 0x6000
@@ -50,6 +50,45 @@ def linked_payload(blob, bank):
     return bytes(payload)
 
 
+def release_manifest(blob, compatibility_class, sequence):
+    """Derive the canonical signing body from one linked A/B OTA image."""
+    if len(compatibility_class) != 16 or compatibility_class in (bytes(16), b"\xff" * 16):
+        raise ValueError("Hardware class must be a non-reserved 16-byte value")
+    if not 0 < sequence <= 0xFFFFFFFF:
+        raise ValueError("Release sequence must be between 1 and 4294967295")
+    if len(blob) < ELF_HEADER.size:
+        raise ValueError("Truncated ELF")
+    header = ELF_HEADER.unpack_from(blob)
+    if (header[0][:7] != b"\x7fELF\x01\x01\x01"
+            or header[1:4] != (2, 40, 1) or header[8] != ELF_HEADER.size):
+        raise ValueError("Expected a little-endian ELF32 ARM executable")
+    _, _, symbols = elf_sections_and_symbols(blob, header)
+    if "__gatt_signed_release" in symbols:
+        built_sequence = symbols.get("__gatt_release_sequence", (0,))[0]
+        built_class = b"".join(
+            struct.pack("<I", symbols.get(f"__gatt_release_class_{word}", (0,))[0])
+            for word in range(4)
+        )
+        if (sequence, compatibility_class) != (built_sequence, built_class):
+            raise ValueError("Release class and sequence must match the linked image")
+    origin = symbols.get("__boot_slot_start", (0,))[0]
+    end = symbols.get("__boot_slot_end", (0,))[0]
+    if "__gatt_ota_ab" not in symbols:
+        raise ValueError("A release target must include the A/B OTA receiver")
+    for target, bank in enumerate((SLOT_A, SLOT_B), start=1):
+        if (origin, end) == (FLASH_BASE + bank[0], FLASH_BASE + bank[1]):
+            break
+    else:
+        raise ValueError("Release ELF is missing its A/B slot boundaries")
+    payload = linked_payload(blob, bank)
+    runtime = 2 if "__gatt_freertos" in symbols else 1
+    role = 2 if "__gatt_dual_role" in symbols else 1
+    return struct.pack(
+        "<4s16sHBBB3xIII32s", b"MFU1", compatibility_class, 2, runtime, role, target,
+        sequence, len(payload), crc32(payload), sha256(payload).digest(),
+    )
+
+
 def record(generation, confirmed, trial=None):
     """Encode the Rust layout-v2 journal wire format."""
     body = struct.pack("<I4sBBBBI", generation, b"MFB2", 1, 2 if trial else 0,
@@ -85,6 +124,21 @@ def build_image(stock, supervisor_elf, confirmed_elf, trial_elf=None):
 
 
 def main():
+    if sys.argv[1:2] == ["release-manifest"]:
+        parser = argparse.ArgumentParser(description="Emit the signing body for a linked A/B OTA image.")
+        parser.add_argument("elf", type=Path)
+        parser.add_argument("class_id", help="16-byte hardware class as 32 hexadecimal digits")
+        parser.add_argument("sequence", type=int)
+        args = parser.parse_args(sys.argv[2:])
+        try:
+            if len(args.class_id) != 32:
+                raise ValueError("Expected 32 hexadecimal digits for the hardware class")
+            body = release_manifest(args.elf.read_bytes(), bytes.fromhex(args.class_id), args.sequence)
+            sys.stdout.buffer.write(body)
+        except (OSError, ValueError) as error:
+            parser.exit(2, f"{error}\n")
+        return
+
     if sys.argv[1:2] == ["ota-payload"]:
         parser = argparse.ArgumentParser(description="Extract raw OTA bytes for one linked v2 slot.")
         parser.add_argument("slot", choices=("a", "b"))

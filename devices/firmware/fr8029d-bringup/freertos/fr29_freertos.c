@@ -5,6 +5,11 @@
 #define FR29_BLE_STACK_BYTES (21504U + 24U * 1024U)
 #elif defined(FR29_WEARABLE_SECURE)
 #define FR29_BLE_STACK_BYTES (19456U + 24U * 1024U)
+#elif defined(FR29_SIGNED_RELEASE) && defined(FR29_DUAL_ROLE)
+/* Signature verification runs on the foreground BLE task with its link idle. */
+#define FR29_BLE_STACK_BYTES (21504U + 8192U + 16384U)
+#elif defined(FR29_SIGNED_RELEASE)
+#define FR29_BLE_STACK_BYTES (21504U + 16384U)
 #elif defined(FR29_DUAL_ROLE)
 /* Includes the Host's Central GATT client and the OTA A/B receiver. */
 #define FR29_BLE_STACK_BYTES (21504U + 8192U)

@@ -63,7 +63,10 @@ pub(super) use arm::{rebase_clock, run};
 #[path = "gatt_board_dual.rs"]
 mod dual;
 
-#[cfg(all(target_arch = "arm", feature = "ble-dual-role"))]
+#[cfg(all(
+    target_arch = "arm",
+    any(feature = "ble-dual-role", feature = "ble-peripheral-signed")
+))]
 #[path = "gatt_board_ota.rs"]
 mod ota_board;
 
@@ -614,7 +617,10 @@ mod arm {
                     spin_loop();
                 }
             };
-            #[cfg(all(feature = "ble-gatt-ota-ab", not(feature = "ble-dual-role")))]
+            #[cfg(all(
+                feature = "ble-gatt-ota-ab",
+                not(any(feature = "ble-dual-role", feature = "ble-peripheral-signed"))
+            ))]
             let mut ota = {
                 use fr8029d_bringup::{boot_policy::Slot, ota::Receiver, ota_ab_flash::SlotFlash};
                 let running = if cfg!(feature = "boot-slot-a") {
@@ -641,12 +647,12 @@ mod arm {
                 }
             };
             #[cfg(all(
-                not(feature = "ble-dual-role"),
+                not(any(feature = "ble-dual-role", feature = "ble-peripheral-signed")),
                 any(feature = "ble-gatt-ota-ab", feature = "wearable-secure-probe")
             ))]
             let mut ota_wait_from = None;
             #[cfg(all(
-                not(feature = "ble-dual-role"),
+                not(any(feature = "ble-dual-role", feature = "ble-peripheral-signed")),
                 any(feature = "ble-gatt-ota-ab", feature = "wearable-secure-probe")
             ))]
             let mut receive = |request: Option<(&[u8], &Waker)>| {
@@ -698,7 +704,7 @@ mod arm {
                 &mut receive
             ));
             #[cfg(all(
-                not(feature = "ble-dual-role"),
+                not(any(feature = "ble-dual-role", feature = "ble-peripheral-signed")),
                 any(feature = "ble-gatt-ota-ab", feature = "wearable-secure-probe")
             ))]
             let mut app = pin!(fr8029d_bringup::gatt_runner::run_event_driven_stepped_ota(
@@ -707,6 +713,13 @@ mod arm {
                 identity,
                 |event| report.record(event),
                 &mut receive
+            ));
+            #[cfg(feature = "ble-peripheral-signed")]
+            let mut app = pin!(super::ota_board::run_peripheral(
+                backend,
+                &mut resources,
+                identity,
+                |event| report.record(event),
             ));
             #[cfg(feature = "ble-dual-role")]
             let mut app = pin!(super::dual::run(

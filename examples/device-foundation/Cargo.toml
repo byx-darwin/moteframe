@@ -21,6 +21,9 @@ moteframe-storage = { path = "../../crates/moteframe-storage", version = "=0.2.0
 moteframe-input = { path = "../../crates/moteframe-input", version = "=0.2.0", default-features = false }
 moteframe-ble = { path = "../../crates/moteframe-ble", version = "=0.2.0", default-features = false }
 
+[dev-dependencies]
+moteframe-display = { path = "../../crates/moteframe-display", version = "=0.2.0", default-features = false }
+
 [lints.rust]
 missing_docs = "warn"
 missing_debug_implementations = "warn"

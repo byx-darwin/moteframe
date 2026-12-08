@@ -49,9 +49,33 @@ Default / `small-memory` capacities are actual inline arrays:
 | Encoded asset scratch (bytes) | 16 | 2 |
 
 The app feature changes capacity; it does not enable extra features on the runtime
-crates. Six relative path dependencies, an independent lock and empty default
-features keep the example copyable within this repository layout. It is not a
-published crate. LICENSE and NOTICE apply to distribution, including commercial use.
+crates. Six relative path runtime dependencies, an independent lock and empty
+default features keep the example copyable within this repository layout.
+LICENSE and NOTICE apply to distribution, including commercial use.
+
+The panel integration test uses `moteframe-display` as a development dependency.
+It feeds the example scene through DCS window commands into simulated panel RAM.
+The test checks the color strip and touch selection digit, clears panel RAM
+during sleep, rejects a stale release after touch cancellation and verifies a
+complete first frame after wake. A model notification is admitted between two
+pixel writes. The delay adapter services input and link work during sleep and
+wake settling. These observations cover call order and pixel data. Actual
+display transfer time, radio deadlines and electrical behavior require a board.
+
+
+The optional [`TimedLink`](src/timing.rs) measures the elapsed time before the
+first actual link poll, between polls, and from the last poll to the report.
+Supply a bounded monotonic microsecond clock and a budget for the measurement
+window. The adapter records attempts, including failures. Check the service
+report and peer delivery separately. A regressing clock or a window with no
+measurable elapsed time cannot pass. Reuse the same wrapper through drawing,
+panel settling and idle time to include gaps across those boundaries.
+
+The SPI panel replay charges one microsecond per byte and control-pin
+operation. The longest first-frame service gap is 89 µs with 32-pixel tiles
+and 41 µs with 8-pixel tiles. Servicing the link every 100 µs in the panel
+delay callback yields a 104 µs maximum including the panel command. The test
+accepts 104 µs and rejects an injected 105 µs gap.
 
 Owner generations are supplied by the caller to `Services::new` and must never
 be reused for coexisting or reconstructed owners in one recovery domain. Tokens

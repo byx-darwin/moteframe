@@ -538,3 +538,235 @@ fn built_role_images_update_and_roll_back_in_each_slot() {
         }
     }
 }
+
+#[cfg(feature = "ota-release-auth")]
+fn send_signed_ab(
+    rx: &mut ota::SignedAbReceiver<'_, &mut Nor>,
+    signed: &moteframe_ota::release::Envelope,
+    pin: &[u8; 40],
+    payload: &[u8],
+) -> Result<(), Error> {
+    let begin = frame(1, pin, None);
+    assert_eq!(
+        rx.poll_receive_with_budget(&begin, |_| true),
+        Poll::Ready(Err(Error::Invalid))
+    );
+    rx.admit_prepared(signed).unwrap();
+    assert_eq!(
+        rx.poll_receive_with_budget(&begin, |_| true),
+        Poll::Ready(Ok(()))
+    );
+    for (base, limit) in [(0, 4500), (4096, payload.len())] {
+        if base != 0 {
+            rx.suspend();
+            let resume = frame(4, pin, Some(base));
+            assert_eq!(
+                rx.poll_receive_with_budget(&resume, |_| true),
+                Poll::Ready(Err(Error::Invalid))
+            );
+            rx.admit_prepared(signed).unwrap();
+            assert_eq!(
+                rx.poll_receive_with_budget(&resume, |_| true),
+                Poll::Ready(Ok(()))
+            );
+        }
+        for (index, chunk) in payload[base..limit].chunks(15).enumerate() {
+            let offset = u32::try_from(base + index * 15).unwrap().to_le_bytes();
+            let data = [&[2][..], &offset, chunk].concat();
+            assert_eq!(
+                rx.poll_receive_with_budget(&data, |_| true),
+                Poll::Ready(Ok(()))
+            );
+        }
+    }
+    loop {
+        if let Poll::Ready(result) = rx.poll_receive_with_budget(&[3], |_| true) {
+            return result;
+        }
+    }
+}
+
+#[cfg(feature = "ota-release-auth")]
+#[test]
+fn signed_ab_release_binds_the_inactive_slot_and_requires_readback_digest() {
+    use moteframe_ota::release::{
+        AdmissionError, Envelope, ReleaseManifest, Role, Runtime, Target,
+    };
+
+    let running = Slot::A;
+    let candidate = Slot::B;
+    let old = image(running, 0x29, 5120);
+    let valid = image(candidate, 0x91, 8340);
+    let mut corrupt = valid.clone();
+    corrupt[4218] ^= 1;
+    let class = *b"FR8029D EVB test";
+    let key = p256::ecdsa::SigningKey::from_slice(&[3; 32]).unwrap();
+    let proof = |slot, image: &[u8]| {
+        use p256::ecdsa::{Signature, signature::Signer as _};
+        let metadata = ReleaseManifest::new(
+            Target {
+                class,
+                layout: 2,
+                runtime: Runtime::BareMetal,
+                role: Role::DualRole,
+                slot,
+            },
+            2,
+            manifest(image).unwrap(),
+        )
+        .unwrap()
+        .encode();
+        let signature: Signature = key.sign(&metadata);
+        Envelope::new(metadata, signature.to_bytes().into())
+    };
+    let signed = proof(candidate as u8, &valid);
+    let bad_target = proof(running as u8, &valid);
+
+    for payload in [&valid, &corrupt] {
+        let mut nor = Nor::new(running, candidate, &old);
+        let initial = nor.bytes.clone();
+        let mutations = (nor.erases.len(), nor.writes);
+        let previous = load(&mut &mut nor).unwrap().unwrap();
+        {
+            let mut rx = Receiver::new_signed_ab(
+                &mut nor,
+                running,
+                class,
+                Runtime::BareMetal,
+                1,
+                key.verifying_key(),
+            );
+            assert_eq!(rx.admit(&bad_target), Err(AdmissionError::Target));
+            assert_eq!(
+                rx.poll_receive_with_budget(&frame(1, &manifest(&valid).unwrap(), None), |_| true),
+                Poll::Ready(Err(Error::Invalid))
+            );
+        }
+        assert_eq!(nor.bytes, initial);
+        assert_eq!((nor.erases.len(), nor.writes), mutations);
+        {
+            let pin = manifest(&valid).unwrap();
+            let mut rx = Receiver::new_signed_ab(
+                &mut nor,
+                running,
+                class,
+                Runtime::BareMetal,
+                1,
+                key.verifying_key(),
+            );
+            rx.prepare(&signed).unwrap();
+            let finish = send_signed_ab(&mut rx, &signed, &pin, payload);
+            assert_eq!(
+                finish,
+                if payload == &valid {
+                    Ok(())
+                } else {
+                    Err(Error::Invalid)
+                }
+            );
+        }
+        let observed = load(&mut &mut nor).unwrap().unwrap();
+        if payload == &valid {
+            assert!(
+                matches!(observed.state.boot_action(), BootAction::PersistAttempt { trial, .. }
+                if trial == descriptor(candidate, &valid))
+            );
+        } else {
+            assert_eq!(observed, previous);
+        }
+        for (index, (&before, &after)) in initial.iter().zip(&nor.bytes).enumerate() {
+            let index = u32::try_from(index).unwrap();
+            if !candidate.physical_range().contains(&index) && !journal_span(index, 1) {
+                assert_eq!(before, after, "reserved region changed at {index:#x}");
+            }
+        }
+    }
+}
+
+#[cfg(feature = "ota-release-auth")]
+#[test]
+#[ignore = "requires the generated release manifests and payloads from the ARM role matrix"]
+fn release_packager_matches_device_layout_for_all_roles_and_slots() {
+    use moteframe_ota::release::{ReleaseManifest, Role, Runtime, Target};
+
+    let dir = std::path::PathBuf::from(std::env::var_os("FR29_AB_TEST_IMAGES").unwrap());
+    for (runtime_name, runtime) in [
+        ("bare", Runtime::BareMetal),
+        ("freertos", Runtime::FreeRtos),
+    ] {
+        for (role_name, role) in [("peripheral", Role::Peripheral), ("dual", Role::DualRole)] {
+            for (slot_name, slot) in [("a", Slot::A), ("b", Slot::B)] {
+                let artifact = format!("{runtime_name}-{slot_name}-{role_name}");
+                let bytes = std::fs::read(dir.join(format!("{artifact}.bin"))).unwrap();
+                let p256_input = std::fs::read(dir.join(format!("{artifact}.manifest"))).unwrap();
+                let target = Target {
+                    class: *b"FR8029D EVB test",
+                    layout: 2,
+                    runtime,
+                    role,
+                    slot: slot as u8,
+                };
+                let expected = ReleaseManifest::new(target, 2, manifest(&bytes).unwrap()).unwrap();
+                assert_eq!(p256_input, expected.encode(), "{artifact}");
+            }
+        }
+    }
+}
+
+#[cfg(feature = "ota-release-auth")]
+#[test]
+#[ignore = "requires the generated signed-profile payloads from the ARM role matrix"]
+fn signed_role_images_resume_and_roll_back_in_each_slot() {
+    use moteframe_ota::release::{Envelope, Runtime};
+    use p256::ecdsa::{Signature, SigningKey, signature::Signer as _};
+
+    let dir = std::path::PathBuf::from(std::env::var_os("FR29_AB_TEST_IMAGES").unwrap());
+    let key = SigningKey::from_slice(&[3; 32]).unwrap();
+    for (name, runtime) in [
+        ("bare", Runtime::BareMetal),
+        ("freertos", Runtime::FreeRtos),
+    ] {
+        for from in ["peripheral", "dual"] {
+            for to in ["peripheral", "dual"] {
+                for (from_slot, running, to_slot, target) in
+                    [("a", Slot::A, "b", Slot::B), ("b", Slot::B, "a", Slot::A)]
+                {
+                    let previous =
+                        std::fs::read(dir.join(format!("{name}-{from_slot}-{from}.bin"))).unwrap();
+                    let artifact = format!("{name}-{to_slot}-{to}");
+                    let candidate = std::fs::read(dir.join(format!("{artifact}.bin"))).unwrap();
+                    let body: [u8; 72] = std::fs::read(dir.join(format!("{artifact}.manifest")))
+                        .unwrap()
+                        .try_into()
+                        .unwrap();
+                    let signature: Signature = key.sign(&body);
+                    let proof = Envelope::new(body, signature.to_bytes().into());
+                    for success in [true, false] {
+                        let mut nor = Nor::new(running, target, &previous);
+                        let before = nor.bytes.clone();
+                        let pin = manifest(&candidate).unwrap();
+                        let mut rx = Receiver::new_signed_ab(
+                            &mut nor,
+                            running,
+                            *b"FR8029D EVB test",
+                            runtime,
+                            1,
+                            key.verifying_key(),
+                        );
+                        rx.prepare(&proof).unwrap();
+                        send_signed_ab(&mut rx, &proof, &pin, &candidate).unwrap();
+
+                        check_trial(
+                            &mut nor,
+                            target,
+                            descriptor(running, &previous),
+                            &candidate,
+                            success,
+                        );
+                        assert_reserved_bytes(&nor, target, &before);
+                    }
+                }
+            }
+        }
+    }
+}

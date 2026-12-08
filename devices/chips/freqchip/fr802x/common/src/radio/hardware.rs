@@ -6,7 +6,7 @@ use core::{
     sync::atomic::{Ordering, fence},
 };
 
-#[cfg(feature = "radio-initiator")]
+#[cfg(any(feature = "radio-initiator", feature = "radio-peripheral"))]
 use super::records::{
     CONNECTION_CONTROL, LINK_TX_HEAD, SCAN_TX_OFFSET, TX_DONE, TX_HEADER, TX_LINK_MASK, TX_OFFSET,
     TX_PAYLOAD, TX_PAYLOAD_OFFSET,
@@ -20,7 +20,9 @@ pub mod central_probe;
 #[cfg(feature = "radio-scan")]
 pub mod passive_probe;
 
-#[cfg(feature = "radio-initiator")]
+#[cfg(feature = "radio-peripheral")]
+pub mod peripheral;
+#[cfg(any(feature = "radio-initiator", feature = "radio-peripheral"))]
 mod receiver;
 
 const BASEBAND: usize = 0x4000_0000;
@@ -283,19 +285,19 @@ pub unsafe fn set_phy(control: u16, rates: u8) {
 }
 
 /// One published, unencrypted short packet in the fixed connection TX pair.
-#[cfg(feature = "radio-initiator")]
+#[cfg(any(feature = "radio-initiator", feature = "radio-peripheral"))]
 pub struct LegacyDataTx {
     descriptor_offset: u16,
 }
 
-#[cfg(feature = "radio-initiator")]
+#[cfg(any(feature = "radio-initiator", feature = "radio-peripheral"))]
 impl core::fmt::Debug for LegacyDataTx {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("LegacyDataTx").finish_non_exhaustive()
     }
 }
 
-#[cfg(feature = "radio-initiator")]
+#[cfg(any(feature = "radio-initiator", feature = "radio-peripheral"))]
 impl LegacyDataTx {
     /// Publish one nonempty packet of up to 27 bytes in the installed TX pair.
     ///

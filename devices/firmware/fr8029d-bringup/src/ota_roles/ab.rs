@@ -14,6 +14,18 @@ use core::{
     task::{Context, Poll, Waker},
 };
 use moteframe_ota::MaintenanceStatus;
+#[cfg(feature = "ota-release-auth")]
+use {
+    crate::ota::SignedAbReceiver,
+    moteframe_ota::release::{Envelope, Fragments, Runtime},
+    p256::ecdsa::VerifyingKey,
+};
+
+#[cfg(feature = "ota-release-auth")]
+const PROOF_OFFER: u8 = 0x05;
+#[cfg(feature = "ota-release-auth")]
+const PROOF_REPLAY: u8 = 0x06;
+
 // Include the NOR status reads in the existing 5 ms journal read budget.
 const EXIT_CHECK_US: u32 = 6_000;
 
@@ -45,7 +57,7 @@ pub trait MaintenancePolicy {
 /// Only the foreground may operate this storage. After constructing the
 /// adapter, keep direct storage access outside of an active maintenance run.
 pub struct AbMaintenance<'a, M: AbMedium, P> {
-    receiver: RefCell<Receiver<SharedMedium<'a, M>, AbInstall>>,
+    receiver: RefCell<Transfer<'a, M>>,
     storage: &'a RefCell<M>,
     running: Slot,
     policy: &'a P,
@@ -70,7 +82,47 @@ impl<'a, M: AbMedium, P> AbMaintenance<'a, M, P> {
         policy: &'a P,
     ) -> Self {
         Self {
-            receiver: RefCell::new(Receiver::new_ab(SharedMedium(storage), running, trusted)),
+            receiver: RefCell::new(Transfer::Pinned(Receiver::new_ab(
+                SharedMedium(storage),
+                running,
+                trusted,
+            ))),
+            storage,
+            running,
+            policy,
+        }
+    }
+
+    /// Accept independently signed releases for this board and runtime.
+    ///
+    /// A complete proof is staged until the GATT reply drains and the old
+    /// link ends. The next link must replay the same proof before any OTA command.
+    #[cfg(feature = "ota-release-auth")]
+    #[must_use]
+    pub fn new_signed(
+        storage: &'a RefCell<M>,
+        running: Slot,
+        class: [u8; 16],
+        runtime: Runtime,
+        current_sequence: u32,
+        key: &'a VerifyingKey,
+        policy: &'a P,
+    ) -> Self {
+        let receiver = Receiver::new_signed_ab(
+            SharedMedium(storage),
+            running,
+            class,
+            runtime,
+            current_sequence,
+            key,
+        );
+        Self {
+            receiver: RefCell::new(Transfer::Signed(SignedLink {
+                receiver,
+                fragments: Fragments::new(),
+                pending: None,
+                opcode: None,
+            })),
             storage,
             running,
             policy,
@@ -84,11 +136,7 @@ impl<'a, M: AbMedium, P> AbMaintenance<'a, M, P> {
         let Ok(mut receiver) = self.receiver.try_borrow_mut() else {
             return false;
         };
-        if receiver.maintenance_status() != MaintenanceStatus::Suspended {
-            return false;
-        }
-        receiver.abort();
-        true
+        receiver.abort_suspended()
     }
 }
 
@@ -108,6 +156,16 @@ impl<M: AbMedium, P: MaintenancePolicy> MaintenanceOta for AbMaintenance<'_, M, 
             receiver.suspend();
             return Poll::Ready(OtaReply::Rejected);
         }
+        #[cfg(feature = "ota-release-auth")]
+        if let Transfer::Signed(signed) = &mut *receiver {
+            if signed.pending.is_some() {
+                return Poll::Ready(OtaReply::Retry);
+            }
+            if let [opcode @ (PROOF_OFFER | PROOF_REPLAY), rest @ ..] = request {
+                return Poll::Ready(signed.stage(*opcode, rest));
+            }
+        }
+
         let mut cx = Context::from_waker(waker);
         let mut denied = None;
         let response = receiver.poll_receive_with_budget(request, |budget| {
@@ -130,6 +188,22 @@ impl<M: AbMedium, P: MaintenancePolicy> MaintenanceOta for AbMaintenance<'_, M, 
             Ok(()) => OtaReply::Accepted,
             Err(_) => OtaReply::Rejected,
         })
+    }
+
+    #[cfg(feature = "ota-release-auth")]
+    fn disconnect_after_reply(&self) -> bool {
+        matches!(self.receiver.try_borrow().as_deref(), Ok(Transfer::Signed(signed)) if signed.pending.is_some())
+    }
+
+    #[cfg(feature = "ota-release-auth")]
+    fn radio_idle(&self) {
+        if let Ok(mut receiver) = self.receiver.try_borrow_mut()
+            && let Transfer::Signed(signed) = &mut *receiver
+            && let Some(proof) = signed.pending.take()
+        {
+            // The next replay Write Request reports whether this proof was accepted.
+            let _ = signed.receiver.prepare(&proof);
+        }
     }
 
     fn poll_exit_check(&self, cx: &mut Context<'_>) -> Poll<ExitCheck> {
@@ -161,6 +235,123 @@ impl<M: AbMedium, P: MaintenancePolicy> MaintenanceOta for AbMaintenance<'_, M, 
             exit.install = InstallState::from_readback(state, self.running, true);
         }
         Poll::Ready(exit)
+    }
+}
+
+#[cfg_attr(
+    feature = "ota-release-auth",
+    allow(
+        clippy::large_enum_variant,
+        reason = "Own one receiver and its bounded proof buffers without a heap"
+    )
+)]
+enum Transfer<'a, M: AbMedium> {
+    Pinned(Receiver<SharedMedium<'a, M>, AbInstall>),
+    #[cfg(feature = "ota-release-auth")]
+    Signed(SignedLink<'a, M>),
+}
+
+impl<M: AbMedium> Transfer<'_, M> {
+    fn maintenance_status(&self) -> MaintenanceStatus {
+        match self {
+            Self::Pinned(receiver) => receiver.maintenance_status(),
+            #[cfg(feature = "ota-release-auth")]
+            Self::Signed(signed) if signed.pending.is_some() => MaintenanceStatus::WorkPending,
+            #[cfg(feature = "ota-release-auth")]
+            Self::Signed(signed) => signed.receiver.maintenance_status(),
+        }
+    }
+
+    fn suspend(&mut self) {
+        match self {
+            Self::Pinned(receiver) => receiver.suspend(),
+            #[cfg(feature = "ota-release-auth")]
+            Self::Signed(signed) => {
+                signed.reset_fragments();
+                signed.receiver.suspend();
+            }
+        }
+    }
+
+    fn abort_suspended(&mut self) -> bool {
+        if self.maintenance_status() != MaintenanceStatus::Suspended {
+            return false;
+        }
+        match self {
+            Self::Pinned(receiver) => {
+                receiver.abort();
+                true
+            }
+            #[cfg(feature = "ota-release-auth")]
+            Self::Signed(signed) => {
+                signed.reset_fragments();
+                signed.receiver.abort_suspended()
+            }
+        }
+    }
+
+    fn poll_receive_with_budget(
+        &mut self,
+        frame: &[u8],
+        permit: impl FnMut(u32) -> bool,
+    ) -> Poll<Result<(), Error>> {
+        match self {
+            Self::Pinned(receiver) => receiver.poll_receive_with_budget(frame, permit),
+            #[cfg(feature = "ota-release-auth")]
+            Self::Signed(signed) => signed.receiver.poll_receive_with_budget(frame, permit),
+        }
+    }
+}
+
+#[cfg(feature = "ota-release-auth")]
+struct SignedLink<'a, M: AbMedium> {
+    receiver: SignedAbReceiver<'a, SharedMedium<'a, M>>,
+    fragments: Fragments,
+    pending: Option<Envelope>,
+    opcode: Option<u8>,
+}
+
+#[cfg(feature = "ota-release-auth")]
+impl<M: AbMedium> SignedLink<'_, M> {
+    fn reset_fragments(&mut self) {
+        self.fragments.reset();
+        self.opcode = None;
+    }
+
+    fn stage(&mut self, opcode: u8, fragment: &[u8]) -> OtaReply {
+        let Some((&offset, bytes)) = fragment.split_first() else {
+            self.reset_fragments();
+            self.receiver.suspend();
+            return OtaReply::Rejected;
+        };
+        if offset == 0 {
+            self.reset_fragments();
+            self.receiver.suspend();
+            self.opcode = Some(opcode);
+        }
+        if self.opcode != Some(opcode) {
+            self.reset_fragments();
+            self.receiver.suspend();
+            return OtaReply::Rejected;
+        }
+        match self.fragments.push(offset, bytes) {
+            Ok(Some(proof)) => {
+                self.opcode = None;
+                if opcode == PROOF_OFFER {
+                    self.pending = Some(proof);
+                    OtaReply::Accepted
+                } else if self.receiver.admit_prepared(&proof).is_ok() {
+                    OtaReply::Accepted
+                } else {
+                    OtaReply::Rejected
+                }
+            }
+            Ok(None) => OtaReply::Accepted,
+            Err(_) => {
+                self.reset_fragments();
+                OtaReply::Rejected
+            }
+        }
     }
 }
 

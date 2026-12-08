@@ -25,6 +25,15 @@ pub struct AbInstall {
     scan: Option<SlotScan>,
 }
 
+#[cfg(feature = "ota-release-auth")]
+use moteframe_ota::release::{Policy, ReleaseReceiver, Runtime};
+#[cfg(feature = "ota-release-auth")]
+use p256::ecdsa::VerifyingKey;
+
+/// Signed OTA for the FR8029D A/B layout.
+#[cfg(feature = "ota-release-auth")]
+pub type SignedAbReceiver<'key, M> = ReleaseReceiver<'key, M, AbInstall, { PAGE as usize }, 0>;
+
 impl<M: Medium + boot_journal::Medium> Receiver<M, AbInstall> {
     /// Pin the download to the approved bytes and the opposite application slot.
     ///
@@ -41,14 +50,47 @@ impl<M: Medium + boot_journal::Medium> Receiver<M, AbInstall> {
             trusted,
         ))
     }
+
+    /// Start A/B OTA with a provisioned release key and its sequence floor.
+    ///
+    /// The hardware owner supplies the verified running slot, board class,
+    /// runtime and confirmed sequence. The layout and destination come from
+    /// this board's A/B policy. Each connection must authenticate its release.
+    #[cfg(feature = "ota-release-auth")]
+    #[must_use]
+    pub fn new_signed_ab(
+        medium: M,
+        running: Slot,
+        class: [u8; 16],
+        runtime: Runtime,
+        current_sequence: u32,
+        key: &VerifyingKey,
+    ) -> SignedAbReceiver<'_, M> {
+        let inactive = other_slot(running);
+        let range = inactive.physical_range();
+        let policy = Policy {
+            class,
+            layout: 2,
+            runtime,
+            inactive_slot: inactive as u8,
+            roles: [true, true],
+            current_sequence,
+            image_length: crate::boot_policy::MIN_IMAGE_BYTES..=range.end - range.start,
+        };
+        ReleaseReceiver::new(Self::new_ab(medium, running, [0; 40]).0, policy, key)
+    }
+}
+
+const fn other_slot(running: Slot) -> Slot {
+    match running {
+        Slot::A => Slot::B,
+        Slot::B => Slot::A,
+    }
 }
 
 impl AbInstall {
     fn candidate(&self, trusted: &[u8; 40]) -> Result<Image, Error> {
-        let slot = match self.running {
-            Slot::A => Slot::B,
-            Slot::B => Slot::A,
-        };
+        let slot = other_slot(self.running);
         let mut digest = [0; 32];
         digest.copy_from_slice(&trusted[8..]);
         Image::new(slot, word(trusted), digest).map_err(|_| Error::Invalid)

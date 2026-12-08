@@ -99,9 +99,12 @@ fn mid_frame_touch_changes_only_the_next_frame() {
     assert_eq!(report.services.events, 1);
     assert_eq!(d.services().snapshot().selection, 1);
     assert_eq!(s.pixel(1, 8), Rgb565::RED);
-    assert!(d.pending().is_some());
+    assert_eq!(s.pixel(19, 2), Rgb565::WHITE);
+    assert_eq!(d.pending(), Some(Rect::new(1, 2, 30, 10)));
     d.step(&mut s, 1, &mut r, 1);
     assert_eq!(s.pixel(1, 8), Rgb565::GREEN);
+    assert_eq!(s.pixel(19, 2), Rgb565::BLACK);
+    assert_eq!(s.pixel(20, 2), Rgb565::WHITE);
     assert!(d.pending().is_none());
 }
 #[test]
@@ -194,6 +197,68 @@ fn changed_display_requires_explicit_fixed_geometry_rebind() {
     assert_eq!(d.step(&mut s, 2, &mut r, 3).draw, Ok(DrawOutcome::Drawn));
     assert!(d.pending().is_none());
 }
+
+// Feed the normalized recovery events that a board adapter would publish
+// after losing the touch contact during a panel sleep or controller reset.
+#[test]
+fn panel_rebind_keeps_link_service_and_discards_the_old_touch() {
+    let catalog = Catalog::new(0).unwrap();
+    let mut memory = UiMemory::new(&catalog).unwrap();
+    let mut demo = Demo::new(&mut memory, services(), catalog, RefreshSettings::new()).unwrap();
+    let mut original = Screen::new();
+    let mut source = SourceModel::new();
+    let point = Point { x: 1, y: 1 };
+    assert_eq!(
+        demo.step(&mut original, 1, &mut source, 0).draw,
+        Ok(DrawOutcome::Drawn)
+    );
+    demo.services_mut()
+        .enqueue_input(Sample::Touch {
+            sample: TouchSample::Down(point),
+            at_us: 1,
+        })
+        .unwrap();
+    demo.step(&mut original, 1, &mut source, 1);
+    for (sample, at_us) in [(TouchSample::Cancel, 2), (TouchSample::Up(point), 3)] {
+        demo.services_mut()
+            .enqueue_input(Sample::Touch { sample, at_us })
+            .unwrap();
+    }
+    let target = demo.services().link().target;
+    demo.services_mut().link_mut().inject(target, &[2]).unwrap();
+    demo.services_mut().enqueue_notification(&[3]).unwrap();
+
+    let mut resumed = Screen::new();
+    let report = demo.step(&mut resumed, 2, &mut source, 3);
+    assert!(matches!(report.draw, Err(SessionError::NeedsRebind)));
+    assert_eq!(
+        report.services.input_error,
+        Some(moteframe_input::InputError::Sequence)
+    );
+    assert_eq!(report.services.received, 1);
+    assert_eq!(report.services.accepted, 1);
+    assert_eq!(demo.services().snapshot().selection, 0);
+    assert_eq!(resumed.sink.writes, 0);
+
+    demo.rebind(&mut resumed, 2).unwrap();
+    assert_eq!(
+        demo.step(&mut resumed, 2, &mut source, 4).draw,
+        Ok(DrawOutcome::Drawn)
+    );
+    assert_eq!(resumed.pixel(1, 8), Rgb565::RED);
+    for (sample, at_us) in [(TouchSample::Down(point), 5), (TouchSample::Up(point), 6)] {
+        demo.services_mut()
+            .enqueue_input(Sample::Touch { sample, at_us })
+            .unwrap();
+    }
+    demo.step(&mut resumed, 2, &mut source, 6);
+    assert_eq!(
+        demo.step(&mut resumed, 2, &mut source, 7).draw,
+        Ok(DrawOutcome::Drawn)
+    );
+    assert_eq!(resumed.pixel(1, 8), Rgb565::GREEN);
+}
+
 #[test]
 fn rx_flood_and_poll_errors_cannot_starve_other_lanes_or_exceed_round_bounds() {
     let c = Catalog::new(0).unwrap();

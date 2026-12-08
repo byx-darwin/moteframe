@@ -12,7 +12,7 @@ id = "private-key"
 [[rules.allowlists]]
 description = "Published p256 README example embedded in device compiler metadata"
 condition = "AND"
-paths = ['^devices/(firmware/fr802[69]d-bringup/)?target/(.*/)?libp256-[0-9a-f]+\.rmeta$']
+paths = ['^devices/(firmware/fr802([69]d|9dp)-bringup/)?target/(.*/)?libp256-[0-9a-f]+\.rmeta$']
 regexTarget = "match"
 # The matched PEM heading is immediately followed by a Markdown fence and prose.
 regexes = ['^-----BEGIN PRIVATE KEY-----\r?\n```\r?\n\r?\nPKCS#8 support is gated under the `pkcs8` feature\.']

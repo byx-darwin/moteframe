@@ -148,6 +148,16 @@ impl QspiFlash {
         Ok(())
     }
 
+    /// Read the original final-test record from the first P25Q80 security register.
+    ///
+    /// The caller continues to own the SRAM execution and exception context from
+    /// [`Self::claim`]. No write opcode is issued. Validate the returned record
+    /// before using its calibration values.
+    #[cfg(feature = "factory-trim")]
+    pub fn read_factory_trim(&mut self, out: &mut [u8; crate::factory_trim::TRIM_BYTES]) {
+        super::read_factory_record(out, |command, address| self.cmd(command, address, 0));
+    }
+
     /// Read a span at a physical NOR byte offset.
     ///
     /// # Errors

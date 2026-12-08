@@ -8,16 +8,23 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+moteframe-core = { path = "../../../../../crates/moteframe-core", version = "=0.2.0", default-features = false, optional = true }
 critical-section = { workspace = true, optional = true }
 moteframe-i2c = { path = "../../../../../crates/moteframe-i2c", version = "=0.2.0", optional = true, features = ["controller"] }
 
+[dev-dependencies]
+moteframe-display = { path = "../../../../../crates/moteframe-display", version = "=0.2.0", default-features = false }
+
 [features]
+spi-master = ["dep:moteframe-core"]
 radio-records = []
+radio-registers = ["radio-records", "factory-trim"]
 radio-scan = ["radio-records"]
 radio-initiator = ["radio-scan"]
-radio-registers = ["radio-records", "factory-trim"]
+radio-peripheral = ["radio-registers"]
 qspi = []
 boot-watchdog = []
+boot-power-check = ["pmu"]
 saradc = ["pmu"]
 battery = ["pmu"]
 factory-trim = []

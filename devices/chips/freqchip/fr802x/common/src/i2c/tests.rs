@@ -19,6 +19,7 @@ enum Fault {
 #[derive(Default)]
 struct Model {
     now: u32,
+    clock_reads: usize,
     freeze_clock: bool,
     address: u32,
     control: u32,
@@ -29,6 +30,7 @@ struct Model {
     resets: usize,
     fault: Fault,
     hold_sda_on_stop: bool,
+    hold_busy_on_handoff: bool,
     gpio: bool,
     driven_low: u8,
     sda_release_after: u8,
@@ -112,6 +114,7 @@ impl Bus for Model {
     }
 
     fn now_us(&mut self) -> u32 {
+        self.clock_reads += 1;
         if !self.freeze_clock {
             self.now = self.now.wrapping_add(1);
         }
@@ -126,6 +129,9 @@ impl Bus for Model {
 
     fn select_controller(&mut self) {
         self.gpio = false;
+        if self.hold_busy_on_handoff {
+            self.status |= BUS_BUSY;
+        }
     }
 
     fn high(&mut self, line: Line) -> bool {
@@ -403,4 +409,155 @@ fn special_target_uses_the_unshifted_address_and_the_same_transaction_limits() {
         i2c.write_special(special, &[0x88]),
         Err(ControllerError::RecoveryRequired)
     );
+}
+
+#[test]
+fn caller_budget_bounds_combined_transfer_and_preserves_independent_recovery() {
+    use crate::i2c::TransferBudget;
+    use core::num::NonZeroU32;
+
+    let mut i2c = Engine::from_bus(Model::default());
+    i2c.set_transfer_budget(TransferBudget::new(
+        NonZeroU32::new(7).unwrap(),
+        NonZeroU32::new(100).unwrap(),
+    ));
+    let mut destination = [0x77; 3];
+    assert_eq!(
+        i2c.write_read(address(), &[1], &mut destination),
+        Err(ControllerError::Timeout)
+    );
+    assert_eq!(i2c.bus.now, 8);
+    assert_eq!(i2c.bus.phases.len(), 2);
+    assert_eq!(destination, [0x62, 0x77, 0x77]);
+    assert!(i2c.needs_recovery());
+    assert_eq!(
+        i2c.write(address(), &[2]),
+        Err(ControllerError::RecoveryRequired)
+    );
+    assert_eq!(i2c.bus.phases.len(), 2);
+
+    i2c.bus.sda_release_after = 1;
+    i2c.recover().unwrap();
+    assert!(!i2c.needs_recovery());
+    assert_eq!(
+        i2c.bus.edges,
+        [
+            (Line::Scl, true),
+            (Line::Scl, false), // One bus-clear pulse.
+            (Line::Scl, true),
+            (Line::Sda, true),
+            (Line::Scl, false),
+            (Line::Sda, false),
+        ]
+    );
+    assert!(i2c.bus.now > 15);
+    i2c.write(address(), &[3]).unwrap();
+}
+
+#[test]
+fn tighter_poll_limit_bounds_the_transaction_when_the_counter_stops() {
+    use crate::i2c::TransferBudget;
+    use core::num::NonZeroU32;
+
+    let mut i2c = Engine::from_bus(Model {
+        freeze_clock: true,
+        fault: Fault::StallAddress,
+        ..Model::default()
+    });
+    i2c.set_transfer_budget(TransferBudget::new(
+        NonZeroU32::MAX,
+        NonZeroU32::new(3).unwrap(),
+    ));
+    assert_eq!(i2c.write(address(), &[1]), Err(ControllerError::Timeout));
+    assert_eq!(i2c.bus.clock_reads, 4);
+    assert_eq!(i2c.bus.phases.len(), 1);
+    assert!(i2c.needs_recovery());
+}
+
+#[test]
+fn recovery_uses_a_small_deadline_across_wrap_and_can_retry_without_replaying() {
+    use core::num::NonZeroU32;
+
+    let mut i2c = Engine::from_bus(Model {
+        now: u32::MAX - 6,
+        scl_stuck: true,
+        ..Model::default()
+    });
+    let short = TransferBudget::new(NonZeroU32::new(20).unwrap(), NonZeroU32::MAX);
+    let start = i2c.bus.now;
+    assert_eq!(
+        i2c.recover_with_budget(short),
+        Err(ControllerError::BusStuck)
+    );
+    assert_eq!(i2c.bus.now.wrapping_sub(start), 21);
+    assert!(i2c.needs_recovery() && i2c.bus.gpio);
+    assert_eq!(i2c.bus.driven_low, 0);
+    assert_eq!(
+        i2c.write(address(), &[1]),
+        Err(ControllerError::RecoveryRequired)
+    );
+    assert!(i2c.bus.phases.is_empty());
+
+    i2c.bus.scl_stuck = false;
+    i2c.bus.sda_release_after = 2;
+    let full = TransferBudget::new(NonZeroU32::new(160).unwrap(), NonZeroU32::new(200).unwrap());
+    i2c.bus.hold_busy_on_handoff = true;
+    let start = i2c.bus.clock_reads;
+    assert_eq!(i2c.recover_with_budget(full), Err(ControllerError::Timeout));
+    assert_eq!(i2c.bus.clock_reads - start, 161);
+    assert!(i2c.needs_recovery() && i2c.bus.gpio);
+    assert_eq!(i2c.bus.driven_low, 0);
+    assert!(i2c.bus.phases.is_empty());
+    assert_eq!(
+        &i2c.bus.edges[4..],
+        &[
+            (Line::Scl, true),
+            (Line::Sda, true),
+            (Line::Scl, false),
+            (Line::Sda, false)
+        ]
+    );
+    i2c.bus.hold_busy_on_handoff = false;
+    i2c.recover_with_budget(full).unwrap();
+    assert!(!i2c.needs_recovery() && !i2c.bus.gpio);
+    i2c.write(address(), &[2]).unwrap();
+    assert_eq!(i2c.bus.writes, [2]);
+}
+
+#[test]
+fn recovery_poll_budget_releases_gpio_mid_pulse_and_retains_the_nack_error() {
+    use core::num::NonZeroU32;
+
+    let mut i2c = Engine::from_bus(Model {
+        fault: Fault::AddressNack,
+        hold_sda_on_stop: true,
+        ..Model::default()
+    });
+    let small = TransferBudget::new(NonZeroU32::new(40).unwrap(), NonZeroU32::new(4).unwrap());
+    i2c.set_transfer_budget(TransferBudget::new(
+        NonZeroU32::new(20).unwrap(),
+        NonZeroU32::new(100).unwrap(),
+    ));
+    assert_eq!(
+        i2c.write(address(), &[1]),
+        Err(ControllerError::AddressNack)
+    );
+    assert_eq!(i2c.nack_release_error(), Some(ControllerError::Timeout));
+
+    i2c.bus.freeze_clock = true;
+    let start = i2c.bus.clock_reads;
+    assert_eq!(
+        i2c.recover_with_budget(small),
+        Err(ControllerError::Timeout)
+    );
+    assert_eq!(i2c.bus.clock_reads - start, 5);
+    assert_eq!(i2c.bus.edges, [(Line::Scl, true)]);
+    assert!(i2c.needs_recovery() && i2c.bus.gpio);
+    assert_eq!(i2c.bus.driven_low, 0);
+    assert_eq!(i2c.nack_release_error(), Some(ControllerError::Timeout));
+    assert_eq!(i2c.bus.phases.len(), 1);
+
+    i2c.bus.freeze_clock = false;
+    i2c.recover().unwrap();
+    assert_eq!(i2c.nack_release_error(), None);
 }

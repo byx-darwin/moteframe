@@ -1,0 +1,94 @@
+[package]
+name = "fr8029dp-bringup"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+license = "Apache-2.0"
+links = "fr8029dp_bringup"
+
+[workspace]
+members = ["tests/product-link"]
+default-members = ["."]
+
+[features]
+freertos = []
+ab-slot = []
+ab-supervisor = ["ab-ota", "fr8029dp-chip/boot-supervisor"]
+ab-tools = ["ab-ota", "fr8029dp-chip/radio-peripheral"]
+ab-ota = ["dep:moteframe-ota", "dep:p256"]
+ble-ab-ota = ["ab-ota", "ab-slot", "ble-controller/att-write-receipt", "fr8029dp-chip/boot-supervisor"]
+ble-ota-unit-start = ["ble-ab-ota", "fr8029dp-chip/boot-power-check"]
+psram = ["dep:fr8029dp-chip", "fr8029dp-chip/psram"]
+pwm-backlight = ["fr8029dp-chip/pwm-backlight"]
+psram-display = ["dep:fr8029dp-chip", "fr8029dp-chip/psram", "spi-panel-probe"]
+spi-panel-probe = [
+    "dep:moteframe-core", "dep:moteframe-display", "fr8029dp-chip/spi-master",
+    "fr8029dp-chip/gpio-output",
+]
+ble-scan = ["dep:fr8029dp-chip", "fr8029dp-chip/radio-scan"]
+ble-service-timing = []
+ble-central = ["ble-scan", "fr8029dp-chip/radio-initiator"]
+ble-gatt-client = ["ble-central-radio"]
+ble-central-radio = [
+    "ble-scan", "fr8029dp-chip/radio-initiator", "ble-host-trouble/central",
+    "dep:ble-controller", "dep:bt-hci", "dep:critical-section", "dep:embassy-time",
+    "dep:embassy-time-driver", "dep:embassy-time-queue-utils",
+]
+ble-gatt-peripheral = [
+    "ble-peripheral-radio", "ble-host-trouble/compact-peripheral",
+]
+ble-gatt-dual = ["ble-central-radio", "ble-peripheral-radio", "ble-host-trouble/dual-role"]
+ble-peripheral-radio = [
+    "dep:fr8029dp-chip", "fr8029dp-chip/radio-peripheral", "ble-host-trouble/peripheral",
+    "dep:ble-controller", "dep:critical-section", "dep:embassy-sync", "dep:embassy-time",
+    "dep:embassy-time-driver", "dep:embassy-time-queue-utils",
+]
+
+[dependencies]
+moteframe-core = { path = "../../../crates/moteframe-core", version = "=0.2.0", optional = true, default-features = false }
+moteframe-display = { path = "../../../crates/moteframe-display", version = "=0.2.0", optional = true, default-features = false }
+fr8029dp-chip = { version = "=0.1.0", path = "../../chips/freqchip/fr802x/fr8029dp", optional = true, default-features = false }
+
+ble-controller = { path = "../../crates/ble-controller", version = "=0.1.0", default-features = false, optional = true, features = ["external-wake"] }
+ble-host-trouble = { path = "../../crates/ble-host-trouble", version = "=0.1.0", default-features = false, optional = true }
+bt-hci = { version = "=0.10.0", default-features = false, optional = true }
+critical-section = { version = "=1.2.0", default-features = false, optional = true, features = ["restore-state-bool"] }
+embassy-sync = { version = "=0.8.0", default-features = false, optional = true }
+embassy-time = { version = "=0.5.1", default-features = false, optional = true }
+embassy-time-driver = { version = "=0.2.2", default-features = false, optional = true, features = ["tick-hz-1_000_000"] }
+embassy-time-queue-utils = { version = "=0.3.2", default-features = false, optional = true, features = ["generic-queue-8"] }
+moteframe-ota = { path = "../../crates/moteframe-ota", version = "=0.1.0", optional = true, features = ["release-auth"] }
+p256 = { version = "=0.14.0", optional = true, default-features = false, features = ["ecdsa"] }
+
+[build-dependencies]
+p256 = { version = "=0.14.0", optional = true, default-features = false, features = ["ecdsa"] }
+
+[[bin]]
+name = "fr8029dp-heartbeat"
+path = "src/main.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "fr8029dp-ab-supervisor"
+path = "src/boot.rs"
+required-features = ["ab-supervisor"]
+test = false
+bench = false
+
+[[bin]]
+name = "fr8029dp-ab-pack"
+path = "tools/ab_pack.rs"
+required-features = ["ab-tools"]
+bench = false
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+
+[profile.gatt]
+inherits = "release"
+opt-level = "z"
+codegen-units = 1
+lto = true

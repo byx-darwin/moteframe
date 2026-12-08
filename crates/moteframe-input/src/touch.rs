@@ -4,6 +4,9 @@
 
 use crate::{EventQueue, InputError, check_time};
 
+mod tracker;
+pub use tracker::{TouchReading, TouchTracker};
+
 /// Logical coordinate supplied after the adapter's rotation/mirroring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Point {

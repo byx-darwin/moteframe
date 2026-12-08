@@ -703,3 +703,191 @@ fn reply_to_echo_peer(
         }
     }
 }
+
+#[cfg(feature = "ota-release-auth")]
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep the two connected ATT transcripts together"
+)]
+fn signed_ota_drains_the_offer_reply_and_replays_the_proof_after_reconnect() {
+    use moteframe_ota::release::{Envelope, ReleaseManifest, Role, Runtime, Target};
+    use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+
+    let _guard = HOST.lock().unwrap();
+    let running = Slot::A;
+    let target = Slot::B;
+    let candidate = image(target, 0x1e, 4600);
+    let prior = image(running, 0x90, 512);
+    let digest = manifest(&candidate).unwrap();
+    let class = *b"FR8029D EVB test";
+    let body = ReleaseManifest::new(
+        Target {
+            class,
+            layout: 2,
+            runtime: Runtime::BareMetal,
+            role: Role::DualRole,
+            slot: target as u8,
+        },
+        2,
+        digest,
+    )
+    .unwrap()
+    .encode();
+    let key = SigningKey::from_slice(&[3; 32]).unwrap();
+    let signature: Signature = key.sign(&body);
+    let proof = Envelope::new(body, signature.to_bytes().into()).encode();
+    let mut nor = Nor::new(running, target, &prior);
+    let initial_writes = nor.writes;
+    let storage = RefCell::new(&mut nor);
+    let policy = Policy {
+        authorized: Cell::new(true),
+        window: Cell::new(Poll::Ready(true)),
+    };
+    let ota = AbMaintenance::new_signed(
+        &storage,
+        running,
+        class,
+        Runtime::BareMetal,
+        1,
+        key.verifying_key(),
+        &policy,
+    );
+    let control = RoleControl::new(RequestedRole::Maintenance);
+    let advertising = Cell::new(false);
+    let scanning = Cell::new(false);
+    let central_entries = Cell::new(0);
+    let scans = Cell::new(0);
+    let central = Central {
+        entries: &central_entries,
+        scan_reports: &scans,
+    };
+    let connects = Cell::new(0);
+    let disconnects = Cell::new(0);
+    let peer = PeerTraffic::default();
+    let version = Version::new(8, 0xffff, 1);
+    let hci = HciController::new_with_external_wake(Controller::new(
+        Bench {
+            advertising: &advertising,
+            scanning: &scanning,
+            peer: &peer,
+        },
+        version,
+    ));
+    let identity = GattIdentity {
+        address: RandomAddress::new([1, 2, 3, 4, 5, 0xc0]).unwrap(),
+        version,
+        name: "FR29 signed test",
+        advertising_data: &[2, 1, 6],
+    };
+    let mut resources = Resources::new();
+    let mut app = pin!(run_dual_role(
+        &hci,
+        &mut resources,
+        identity,
+        &control,
+        &central,
+        &ota,
+        |event| {
+            match event {
+                GattReport::Connected => connects.set(connects.get() + 1),
+                GattReport::Disconnected => disconnects.set(disconnects.get() + 1),
+                _ => {}
+            }
+        }
+    ));
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut pump = || {
+        let status = app.as_mut().poll(&mut cx);
+        assert!(status.is_pending(), "{status:?}");
+    };
+    pump_until(&mut pump, || advertising.get());
+    peer.connect();
+    pump_until(&mut pump, || connects.get() == 1);
+    let mut find = vec![0x06, 1, 0, 0xff, 0xff, 0, 0x28];
+    find.extend(0x2f8029e0_7ff7_48b0_a64e_d6ebc735b251_u128.to_le_bytes());
+    peer.att(&find);
+    let (token, group) = peer.reply(&mut pump);
+    assert_eq!(group[0], 0x07);
+    peer.send(LinkEvent::Acknowledged(token));
+    let handle = (u16::from_le_bytes([group[1], group[2]]) + 2).to_le_bytes();
+
+    let begin = [&[1][..], &digest[..8]].concat();
+    peer.write(handle, &begin);
+    let (reject, response) = peer.reply(&mut pump);
+    assert_eq!(response, [0x01, 0x12, handle[0], handle[1], 0x13]);
+    peer.send(LinkEvent::Acknowledged(reject));
+    let chunks: Vec<_> = proof
+        .chunks(18)
+        .enumerate()
+        .map(|(index, bytes)| [&[5, u8::try_from(index * 18).unwrap()][..], bytes].concat())
+        .collect();
+    let (last, prefix) = chunks.split_last().unwrap();
+    // A mid-proof opcode change invalidates the staging buffer.
+    peer.write_and_ack(&mut pump, handle, &chunks[0]);
+    let mut mixed = chunks[1].clone();
+    mixed[0] = 6;
+    peer.write(handle, &mixed);
+    let (reject, response) = peer.reply(&mut pump);
+    assert_eq!(response, [0x01, 0x12, handle[0], handle[1], 0x13]);
+    peer.send(LinkEvent::Acknowledged(reject));
+    for frame in prefix {
+        peer.write_and_ack(&mut pump, handle, frame);
+    }
+    peer.write(handle, last);
+    let (staged, response) = peer.reply(&mut pump);
+    assert_eq!(response, [0x13]);
+    for _ in 0..10 {
+        pump();
+    }
+    assert_eq!(disconnects.get(), 0);
+    assert!(hci.has_active_connection());
+    assert_eq!(initial_writes, storage.borrow().writes);
+
+    peer.send(LinkEvent::Acknowledged(staged));
+    pump_until(&mut pump, || disconnects.get() == 1 && advertising.get());
+    peer.connect();
+    pump_until(&mut pump, || connects.get() == 2);
+    peer.write(handle, &begin);
+    let (reject, response) = peer.reply(&mut pump);
+    assert_eq!(response, [0x01, 0x12, handle[0], handle[1], 0x13]);
+    peer.send(LinkEvent::Acknowledged(reject));
+    let replay = |pump: &mut _| {
+        for frame in &chunks {
+            let mut frame = frame.clone();
+            frame[0] = 6;
+            peer.write_and_ack(pump, handle, &frame);
+        }
+    };
+    replay(&mut pump);
+    peer.write_and_ack(&mut pump, handle, &begin);
+    let send_payload = |pump: &mut _, base: usize, limit: usize| {
+        for (index, bytes) in candidate[base..limit].chunks(15).enumerate() {
+            let offset = u32::try_from(base + index * 15).unwrap().to_le_bytes();
+            let data = [&[2][..], &offset, bytes].concat();
+            peer.write_and_ack(pump, handle, &data);
+        }
+    };
+    send_payload(&mut pump, 0, 4500);
+    peer.send(LinkEvent::Disconnected(0x08));
+    pump_until(&mut pump, || disconnects.get() == 2 && advertising.get());
+    peer.connect();
+    pump_until(&mut pump, || connects.get() == 3);
+    let resume = [&[4][..], &digest[..8], &4096_u32.to_le_bytes()].concat();
+    peer.write(handle, &resume);
+    let (reject, response) = peer.reply(&mut pump);
+    assert_eq!(response, [0x01, 0x12, handle[0], handle[1], 0x13]);
+    peer.send(LinkEvent::Acknowledged(reject));
+    replay(&mut pump);
+    peer.write_and_ack(&mut pump, handle, &resume);
+    send_payload(&mut pump, 4096, candidate.len());
+    peer.write_and_ack(&mut pump, handle, &[3]);
+    assert_eq!(disconnects.get(), 2);
+    let result = boot_journal::load(&mut *storage.borrow_mut())
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(result.state.boot_action(), BootAction::PersistAttempt { trial, .. }
+        if trial == descriptor(target, &candidate))
+    );
+}

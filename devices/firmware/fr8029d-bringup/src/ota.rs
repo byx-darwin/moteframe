@@ -27,6 +27,8 @@ pub use crate::ota_policy::manifest;
 mod ab;
 #[cfg(feature = "ota-ab")]
 pub use ab::AbInstall;
+#[cfg(feature = "ota-release-auth")]
+pub use ab::SignedAbReceiver;
 
 /// FR8029D NOR timing and the wearable protocol's 4 KiB reconnect checkpoint.
 #[derive(Debug)]

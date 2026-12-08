@@ -31,7 +31,7 @@ jobs:
         run: rustup show
       - name: Fetch locked device dependencies before offline builds
         run: |
-          for manifest in devices/Cargo.toml devices/firmware/{fr8026d,fr8029d}-bringup/Cargo.toml; do
+          for manifest in devices/Cargo.toml devices/firmware/*/Cargo.toml; do
             cargo fetch --locked --manifest-path "$manifest"
           done
       - name: Cross-compile the shared protocol and OTA engine
@@ -53,6 +53,59 @@ jobs:
           cargo clippy --locked --offline -p ble-controller --all-targets -- -D warnings
           cargo clippy --locked --offline -p ble-controller --all-targets --all-features -- -D warnings
           cargo clippy --locked --offline -p ble-controller --lib --all-features --target thumbv8m.main-none-eabi -- -D warnings
+      - name: Check signed release admission
+        working-directory: devices
+        run: |
+          cargo test --locked --offline -p moteframe-ota --all-features
+          cargo clippy --locked --offline -p moteframe-ota --all-features --all-targets -- -D warnings
+          cargo clippy --locked --offline --manifest-path firmware/fr8029d-bringup/Cargo.toml --features ota-release-auth --lib --target thumbv8m.main-none-eabi -- -D warnings
+          cargo test --locked --offline --manifest-path firmware/fr8029d-bringup/Cargo.toml --features ota-release-auth --test ota_ab
+
+      - name: Test independently selected BLE roles
+        working-directory: devices
+        run: |
+          cargo test --locked --offline -p ble-host-trouble --no-default-features --features compact-peripheral
+          cargo test --locked --offline -p ble-controller -p ble-host-trouble --no-default-features --features ble-host-trouble/central
+          cargo check --locked --offline -p ble-host-trouble --no-default-features --features central --target thumbv8m.main-none-eabi
+          cargo test --locked --offline -p ble-controller -p ble-host-trouble --no-default-features --features ble-host-trouble/dual-role
+          cargo check --locked --offline -p ble-host-trouble --no-default-features --features dual-role --target thumbv8m.main-none-eabi
+      - name: Test the single-link BLE OTA handoff
+        working-directory: devices/firmware/fr8029d-bringup
+        run: |
+          cargo test --locked --offline --features ble-ota-role-switch --test ota_roles --test ota_ab
+          cargo check --locked --offline --features ble-ota-role-switch --lib --target thumbv8m.main-none-eabi
+          cargo test --locked --offline --features ble-dual-role-runner --lib --test dual_runner
+          cargo test --locked --offline --features ble-dual-role-runner,ota-release-auth --test dual_runner
+          cargo test --locked --offline --features ble-ab-maintenance,ble-gatt-probe,ota-release-auth --lib --test ota_ab
+          cargo clippy --locked --offline --features ble-ab-maintenance,ble-gatt-probe,ota-release-auth --lib --test ota_ab -- -D warnings
+          cargo clippy --locked --offline --features ble-dual-role-runner --lib --test dual_runner -- -D warnings
+          cargo clippy --locked --offline --features ble-dual-role-runner --lib --target thumbv8m.main-none-eabi -- -D warnings
+      - name: Check FR8029D passive scan SRAM probe
+        run: |
+          cargo test --locked --offline --manifest-path devices/Cargo.toml -p fr802x-common --features radio-scan --test passive_scan
+          cargo clippy --locked --offline --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-scan --features ble-passive-scan-probe -- -D warnings
+          cargo build --locked --offline --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-scan --features ble-passive-scan-probe
+      - name: Check FR802x legacy initiator records
+        run: |
+          cargo test --locked --offline --manifest-path devices/Cargo.toml -p fr802x-common --features radio-initiator --lib --test direct_initiation
+          cargo test --locked --offline --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features ble-central-radio-records --test connection
+          cargo clippy --locked --offline --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --lib --target thumbv8m.main-none-eabi --features ble-central-radio-records -- -D warnings
+      - name: Build FR8029D Central SRAM probe
+        working-directory: devices/firmware/fr8029d-bringup
+        run: |
+          cargo clippy --locked --offline --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-central --features ble-central-sram-probe -- -D warnings
+          cargo build --locked --offline --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-central --features ble-central-sram-probe
+      - name: Check FR8029DP PSRAM, SPI, I2C0 and startup power
+        working-directory: devices
+        run: |
+          cargo test --locked --offline -p fr802x-common --features spi-master --lib spi::tests
+          cargo test --locked --offline -p fr802x-common --features pwm --lib pwm::tests
+          cargo test --locked --offline -p fr802x-common --features i2c --lib i2c::
+          cargo test --locked --offline -p fr802x-common --features boot-power-check --lib boot_power::tests
+          cargo test --locked --offline -p fr8029dp-chip --features psram,spi-master,i2c0,pwm-backlight,gpio-output
+          cargo clippy --locked --offline -p fr8029dp-chip --features psram,spi-master,i2c0,pwm-backlight,gpio-output --all-targets -- -D warnings
+          cargo clippy --locked --offline -p fr8029dp-chip --features psram,spi-master,i2c0,pwm-backlight,gpio-output --target thumbv8m.main-none-eabi -- -D warnings
+          cargo build --locked --offline -p fr8029dp-chip --release --no-default-features --target thumbv8m.main-none-eabi
       - name: Check FR8029D host and bare-metal build
         run: |
           cargo clippy --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --all-targets -- -D warnings
@@ -82,8 +135,6 @@ jobs:
         env:
           FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
         run: |
-          cargo test --locked --offline --manifest-path ../../Cargo.toml -p fr802x-common --features radio-initiator --test direct_initiation
-          cargo test --locked --offline --features ble-dual-role-runner --lib --test dual_runner
           tests="ble-central-board,ble-gatt-event-driven"
           cargo test --locked --offline --features "$tests" --test board_radio
           cargo clippy --locked --offline --features "$tests" --test board_radio -- -D warnings
@@ -91,6 +142,185 @@ jobs:
             cargo clippy --locked --offline --release --target thumbv8m.main-none-eabi \
               --bin fr8029d-ble-adv --features "$features" -- -D warnings
           done
+      - name: Link signed FR8029D Peripheral and dual-role images in both slots
+        working-directory: devices/firmware/fr8029d-bringup
+        env:
+          FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
+          FR29_OTA_DEVICE_ID: "0123456789abcdef"
+          FR29_RELEASE_CLASS: "46523830323944204556422074657374"
+          FR29_RELEASE_SEQUENCE: "2"
+        run: |
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/fr29-signed.XXXXXXXX")
+          openssl ecparam -name prime256v1 -genkey -noout -out "$lab/test.pem"
+          openssl ec -in "$lab/test.pem" -pubout -outform DER -out "$lab/public.der"
+          tail -c 65 "$lab/public.der" > "$lab/public.sec1"
+          export FR29_RELEASE_PUBLIC_KEY="$lab/public.sec1"
+          elf="${CARGO_TARGET_DIR:-target}/thumbv8m.main-none-eabi/release/fr8029d-ble-adv"
+          cargo tree --locked --offline --target thumbv8m.main-none-eabi -e normal \
+            --prefix none --format '{p}|{f}' \
+            --features ble-peripheral-signed,boot-slot-a > "$lab/peripheral-features"
+          if grep -Eq '^(ble-controller|ble-host-trouble|trouble-host) [^|]+[|]([^,]+,)*(central|scan)(,|$)|^fr8029d-chip [^|]+[|]([^,]+,)*radio-(scan|initiator)(,|$)' "$lab/peripheral-features"; then
+            echo "A signed Peripheral-only image enables a Central feature" >&2
+            exit 1
+          fi
+          for runtime in bare freertos; do
+            extra=""
+            if [ "$runtime" = freertos ]; then extra=",ble-gatt-freertos"; fi
+            for role in peripheral dual; do
+              case "$role" in
+                peripheral) features=ble-peripheral-signed ;;
+                dual) features=ble-dual-role-signed ;;
+              esac
+              for slot in a b; do
+                artifact="$lab/$runtime-$slot-$role"
+                sh build-radio.sh --role "$role" --offline --features "$features,boot-slot-$slot$extra"
+                python3 -B tools/pack_boot_v2.py ota-payload "$slot" "$elf" > "$artifact.bin"
+                python3 -B tools/pack_boot_v2.py release-manifest "$elf" "$FR29_RELEASE_CLASS" "$FR29_RELEASE_SEQUENCE" > "$artifact.manifest"
+              done
+            done
+          done
+          FR29_AB_TEST_IMAGES="$lab" cargo test --locked --offline --features ota-release-auth \
+            --test ota_ab -- \
+            release_packager_matches_device_layout_for_all_roles_and_slots \
+            signed_role_images_resume_and_roll_back_in_each_slot --ignored
+      - name: Prepare Cortex-M33 model tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/fr80-model"
+          "$RUNNER_TEMP/fr80-model/bin/pip" install pyelftools==0.32 unicorn==2.1.4
+      - name: Check FR8029DP startup, PSRAM and BLE qualification in both runtimes
+        working-directory: devices/firmware/fr8029dp-bringup
+        env:
+          FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
+        run: |
+          cargo test --locked --offline --all-features
+          for features in spi-panel-probe spi-panel-probe,freertos psram-display psram-display,freertos; do
+            cargo build --locked --offline --release --target thumbv8m.main-none-eabi --lib --features "$features"
+          done
+          for features in pwm-backlight,spi-panel-probe pwm-backlight,spi-panel-probe,freertos; do
+            cargo build --locked --offline --release --target thumbv8m.main-none-eabi --lib --features "$features"
+          done
+          for features in '' freertos ble-scan freertos,ble-scan psram,ble-scan freertos,psram,ble-scan ble-central freertos,ble-central psram,ble-central freertos,psram,ble-central; do
+            cargo build --locked --offline --release --target thumbv8m.main-none-eabi --bin fr8029dp-heartbeat --features "$features"
+          done
+          dp_heartbeat="${CARGO_TARGET_DIR:-target}/thumbv8m.main-none-eabi/release/fr8029dp-heartbeat"
+          dp_psram_symbols='fr29dp_psram_(command|result|fault|gated_us)$'
+          for runtime_feature in '' 'freertos,'; do
+            cargo build --locked --offline --release --target thumbv8m.main-none-eabi \
+              --bin fr8029dp-heartbeat --features "${runtime_feature}psram"
+            symbols=$(nm --defined-only "$dp_heartbeat")
+            for field in command result fault gated_us; do
+              grep -Eq "fr29dp_psram_${field}$" <<< "$symbols"
+            done
+            cargo build --locked --offline --release --target thumbv8m.main-none-eabi \
+              --bin fr8029dp-heartbeat --features "${runtime_feature}psram,psram-display"
+            symbols=$(nm --defined-only "$dp_heartbeat")
+            if grep -Eq "$dp_psram_symbols" <<< "$symbols"; then
+              echo "FR8029DP display firmware exposes destructive PSRAM commands"
+              exit 1
+            fi
+          done
+          for role in ble-gatt-client ble-gatt-peripheral ble-gatt-dual; do
+            for features in "$role" "freertos,$role" "psram,$role" "freertos,psram,$role" \
+                "$role,ble-service-timing" "freertos,psram,$role,ble-service-timing" \
+                "$role,psram-display" "freertos,$role,psram-display"; do
+              cargo build --locked --offline --profile gatt --target thumbv8m.main-none-eabi --bin fr8029dp-heartbeat --features "$features"
+            done
+            for timing in '' ',ble-service-timing'; do
+              cargo clippy --locked --offline --profile gatt --target thumbv8m.main-none-eabi \
+                --bin fr8029dp-heartbeat --features "freertos,psram,$role$timing" -- -D warnings
+            done
+          done
+          cargo build --locked --offline --features ab-tools --bin fr8029dp-ab-pack
+          cargo build --locked --offline --target thumbv8m.main-none-eabi --lib --features ab-ota
+          cargo build --locked --offline --target thumbv8m.main-none-eabi --lib --features ab-ota,freertos
+          dp_target="${CARGO_TARGET_DIR:-target}"
+          dp_images=$(mktemp -d "$RUNNER_TEMP/fr29dp.XXXXXXXX")
+          export FR29DP_RELEASE_PUBLIC_KEY="$dp_images/dp-public.sec1"
+          # Public half of the synthetic signer in tests/ab_ota.rs.
+          python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.argv[1]))' \
+            041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3 \
+            > "$FR29DP_RELEASE_PUBLIC_KEY"
+          # Synthetic board parameters for compiling the opt-in factory start profile.
+          export FR29DP_OTA_DEVICE_ID=0123456789abcdef
+          export FR29DP_BLE_EVENT_TIMING=01234567 FR29DP_BLE_STATIC_ADDRESS=D5A1B2C3D4E5
+          export FR29DP_FT_SHA256=e3cb5f717537122e3727f804c7e7b3d9abe2cde9f38a6384ec580d72d83e2a20
+          for role in ble-gatt-peripheral ble-gatt-dual; do
+            for runtime in bare rtos; do
+              runtime_feature=
+              runtime_name=bare
+              if [ "$runtime" = rtos ]; then
+                runtime_feature=freertos,
+                runtime_name=freertos
+              fi
+              for slot in A B; do
+                for sequence in 16 17; do
+                  # Use the reference app as the old image and a separate Cargo
+                  # package as the product candidate. Both use the same A/B policy.
+                  if [ "$sequence" = 16 ]; then
+                    package=fr8029dp-bringup
+                    binary=fr8029dp-heartbeat
+                    profile="ble-ota-unit-start,$runtime_feature$role"
+                  else
+                    package=fr8029dp-product-link
+                    binary=fr8029dp-product-link
+                    profile="$runtime_feature${role#ble-gatt-}"
+                  fi
+                  FR29DP_AB_SLOT="$slot" FR29DP_RELEASE_SEQUENCE="$sequence" cargo build --locked --offline \
+                    --profile gatt --target thumbv8m.main-none-eabi -p "$package" \
+                    --bin "$binary" --features "$profile"
+                  dp_elf="$dp_target/thumbv8m.main-none-eabi/gatt/$binary"
+                  dp_stem="$dp_images/$role-$runtime-$slot-$sequence"
+                  python3 tools/stack_watermark.py "$dp_elf" --nm nm > "$dp_stem.stack.json"
+                  "$dp_target/debug/fr8029dp-ab-pack" ota-candidate "$slot" "$runtime_name" "${role#ble-gatt-}" \
+                    "$sequence" "$dp_elf" "$FR29DP_RELEASE_PUBLIC_KEY" "$dp_stem"
+                  mv "$dp_stem/firmware.bin" "$dp_stem.bin"
+                  mv "$dp_stem/firmware.manifest" "$dp_stem.manifest"
+                done
+              done
+            done
+          done
+          FR29DP_AB_TEST_IMAGES="$dp_images" cargo test --locked --offline --features ab-ota \
+            --test ab_ota actual_role_slot_images_resume_and_confirm_or_roll_back -- --ignored --nocapture
+          export FR29DP_RELEASE_SEQUENCE=18
+          central_features='^(ble-controller|ble-host-trouble|trouble-host) [^|]+[|]([^,]+,)*(central|scan)(,|[[:space:]]|$)|^(fr8029dp-chip|fr802x-common) [^|]+[|]([^,]+,)*radio-(scan|initiator)(,|[[:space:]]|$)'
+          {
+            cargo tree --locked --offline --target thumbv8m.main-none-eabi -e normal \
+              --prefix none --format '{p}|{f}' --features ble-ab-ota,ble-gatt-peripheral
+            cargo tree --locked --offline --target thumbv8m.main-none-eabi -e normal \
+              --prefix none --format '{p}|{f}' -p fr8029dp-product-link --features peripheral,freertos
+          } > "$dp_images/peripheral-features"
+          if grep -Eq "$central_features" "$dp_images/peripheral-features"; then
+            echo "FR8029DP Peripheral OTA enables a scanning or Central feature" >&2
+            exit 1
+          fi
+          cargo build --locked --offline --profile gatt --target thumbv8m.main-none-eabi \
+            --bin fr8029dp-ab-supervisor --features ab-supervisor
+          "$dp_target/debug/fr8029dp-ab-pack" rom-image \
+            "$dp_target/thumbv8m.main-none-eabi/gatt/fr8029dp-ab-supervisor" > "$dp_images/dp-rom.bin"
+          cargo clippy --locked --offline --profile gatt --target thumbv8m.main-none-eabi \
+            --bin fr8029dp-ab-supervisor --features ab-supervisor -- -D warnings
+          for role in ble-gatt-peripheral ble-gatt-dual; do
+            for runtime_feature in '' 'freertos,'; do
+              for slot in A B; do
+                FR29DP_AB_SLOT="$slot" cargo build --locked --offline --profile gatt \
+                  --target thumbv8m.main-none-eabi --bin fr8029dp-heartbeat \
+                  --features "ble-ab-ota,$runtime_feature$role"
+                FR29DP_AB_SLOT="$slot" cargo build --locked --offline --profile gatt \
+                  --target thumbv8m.main-none-eabi --bin fr8029dp-heartbeat \
+                  --features "ble-ota-unit-start,ble-service-timing,$runtime_feature$role"
+              done
+            done
+          done
+      - name: Check FR8029DP FreeRTOS GATT Client task stack
+        working-directory: devices/firmware/fr8029dp-bringup
+        env:
+          FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
+        run: |
+          cargo build --locked --offline --profile gatt --target thumbv8m.main-none-eabi \
+            --bin fr8029dp-heartbeat --features freertos,psram,ble-gatt-client,ble-service-timing
+          "$RUNNER_TEMP/fr80-model/bin/python" tools/check_gatt_client_stack.py \
+            "${CARGO_TARGET_DIR:-target}/thumbv8m.main-none-eabi/gatt/fr8029dp-heartbeat"
       - name: Check FR8026D bare-metal and FreeRTOS SRAM startup
         working-directory: devices/firmware/fr8026d-bringup
         env:
@@ -103,7 +333,7 @@ jobs:
           for feature in gpio pwm timer0 touchkey saradc battery radio qspi boot-watchdog ota; do
             cargo check --locked --target thumbv8m.main-none-eabi --manifest-path ../../Cargo.toml -p fr8026d-chip --no-default-features --features "$feature"
           done
-          for feature in factory-trim gpio i2c pmu pwm timer0 touchkey trng saradc battery qspi boot-watchdog radio-records radio-registers; do
+          for feature in factory-trim gpio i2c pmu pwm timer0 touchkey trng saradc battery qspi boot-watchdog radio-records radio-registers spi-master; do
             cargo check --locked --target thumbv8m.main-none-eabi --manifest-path ../../Cargo.toml -p fr802x-common --no-default-features --features "$feature"
           done
           cargo test --locked --manifest-path ../fr8029d-bringup/Cargo.toml --features fr8026d-backend,ble-gatt-probe --test board_radio
@@ -112,10 +342,8 @@ jobs:
           for runtime in fr8026d-radio fr8026d-radio,ble-gatt-freertos fr8026d-radio,ble-gatt-dle fr8026d-radio,ble-gatt-dle,ble-gatt-freertos; do
             sh ../fr8029d-bringup/build-radio.sh --bin fr8026d-ble --features "$runtime"
           done
-          python3 -m venv "$RUNNER_TEMP/fr26-elf"
-          "$RUNNER_TEMP/fr26-elf/bin/pip" install pyelftools==0.32 unicorn==2.1.4
-          PYTHON="$RUNNER_TEMP/fr26-elf/bin/python" sh check_profiles.sh
-          PYTHON="$RUNNER_TEMP/fr26-elf/bin/python" sh check_maintenance.sh
+          PYTHON="$RUNNER_TEMP/fr80-model/bin/python" sh check_profiles.sh
+          PYTHON="$RUNNER_TEMP/fr80-model/bin/python" sh check_maintenance.sh
       - name: Build FR8029D I2C0 probe for both runtimes
         working-directory: devices/firmware/fr8029d-bringup
         run: |
@@ -207,22 +435,16 @@ jobs:
                 cp "$elf" "$images/$runtime-$slot-ota$suffix.elf"
                 python3 tools/pack_boot_v2.py ota-payload "$slot" "$elf" > "$images/$runtime-$slot-ota$suffix.bin"
               done
-            done
-          done
-          for runtime in bare freertos; do
-            extra=""
-            if [ "$runtime" = freertos ]; then extra=",ble-gatt-freertos"; fi
-            for role in peripheral dual; do
-              for slot in a b; do
-                other=a
-                if [ "$slot" = a ]; then other=b; fi
+              for role in peripheral dual; do
                 FR29_OTA_AB_ELF="$images/$runtime-$other.elf" \
                   sh build-radio.sh --role "$role" --offline --features "boot-slot-$slot$extra"
                 python3 tools/pack_boot_v2.py ota-payload "$slot" "$elf" > "$images/$runtime-$slot-$role.bin"
+                python3 tools/pack_boot_v2.py release-manifest "$elf" 46523830323944204556422074657374 2 > "$images/$runtime-$slot-$role.manifest"
               done
             done
           done
           FR29_AB_TEST_IMAGES="$images" cargo test --locked --features ota-ab --test ota_ab -- --ignored
+          FR29_AB_TEST_IMAGES="$images" cargo test --locked --offline --features ota-release-auth --test ota_ab release_packager_matches -- --ignored
       - name: Validate event-driven SRAM images and interrupt vectors
         working-directory: devices/firmware/fr8029d-bringup
         run: |

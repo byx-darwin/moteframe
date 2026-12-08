@@ -36,7 +36,7 @@ class PackageTests(unittest.TestCase):
     def test_should_require_assets_input_behavior_tests_and_reject_private_resources(self):
         for package,source in [
             ("moteframe-assets",["src/lib.rs","src/formats.rs","src/raster.rs","tests/raster.rs","tests/ui.rs"]),
-            ("moteframe-input",["src/lib.rs","src/queue.rs","src/button.rs","src/touch.rs","tests/input.rs"]),
+            ("moteframe-input",["src/lib.rs","src/queue.rs","src/button.rs","src/touch.rs","src/touch/tracker.rs","src/coordinate_map.rs","tests/coordinate_map.rs","tests/input.rs","tests/touch_readings.rs"]),
         ]:
             files=["Cargo.toml","README.md","LICENSE","NOTICE",*source]
             with self.subTest(package=package):

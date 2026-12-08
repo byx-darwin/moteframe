@@ -9,13 +9,18 @@
 #![forbid(unsafe_code)]
 
 mod button;
+mod coordinate_map;
 mod queue;
 mod touch;
 pub use button::{Button, ButtonConfig, ButtonEvent};
+pub use coordinate_map::{CoordinateMap, Rotation};
 pub use queue::EventQueue;
-pub use touch::{Direction, Point, Touch, TouchConfig, TouchEvent, TouchSample};
+pub use touch::{
+    Direction, Point, Touch, TouchConfig, TouchEvent, TouchReading, TouchSample, TouchTracker,
+};
 
-/// Rejected input operation. State and queued events remain unchanged.
+/// Reason an input operation was rejected.
+/// Input methods document their recovery and retry behavior.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum InputError {

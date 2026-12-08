@@ -1,9 +1,13 @@
 import CoreBluetooth
+import CryptoKit
 import Darwin
 import Foundation
 
 private let otaService = CBUUID(string: "2f8029e0-7ff7-48b0-a64e-d6ebc735b251")
 private let otaValue = CBUUID(string: "2f8029e1-7ff7-48b0-a64e-d6ebc735b251")
+private let dpTargetValue = CBUUID(string: "2f8029e2-7ff7-48b0-a64e-d6ebc735b251")
+private let dpName = "FR29DP-O"
+private let dpHardwareClass = "MoteFR8029DP-EV1".utf8
 private let sectorSize = 4096
 private let dataHeaderSize = 5
 private let maxDataInLongPacket = 239
@@ -82,23 +86,152 @@ private struct TargetSelection {
     }
 }
 
+private struct ProofUpload {
+    enum Pass: UInt8 { case offer = 5, replay = 6 }
+    let envelope: Data
+    private(set) var pass = Pass.offer
+    private(set) var offset = 0
+    private(set) var interruptions = 0
+
+    init?(envelope: Data, image: Data) {
+        guard envelope.count == 136, envelope.prefix(4) == Data("MFU1".utf8),
+              let length = UInt32(exactly: image.count),
+              envelope[32..<40] == le(length) + le(crc32(image)),
+              envelope[40..<72] == Data(SHA256.hash(data: image)) else { return nil }
+        self.envelope = envelope
+    }
+
+    var offerSent: Bool { pass == .offer && offset == envelope.count }
+
+    mutating func nextFragment() -> Data? {
+        guard offset < envelope.count else { return nil }
+        let end = min(offset + 18, envelope.count)
+        let frame = Data([pass.rawValue, UInt8(offset)]) + envelope[offset..<end]
+        offset = end
+        return frame
+    }
+
+    // An expected offer disconnect is separate from transfer recovery.
+    mutating func disconnected() -> Bool {
+        if offerSent {
+            pass = .replay
+        } else {
+            interruptions += 1
+        }
+        resetConnection()
+        return interruptions <= 3
+    }
+
+    mutating func resetConnection() { offset = 0 }
+}
+
+private struct DpTargetInfo: Equatable {
+    let layout: UInt16
+    let runtime: UInt8
+    let role: UInt8
+    let runningSlot: UInt8
+    let sequence: UInt32
+
+    init?(_ data: Data) {
+        let bytes = Array(data)
+        guard bytes.count == 10, bytes[0] == 1,
+              (1...2).contains(bytes[3]), (1...2).contains(bytes[4]),
+              (1...2).contains(bytes[5]) else { return nil }
+        layout = UInt16(bytes[1]) | UInt16(bytes[2]) << 8
+        runtime = bytes[3]
+        role = bytes[4]
+        runningSlot = bytes[5]
+        sequence = Self.readSequence(bytes[6...9])
+        guard layout != 0, sequence != 0 else { return nil }
+    }
+
+    init?(manifest: Data) {
+        let body = Array(manifest)
+        guard body.count == 72, body.prefix(4).elementsEqual("MFU1".utf8),
+              body[4..<20].elementsEqual(dpHardwareClass),
+              body[25..<28].allSatisfy({ $0 == 0 }) else { return nil }
+        // The manifest's target slot becomes the running slot after confirmation.
+        self.init(Data([1]) + Data(body[20..<25]) + Data(body[28..<32]))
+    }
+
+    private static func readSequence(_ bytes: ArraySlice<UInt8>) -> UInt32 {
+        bytes.enumerated().reduce(0) { $0 | (UInt32($1.element) << ($1.offset * 8)) }
+    }
+
+    private var targetSlot: UInt8 { runningSlot == 1 ? 2 : 1 }
+
+    var label: String {
+        let from = runningSlot == 1 ? "A" : "B"
+        let to = targetSlot == 1 ? "A" : "B"
+        let execution = runtime == 1 ? "bare" : "freertos"
+        let profile = role == 1 ? "peripheral" : "dual"
+        return "layout=\(layout) runtime=\(execution) role=\(profile) runningSlot=\(from) targetSlot=\(to) release=\(sequence)"
+    }
+
+    // The staged role may change. Runtime and partition layout must match the
+    // confirmed slot; board-side signature verification remains authoritative.
+    func rejection(for proof: ProofUpload) -> String? {
+        let body = Array(proof.envelope.prefix(72))
+        guard body[4..<20].elementsEqual(dpHardwareClass) else { return "hardware class" }
+        guard UInt16(body[20]) | UInt16(body[21]) << 8 == layout else { return "layout" }
+        guard body[22] == runtime else { return "runtime" }
+        guard (1...2).contains(body[23]), body[25..<28].allSatisfy({ $0 == 0 }) else { return "manifest fields" }
+        guard body[24] == targetSlot else { return "inactive slot" }
+        guard Self.readSequence(body[28...31]) > sequence else { return "release sequence" }
+        return nil
+    }
+}
+
 private struct Options {
+    enum Mode {
+        case upload
+        case inspectTarget
+        case verifyInstalled(DpTargetInfo)
+    }
+
     let name: String
     let image: Data
     let deviceID: DeviceID
+    let mode: Mode
     var cap = maxDataInLongPacket
     var disconnectAfter: Int?
     var holdAfterUpload = 0
     var uploadOnly = false
+    var signedProof: ProofUpload?
+
+    var readsTargetOnly: Bool {
+        if case .upload = mode { return false }
+        return true
+    }
 
     init?(_ args: [String]) {
-        guard args.count >= 2, !args[0].isEmpty,
-              let bytes = try? Data(contentsOf: URL(fileURLWithPath: args[1])),
-              !bytes.isEmpty, UInt32(exactly: bytes.count) != nil else { return nil }
+        guard args.count >= 2, !args[0].isEmpty else { return nil }
         name = args[0]
+        let bytes: Data
+        let optionStart: Int
+        switch args[1] {
+        case "--inspect-target":
+            guard name == dpName, args.count == 4, args[2] == "--device-id" else { return nil }
+            mode = .inspectTarget
+            bytes = Data()
+            optionStart = 2
+        case "--verify-installed":
+            guard name == dpName, args.count == 5, args[3] == "--device-id",
+                  let file = try? Data(contentsOf: URL(fileURLWithPath: args[2])),
+                  let expected = DpTargetInfo(manifest: file) else { return nil }
+            mode = .verifyInstalled(expected)
+            bytes = Data()
+            optionStart = 3
+        default:
+            guard let image = try? Data(contentsOf: URL(fileURLWithPath: args[1])),
+                  !image.isEmpty, UInt32(exactly: image.count) != nil else { return nil }
+            mode = .upload
+            bytes = image
+            optionStart = 2
+        }
         image = bytes
         var requestedDevice: DeviceID?
-        var rest = args.dropFirst(2)
+        var rest = args.dropFirst(optionStart)
         while let flag = rest.popFirst() {
             if flag == "--upload-only" {
                 uploadOnly = true
@@ -108,6 +241,12 @@ private struct Options {
             if flag == "--device-id" {
                 guard requestedDevice == nil, let id = DeviceID(hex: arg) else { return nil }
                 requestedDevice = id
+                continue
+            }
+            if flag == "--signed-proof" {
+                guard signedProof == nil, let envelope = try? Data(contentsOf: URL(fileURLWithPath: arg)),
+                      let proof = ProofUpload(envelope: envelope, image: image) else { return nil }
+                signedProof = proof
                 continue
             }
             guard let value = Int(arg) else { return nil }
@@ -208,7 +347,7 @@ private func writeFailure(_ error: Error, for request: Request, acknowledged: In
 
 private func discoveryLabel(name: String?, manufacturerData: Data?) -> String? {
     if name == "FR26-MAIN" { return "name=FR26-MAIN" }
-    guard let name, name == "FR29-XN01" || name == "FR29-RTOS",
+    guard let name, name == "FR29-XN01" || name == "FR29-RTOS" || name == dpName,
           let board = DeviceID(manufacturerData: manufacturerData) else { return nil }
     return "name=\(name) deviceID=\(board.hex)"
 }
@@ -252,7 +391,10 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     private var central: CBCentralManager!
     private var peer: CBPeripheral?
     private var channel: CBCharacteristic?
+    private var targetQuery: CBCharacteristic?
+    private var targetChecked = false
     private var transfer = TransferState()
+    private var proof: ProofUpload?
     private var chunk = 0
     private var largestDataWrite = 0
     private var writes = 0
@@ -263,9 +405,13 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     private var lastActivity = ProcessInfo.processInfo.systemUptime
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    private var shouldReadTarget: Bool {
+        options.readsTargetOnly || (options.name == dpName && proof != nil && !targetChecked)
+    }
 
     init(_ options: Options) {
         self.options = options
+        proof = options.signedProof
         selection = TargetSelection(deviceID: options.deviceID, name: options.name)
         manifest = le(UInt32(options.image.count)) + le(crc32(options.image))
     }
@@ -350,6 +496,15 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     private func reconnect(_ reason: String) {
         if let start = segmentStart { activeUploadTime += now - start }
         segmentStart = nil
+        if case .opening = transfer.phase, var signed = proof {
+            let expected = signed.offerSent
+            guard signed.disconnected() else { fail(reason) }
+            proof = signed
+            log(expected ? "RELEASE_OFFER_DRAINED" : "RELEASE_RECONNECT attempt=\(signed.interruptions)")
+            rescan()
+            return
+        }
+        proof?.resetConnection()
         let planned: Bool
         if case .disconnecting(_, let expected) = transfer.phase { planned = expected } else { planned = false }
         guard let next = transfer.reconnect() else { fail(reason) }
@@ -358,9 +513,14 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
         } else {
             log("DISCONNECTED acknowledged=\(transfer.acknowledged) replay=FINISH attempt=\(transfer.reconnects)")
         }
+        rescan()
+    }
+
+    private func rescan() {
         peer?.delegate = nil
         peer = nil
         channel = nil
+        targetQuery = nil
         lastActivity = now
         central.scanForPeripherals(withServices: nil)
     }
@@ -373,7 +533,9 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
         }
         guard let service = peripheral.services?.first(where: { $0.uuid == otaService }) else { fail("missing OTA service") }
         lastActivity = now
-        peripheral.discoverCharacteristics([otaValue], for: service)
+        var values = options.readsTargetOnly ? [] : [otaValue]
+        if shouldReadTarget { values.append(dpTargetValue) }
+        peripheral.discoverCharacteristics(values, for: service)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
@@ -382,15 +544,71 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
             discoveryFailure(error)
             return
         }
-        guard let value = service.characteristics?.first(where: {
-            $0.uuid == otaValue && $0.properties.contains(.write)
-        }) else { fail("missing OTA write characteristic") }
-        channel = value
+        if !options.readsTargetOnly {
+            guard let value = service.characteristics?.first(where: {
+                $0.uuid == otaValue && $0.properties.contains(.write)
+            }) else { fail("missing OTA write characteristic") }
+            channel = value
+        }
+        if shouldReadTarget {
+            if let target = service.characteristics?.first(where: { $0.uuid == dpTargetValue }) {
+                guard target.properties.contains(.read) else { fail("OTA target characteristic is unreadable") }
+                targetQuery = target
+                lastActivity = now
+                peripheral.readValue(for: target)
+                return
+            }
+            guard !options.readsTargetOnly else { fail("legacy firmware has no OTA target characteristic") }
+            targetChecked = true
+            log("OTA_TARGET unavailable on legacy firmware; board will validate package")
+        }
+        beginConnection(peripheral, first: first)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard peer === peripheral, targetQuery === characteristic,
+              case .opening(let first) = transfer.phase else { return }
+        if let error {
+            if isLinkFailure(error) {
+                if peripheral.state != .disconnected { central.cancelPeripheralConnection(peripheral) }
+                return
+            }
+            fail("OTA target read \(error)")
+        }
+        guard let bytes = characteristic.value, let info = DpTargetInfo(bytes) else { fail("invalid OTA target status") }
+        targetQuery = nil
+        targetChecked = true
+        log("OTA_TARGET \(info.label)")
+        if options.readsTargetOnly {
+            if case .verifyInstalled(let expected) = options.mode {
+                guard info == expected else { fail("installed image mismatch expected \(expected.label)") }
+                log("INSTALLED_OK deviceID=\(options.deviceID.hex) \(info.label)")
+            }
+            central.cancelPeripheralConnection(peripheral)
+            exit(0)
+        }
+        if let proof, let reason = info.rejection(for: proof) { fail("package mismatch: \(reason)") }
+        beginConnection(peripheral, first: first)
+    }
+
+    private func beginConnection(_ peripheral: CBPeripheral, first: Request) {
         let withResponse = peripheral.maximumWriteValueLength(for: .withResponse)
         let withoutResponse = peripheral.maximumWriteValueLength(for: .withoutResponse)
         chunk = payloadSize(withResponse: withResponse, withoutResponse: withoutResponse, cap: options.cap)
         guard chunk > 0, withResponse >= 13 else { fail("ATT MTU is too small") }
         log("WRITE_LIMIT withResponse=\(withResponse) withoutResponse=\(withoutResponse) data=\(chunk)")
+        if sendProofFragment() { return }
+        sendFirst(first)
+    }
+
+    private func sendProofFragment() -> Bool {
+        guard let value = proof?.nextFragment(), let peer, let channel else { return false }
+        lastActivity = now
+        peer.writeValue(value, for: channel, type: .withResponse)
+        return true
+    }
+
+    private func sendFirst(_ first: Request) {
         switch first {
         case .begin: send(.begin, Data([1]) + manifest)
         case .resume(let offset): sendResume(offset)
@@ -417,7 +635,20 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor value: CBCharacteristic, error: Error?) {
-        guard peer === peripheral, channel === value, let pending = transfer.pendingWrite else { return }
+        guard peer === peripheral, channel === value else { return }
+        if case .opening(let first) = transfer.phase, let signed = proof {
+            if let error {
+                if isLinkFailure(error) {
+                    if peripheral.state != .disconnected { central.cancelPeripheralConnection(peripheral) }
+                    return
+                }
+                fail("release proof rejected: \(error)")
+            }
+            lastActivity = now
+            if !sendProofFragment() && signed.pass == .replay { sendFirst(first) }
+            return
+        }
+        guard let pending = transfer.pendingWrite else { return }
         if let error {
             let reason = "write \(pending) \(error)"
             switch writeFailure(error, for: pending, acknowledged: transfer.acknowledged) {
@@ -486,6 +717,23 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
 }
 
 #if BLE_OTA_TESTS
+
+private let fixtureImage = Data(0..<32)
+private var fixtureProof = Data("MFU1".utf8) + Data(repeating: 0, count: 132)
+fixtureProof.replaceSubrange(32..<40, with: le(32) + le(crc32(fixtureImage)))
+fixtureProof.replaceSubrange(40..<72, with: Data(SHA256.hash(data: fixtureImage)))
+precondition(ProofUpload(envelope: fixtureProof, image: Data(1..<33)) == nil)
+private var signed = ProofUpload(envelope: fixtureProof, image: fixtureImage)!
+precondition(signed.nextFragment()!.prefix(2) == Data([5, 0]))
+precondition(signed.disconnected() && signed.pass == .offer && signed.offset == 0)
+for offset in stride(from: 0, to: 136, by: 18) {
+    precondition(signed.nextFragment()!.prefix(2) == Data([5, UInt8(offset)]))
+}
+precondition(signed.offerSent && signed.nextFragment() == nil)
+precondition(signed.disconnected() && signed.pass == .replay && signed.offset == 0)
+precondition(signed.nextFragment()!.prefix(2) == Data([6, 0]))
+precondition(signed.disconnected() && signed.pass == .replay && signed.offset == 0)
+
 precondition(payloadSize(withResponse: 512, withoutResponse: 20, cap: 239) == 15)
 precondition(payloadSize(withResponse: 512, withoutResponse: 244, cap: 239) == 239)
 precondition(payloadSize(withResponse: 100, withoutResponse: 244, cap: 239) == 95)
@@ -499,8 +747,89 @@ private let board = DeviceID(hex: "00112233445566FE")!
 let boardAdvertisement = Data([0xff, 0xff, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0xfe])
 private let otherBoard = DeviceID(hex: "00112233445566ff")!
 precondition(board.hex == "00112233445566fe")
+precondition(Options(["FR29DP-O", "--inspect-target", "--device-id", board.hex]) != nil)
+precondition(Options(["FR29-XN01", "--inspect-target", "--device-id", board.hex]) == nil)
+precondition(Options(["FR29DP-O", "--inspect-target", "--device-id", board.hex, "--upload-only"]) == nil)
+
+private let selectionImage = Data([3, 1, 4])
+private func selectionProof(runtime: UInt8 = 1, role: UInt8 = 2, slot: UInt8 = 2,
+                            layout: UInt8 = 2, sequence: UInt32 = 18,
+                            hardware: String = "MoteFR8029DP-EV1") -> ProofUpload {
+    let envelope = Data("MFU1".utf8) + Data(hardware.utf8)
+        + Data([layout, 0, runtime, role, slot, 0, 0, 0])
+        + le(sequence) + le(UInt32(selectionImage.count)) + le(crc32(selectionImage))
+        + Data(SHA256.hash(data: selectionImage)) + Data(repeating: 0, count: 64)
+    return ProofUpload(envelope: envelope, image: selectionImage)!
+}
+
+private let activeA = Data([1, 2, 0, 1, 1, 1]) + le(17)
+private let activeB = Data([1, 2, 0, 2, 2, 2]) + le(17)
+private let bareA = DpTargetInfo(activeA)!
+private let freertosB = DpTargetInfo(activeB)!
+do {
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent("dp-target-\(UUID()).manifest")
+    defer { try? FileManager.default.removeItem(at: path) }
+    let body = Data(selectionProof().envelope.prefix(72))
+    try body.write(to: path)
+    let args = [dpName, "--verify-installed", path.path, "--device-id", board.hex]
+    precondition(Options(args) != nil, "the installed-image check must accept a DP candidate manifest")
+    if let options = Options(args), case .verifyInstalled(let expected) = options.mode {
+        precondition(options.readsTargetOnly && options.image.isEmpty && options.signedProof == nil)
+        precondition(DpTargetInfo(Data([1, 2, 0, 1, 2, 2]) + le(18)) == expected)
+        // Still on the previous release, or any field of the installed identity differs.
+        precondition(bareA != expected)
+        precondition(DpTargetInfo(Data([1, 2, 0, 1, 2, 2]) + le(17)) != expected)
+        for index in 1...5 where index != 2 {
+            var reported = Data([1, 2, 0, 1, 2, 2]) + le(18)
+            reported[index] = reported[index] == 1 ? 2 : 1
+            precondition(DpTargetInfo(reported) != nil && DpTargetInfo(reported) != expected)
+        }
+    } else {
+        preconditionFailure("expected a read-only installed-image check")
+    }
+    precondition(Options(["FR29-XN01"] + args.dropFirst()) == nil)
+    precondition(Options(args + ["--upload-only"]) == nil)
+    precondition(Options(Array(args.dropLast())) == nil)
+    let invalidFields: [(Int, UInt8)] = [(0, 0), (4, 0), (20, 0), (22, 3), (23, 3), (24, 3), (26, 1), (28, 0)]
+    for (index, value) in invalidFields {
+        var invalid = body
+        invalid[index] = value
+        try invalid.write(to: path)
+        precondition(Options(args) == nil, "invalid manifest byte \(index)")
+    }
+    try (body + Data(repeating: 0, count: 64)).write(to: path)
+    precondition(Options(args) == nil)
+}
+private let profileValues: [UInt8] = [1, 2]
+for runtime in profileValues {
+    for role in profileValues {
+        for slot in profileValues {
+            let proof = selectionProof(runtime: runtime, role: role, slot: slot)
+            let expected = DpTargetInfo(manifest: Data(proof.envelope.prefix(72)))
+            precondition(expected != nil)
+            precondition(DpTargetInfo(Data([1, 2, 0, runtime, role, slot]) + le(18)) == expected)
+        }
+    }
+}
+precondition(bareA.label == "layout=2 runtime=bare role=peripheral runningSlot=A targetSlot=B release=17")
+precondition(freertosB.label == "layout=2 runtime=freertos role=dual runningSlot=B targetSlot=A release=17")
+precondition(bareA.rejection(for: selectionProof()) == nil)
+precondition(bareA.rejection(for: selectionProof(role: 1)) == nil)
+precondition(freertosB.rejection(for: selectionProof(runtime: 2, role: 1, slot: 1)) == nil)
+precondition(freertosB.rejection(for: selectionProof(runtime: 2, role: 2, slot: 1)) == nil)
+precondition(bareA.rejection(for: selectionProof(runtime: 2)) == "runtime")
+precondition(bareA.rejection(for: selectionProof(slot: 1)) == "inactive slot")
+precondition(bareA.rejection(for: selectionProof(layout: 1)) == "layout")
+precondition(bareA.rejection(for: selectionProof(role: 3)) == "manifest fields")
+precondition(bareA.rejection(for: selectionProof(sequence: 17)) == "release sequence")
+precondition(bareA.rejection(for: selectionProof(sequence: 16)) == "release sequence")
+precondition(bareA.rejection(for: selectionProof(hardware: "MoteFR8029D0-EV1")) == "hardware class")
+precondition(DpTargetInfo(activeA.dropLast()) == nil)
+precondition(DpTargetInfo(Data([2]) + activeA.dropFirst()) == nil)
+precondition(DpTargetInfo(activeA.prefix(6) + le(0)) == nil)
 precondition(discoveryLabel(name: "FR26-MAIN", manufacturerData: nil) == "name=FR26-MAIN")
 precondition(discoveryLabel(name: "FR29-XN01", manufacturerData: boardAdvertisement) == "name=FR29-XN01 deviceID=00112233445566fe")
+precondition(discoveryLabel(name: "FR29DP-O", manufacturerData: boardAdvertisement) == "name=FR29DP-O deviceID=00112233445566fe")
 precondition(discoveryLabel(name: "FR29-RTOS", manufacturerData: nil) == nil)
 precondition(discoveryLabel(name: "unrelated", manufacturerData: boardAdvertisement) == nil)
 precondition(DeviceID(manufacturerData: boardAdvertisement) == board)
@@ -581,7 +910,9 @@ if args == ["--list"] {
 }
 guard let options = Options(args) else {
     log("Usage: ble_ota --list")
-    log("       ble_ota <advertised-name> <raw-image> --device-id <16 hex characters> [--max-data 1...239] [--disconnect-after bytes] [--hold-after-upload seconds] [--upload-only]")
+    log("       ble_ota FR29DP-O --inspect-target --device-id <16 hex characters>")
+    log("       ble_ota FR29DP-O --verify-installed <firmware.manifest> --device-id <16 hex characters>")
+    log("       ble_ota <advertised-name> <raw-image> --device-id <16 hex characters> [--max-data 1...239] [--disconnect-after bytes] [--signed-proof FILE] [--hold-after-upload seconds] [--upload-only]")
     exit(2)
 }
 private let transfer = Transfer(options)

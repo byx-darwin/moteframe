@@ -5,9 +5,9 @@ use moteframe_i2c::{
     controller::{Controller, ControllerError, SpecialAddressController},
 };
 
-use super::{MAX_PHASE_BYTES, TIMEOUT_US};
-
-const MAX_POLLS: u32 = 1_000_000;
+#[cfg(test)]
+use super::TIMEOUT_US;
+use super::{MAX_PHASE_BYTES, TransferBudget};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Register {
@@ -55,6 +55,7 @@ pub trait Bus {
 /// Synchronous master with one recovery state per controller.
 pub struct Engine<B> {
     bus: B,
+    transfer_budget: TransferBudget,
     recovery_required: bool,
     nack_release_error: Option<ControllerError>,
 }
@@ -69,14 +70,16 @@ impl<B> core::fmt::Debug for Engine<B> {
 
 struct Budget {
     start: u32,
+    timeout_us: u32,
     polls_left: u32,
 }
 
 impl Budget {
-    fn new(bus: &mut impl Bus) -> Self {
+    fn new(bus: &mut impl Bus, limits: TransferBudget) -> Self {
         Self {
             start: bus.now_us(),
-            polls_left: MAX_POLLS,
+            timeout_us: limits.timeout_us,
+            polls_left: limits.polls,
         }
     }
 
@@ -86,7 +89,7 @@ impl Budget {
         }
         self.polls_left -= 1;
         let now = bus.now_us();
-        if now.wrapping_sub(self.start) >= TIMEOUT_US {
+        if now.wrapping_sub(self.start) >= self.timeout_us {
             return Err(ControllerError::Timeout);
         }
         Ok(now)
@@ -113,9 +116,41 @@ impl<B: Bus> Engine<B> {
         }
         Self {
             bus,
+            transfer_budget: TransferBudget::DEFAULT,
             recovery_required,
             nack_release_error: None,
         }
+    }
+
+    /// Apply the selected budget to subsequent transactions. This does not
+    /// clear a recovery requirement or shorten explicit bus recovery.
+    pub fn set_transfer_budget(&mut self, budget: TransferBudget) {
+        self.transfer_budget = budget;
+    }
+
+    /// Attempt to clear the bus and re-enable the controller within one
+    /// deadline and poll budget. Schedule the fixed GPIO and reset cleanup
+    /// alongside these waits when sharing time with radio activity.
+    ///
+    /// # Errors
+    /// A failed attempt blocks transfers until recovery succeeds. The driver
+    /// leaves the pins released when the GPIO mux can be claimed and retains
+    /// any earlier NACK release error.
+    pub fn recover_with_budget(&mut self, limits: TransferBudget) -> Result<(), ControllerError> {
+        let mut budget = Budget::new(&mut self.bus, limits);
+        self.abort()?;
+        if let Err(error) = self.clear_bus(&mut budget) {
+            let _ = self.bus.select_gpio();
+            return Err(error);
+        }
+        self.bus.select_controller();
+        if let Err(error) = self.wait_idle(&mut budget) {
+            let _ = self.abort();
+            return Err(error);
+        }
+        self.recovery_required = false;
+        self.nack_release_error = None;
+        Ok(())
     }
 
     /// True when the pin handoff or a transfer failed and recovery is required.
@@ -182,7 +217,7 @@ impl<B: Bus> Engine<B> {
         if self.recovery_required {
             return Err(ControllerError::RecoveryRequired);
         }
-        let mut budget = Budget::new(&mut self.bus);
+        let mut budget = Budget::new(&mut self.bus, self.transfer_budget);
         let result = self.transact(address, first, read_after_write, &mut budget);
         if matches!(
             result,
@@ -369,20 +404,7 @@ impl<B: Bus> Controller for Engine<B> {
     }
 
     fn recover(&mut self) -> Result<(), ControllerError> {
-        self.abort()?;
-        let mut budget = Budget::new(&mut self.bus);
-        if let Err(error) = self.clear_bus(&mut budget) {
-            let _ = self.bus.select_gpio();
-            return Err(error);
-        }
-        self.bus.select_controller();
-        if let Err(error) = self.wait_idle(&mut budget) {
-            let _ = self.abort();
-            return Err(error);
-        }
-        self.recovery_required = false;
-        self.nack_release_error = None;
-        Ok(())
+        self.recover_with_budget(TransferBudget::DEFAULT)
     }
 }
 

@@ -2,6 +2,8 @@
 
 MoteFrame 的目标是让同一套采集、配置保存和 BLE 应用可以适配不同厂商的主控。产品固件选择运行方式和功能，开发板描述实际接线，芯片后端提供硬件操作。FR8029D 已按下图装配 MIC1、QSPI 和射频驱动。
 
+FR8029DP 的新增工作按显示平台和 BLE 主模式分别规划，见 [FR8029DP 显示平台开发方案](fr8029dp-display-platform.md)。
+
 ```mermaid
 flowchart TD
     App["产品固件：采集、配置、BLE、升级、可选 UI"]

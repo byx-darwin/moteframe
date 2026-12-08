@@ -2,7 +2,8 @@
 extend-exclude = ["target", ".git", "Cargo.lock", "LICENSE-*", "crates/*/LICENSE-*"]
 
 [default]
-extend-ignore-re = ['0x[0-9a-fA-F_]+', '[0-9a-f]{40,64}', '[0-9][A-Fa-f0-9]{7}']
+# FR8029DP acceptance run names end in an eight-character generated identifier.
+extend-ignore-re = ['0x[0-9a-fA-F_]+', '[0-9a-f]{40,64}', '[0-9][A-Fa-f0-9]{7}', '\bfr29dp-[a-z0-9-]+\.[A-Za-z0-9]{8}\b']
 
 [default.extend-words]
 # Stable configuration identifiers and the NOR Write Enable Latch abbreviation.

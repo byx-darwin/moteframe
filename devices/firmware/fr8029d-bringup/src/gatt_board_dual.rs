@@ -9,6 +9,7 @@ use core::{
     sync::atomic::{AtomicU32, Ordering},
 };
 use embassy_time::{Duration, Timer};
+#[cfg(not(feature = "ble-dual-role-signed"))]
 use fr8029d_bringup::ota_roles::ab::AbMaintenance;
 use fr8029d_bringup::{
     gatt_runner::{GattIdentity, GattReport, GattRunError, Resources},
@@ -51,12 +52,19 @@ pub(super) async fn run<B: LinkBackend<Error = u32>>(
     // SAFETY: Startup verified VTOR. This executor exclusively owns QSPI
     // and the SlotFlash adapter only runs it in a reserved radio window.
     let flash = RefCell::new(unsafe { SlotFlash::new(running) });
+    #[cfg(not(feature = "ble-dual-role-signed"))]
     let ota = AbMaintenance::new(
         &flash,
         running,
         *include_bytes!(concat!(env!("OUT_DIR"), "/ota-manifest.bin")),
         &policy,
     );
+    #[cfg(feature = "ble-dual-role-signed")]
+    let Ok(key) = super::ota_board::release_key() else {
+        return GattRunError::Profile;
+    };
+    #[cfg(feature = "ble-dual-role-signed")]
+    let ota = super::ota_board::signed_receiver(&flash, running, &key, &policy);
     let mut app = pin!(run_dual_role(
         &hci, resources, identity, &control, &central, &ota, report
     ));

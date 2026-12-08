@@ -4,6 +4,7 @@ members = [
     "chips/freqchip/fr802x/common",
     "chips/freqchip/fr802x/fr8026d",
     "chips/freqchip/fr802x/fr8029d",
+    "chips/freqchip/fr802x/fr8029dp",
     "crates/ble-controller",
     "crates/ble-host-trouble",
     "crates/moteframe-bd1866",

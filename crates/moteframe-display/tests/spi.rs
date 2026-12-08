@@ -4,8 +4,11 @@
 
 //! GPIO/SPI boundary cleanup, without a simulated BLE controller.
 use moteframe_core::{DisplayBus, OutputPin, SpiWrite};
-use moteframe_display::{SpiError, SpiPanelBus};
-use std::{cell::RefCell, rc::Rc};
+use moteframe_display::{GuardedSpiError, GuardedSpiPanelBus, SpiError, SpiPanelBus};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 #[derive(Debug)]
 struct Pin(Rc<RefCell<Vec<bool>>>);
@@ -64,4 +67,69 @@ fn test_should_send_command_then_parameters_and_data_with_correct_dc() {
     assert_eq!(spi.bytes, vec![0x3a, 5, 0xf8, 0]);
     assert_eq!(*cs.borrow(), vec![false, true, false, true]);
     assert_eq!(*dc.borrow(), vec![false, true, true]);
+}
+
+#[derive(Debug)]
+struct Select {
+    pins: Pin,
+    fail_release: Rc<Cell<bool>>,
+}
+
+impl OutputPin for Select {
+    type Error = ();
+    fn set_level(&mut self, high: bool) -> Result<(), Self::Error> {
+        self.pins.set_level(high)?;
+        if high && self.fail_release.get() {
+            return Err(());
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_failed_release_blocks_further_commands_and_pixels_until_recovery() {
+    for fail_transfer in [false, true] {
+        let cs = Rc::new(RefCell::new(Vec::new()));
+        let dc = Rc::new(RefCell::new(Vec::new()));
+        let fail_release = Rc::new(Cell::new(true));
+        let mut bus = GuardedSpiPanelBus::new(
+            Spi {
+                fail: fail_transfer,
+                bytes: vec![],
+            },
+            Select {
+                pins: Pin(cs.clone()),
+                fail_release: fail_release.clone(),
+            },
+            Pin(dc.clone()),
+        );
+        let first = bus.command(0x11, &[]);
+        assert_eq!(
+            first,
+            if fail_transfer {
+                Err(GuardedSpiError::Transfer(SpiError::Spi("spi")))
+            } else {
+                Err(GuardedSpiError::Transfer(SpiError::Select(())))
+            }
+        );
+        fail_release.set(false);
+        assert_eq!(
+            bus.pixels(&[0xf8, 0]),
+            Err(GuardedSpiError::RecoveryRequired)
+        );
+        assert_eq!(
+            bus.command(0x29, &[]),
+            Err(GuardedSpiError::RecoveryRequired)
+        );
+        assert_eq!(*cs.borrow(), vec![false, true]);
+        assert_eq!(*dc.borrow(), vec![false]);
+
+        let (mut spi, mut select, dc) = bus.into_parts();
+        assert_eq!(spi.bytes, if fail_transfer { vec![] } else { vec![0x11] });
+        spi.fail = false;
+        assert_eq!(select.set_level(true), Ok(()));
+        let mut recovered = GuardedSpiPanelBus::new(spi, select, dc);
+        assert_eq!(recovered.command(0x01, &[]), Ok(()));
+        assert_eq!(recovered.pixels(&[0xf8, 0]), Ok(()));
+    }
 }

@@ -1,0 +1,23 @@
+[package]
+name = "fr8029dp-product-link"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+license = "Apache-2.0"
+
+[features]
+signed-ota = ["fr8029dp-bringup/ble-ota-unit-start"]
+peripheral = ["signed-ota", "fr8029dp-bringup/ble-gatt-peripheral"]
+dual = ["signed-ota", "fr8029dp-bringup/ble-gatt-dual"]
+freertos = ["fr8029dp-bringup/freertos"]
+
+[target.'cfg(target_os = "none")'.dependencies]
+fr8029dp-bringup = { path = "../..", default-features = false }
+
+[[bin]]
+name = "fr8029dp-product-link"
+path = "src/main.rs"
+required-features = ["signed-ota"]
+test = false
+bench = false

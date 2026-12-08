@@ -1,119 +1,114 @@
-//! FR802x PWM_4 waveform and the PA4 alternate-function route.
+//! PWM4 configuration for a board-controlled backlight and existing fixed waveforms.
 
-use crate::gpio;
-use core::ptr::{read_volatile, write_volatile};
+use core::num::NonZeroU32;
 
-const PORT_A: usize = 0xe005_2000;
-const APB0_SELECT: usize = 0xe005_3018;
-const APB0_DIVIDER: usize = 0xe005_301c;
-const APB0_GATES: usize = 0xe005_3024;
+#[cfg(target_arch = "arm")]
+mod hardware;
+#[cfg(target_arch = "arm")]
+pub use hardware::{
+    Backlight, BacklightError, initialize_channel4, initialize_pa4, set_channel4, set_pa4,
+};
 
-const PWM: usize = 0x5006_0000;
-const OUTPUT_ENABLE: usize = PWM + 0x04;
-const CHANNEL_ENABLE: usize = PWM + 0x08;
-const GROUP1_CHANNEL0_RISE: usize = PWM + 0x30;
-const GROUP1_CHANNEL0_FALL: usize = PWM + 0x34;
-const OUTPUT_SELECT: usize = PWM + 0x90;
-const UPDATE: usize = PWM + 0xe4;
-const OUTPUT_CONTROL: usize = PWM + 0xf8;
-const COUNTER_ENABLE: usize = PWM + 0xfc;
-const GROUP1_PRESCALE: usize = PWM + 0x108;
-const GROUP1_PERIOD: usize = PWM + 0x10c;
+const SOURCE_HZ: u32 = 24_000_000;
+const MAX_PERIOD_TICKS: u32 = 1 << 16;
+const MIN_PERIOD_TICKS: u32 = 256;
 
-const PA4: u8 = 4;
-const CHANNEL: u32 = 1 << 4;
-const GROUP: u32 = 1 << 1;
-const PERIOD_TICKS: u32 = 24_000_000 / 2_000;
-
-fn read(address: usize) -> u32 {
-    // SAFETY: All callers provide aligned FR802x clock, pad or PWM registers.
-    unsafe { read_volatile(address as *const u32) }
+/// Electrical level that turns the board's backlight on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActiveLevel {
+    /// A high level lights the panel.
+    High,
+    /// A low level lights the panel.
+    Low,
 }
 
-fn write(address: usize, value: u32) {
-    // SAFETY: All callers provide aligned writable FR802x clock, pad or PWM registers.
-    unsafe { write_volatile(address as *mut u32, value) };
+/// PWM timing for a backlight using the 24 MHz peripheral source.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BacklightConfig {
+    prescale: u32,
+    period: u32,
+    active: ActiveLevel,
 }
 
-fn update(address: usize, clear: u32, set: u32) {
-    write(address, (read(address) & !clear) | set);
-}
-
-/// Configure PA4 for a muted, active-high 2 kHz output on PWM group 1 channel 0.
-///
-/// # Safety
-/// Use on the matching FR802x register map with a 24 MHz crystal.
-/// This foreground must own PA4, PWM group 1 and the PWM clock source and
-/// divider. Serialize access to the clock, pads and other shared registers.
-pub unsafe fn initialize_pa4() {
-    // SAFETY: The configured board reserves PA4, whose inactive level is low.
-    unsafe { gpio::configure_output(PA4, false) };
-    configure_channel4();
-
-    update(PORT_A + 8, 0, 1 << PA4);
-    update(PORT_A + 0x1c, 15 << (PA4 * 4), 5 << (PA4 * 4));
-}
-
-/// Configure a muted active-high 2 kHz PWM_4 waveform without touching a pad.
-///
-/// # Safety
-/// Own PWM group 1, the PWM_4 output, the shared clock source and divider.
-/// The board must supply a 24 MHz crystal, serialize shared register changes
-/// and keep its output pad inactive until initialization is complete.
-pub unsafe fn initialize_channel4() {
-    update(0xe005_300c, 0, 1 << 6); // enable APB0 before the PWM leaf clock
-    configure_channel4();
-}
-
-#[inline]
-fn configure_channel4() {
-    update(APB0_SELECT, 3 << 10, 0);
-    update(APB0_DIVIDER, 15 << 20, 0);
-    update(APB0_GATES, 0, 1 << 7);
-
-    // Disable output immediately. Keep the channel's default level low and
-    // configure the waveform before routing the peripheral to the pin.
-    update(OUTPUT_ENABLE, CHANNEL << 16, CHANNEL);
-    update(COUNTER_ENABLE, GROUP, 0);
-    update(UPDATE, GROUP, 0);
-    update(OUTPUT_SELECT, CHANNEL, 0);
-    update(OUTPUT_CONTROL, CHANNEL | (CHANNEL << 16), 0);
-    write(GROUP1_PRESCALE, 0);
-    write(GROUP1_PERIOD, PERIOD_TICKS - 1);
-    write(GROUP1_CHANNEL0_RISE, 0);
-    write(GROUP1_CHANNEL0_FALL, PERIOD_TICKS / 2);
-    update(UPDATE, 0, GROUP);
-    update(CHANNEL_ENABLE, 0, CHANNEL);
-}
-
-/// Enable or mute the configured PWM_4 output. This performs no polling.
-///
-/// # Safety
-/// The same foreground must have called [`initialize_pa4`] and must still own
-/// the output, group 1 and its PWM clock. Hold the shared register ownership
-/// for the duration of the call.
-#[inline]
-pub unsafe fn set_pa4(enabled: bool) {
-    // SAFETY: The board owns the initialized waveform and its output pad.
-    unsafe { set_channel4(enabled) };
-}
-
-/// Enable or mute the initialized PWM_4 waveform.
-///
-/// # Safety
-/// Own the configured PWM_4 channel and group, keep its clock enabled and
-/// serialize changes to shared PWM registers.
-#[inline]
-pub unsafe fn set_channel4(enabled: bool) {
-    let output = read(OUTPUT_ENABLE);
-    if (output & CHANNEL == 0) == enabled {
-        return;
+impl BacklightConfig {
+    /// Choose a carrier at or below the limit with at least 256 ticks per period.
+    /// Call with the limit of the panel's external backlight circuit.
+    #[must_use]
+    pub const fn new(limit_hz: NonZeroU32, active: ActiveLevel) -> Self {
+        let ticks = SOURCE_HZ.div_ceil(limit_hz.get());
+        let ticks = if ticks < MIN_PERIOD_TICKS {
+            MIN_PERIOD_TICKS
+        } else {
+            ticks
+        };
+        let divisor = ticks.div_ceil(MAX_PERIOD_TICKS);
+        Self {
+            prescale: divisor - 1,
+            period: ticks.div_ceil(divisor) - 1,
+            active,
+        }
     }
-    if enabled {
-        update(COUNTER_ENABLE, 0, GROUP);
-        write(OUTPUT_ENABLE, output & !CHANNEL);
-    } else {
-        write(OUTPUT_ENABLE, output | CHANNEL);
-        update(COUNTER_ENABLE, GROUP, 0);
+
+    /// Actual carrier frequency in hertz, rounded up.
+    #[must_use]
+    pub const fn frequency_hz(self) -> u32 {
+        SOURCE_HZ.div_ceil((self.prescale + 1) * (self.period + 1))
+    }
+
+    #[cfg(any(target_arch = "arm", test))]
+    const fn drive(self, level: u8) -> Drive {
+        let active_high = matches!(self.active, ActiveLevel::High);
+        match level {
+            0 => Drive::Static(!active_high),
+            255 => Drive::Static(active_high),
+            level => {
+                let ticks = self.period + 1;
+                let active_ticks = (ticks * level as u32).div_ceil(255);
+                Drive::FallingEdge(if active_high {
+                    active_ticks
+                } else {
+                    ticks - active_ticks
+                })
+            }
+        }
+    }
+}
+
+#[cfg(any(target_arch = "arm", test))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Drive {
+    Static(bool),
+    FallingEdge(u32),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ActiveLevel, BacklightConfig, Drive};
+    use core::num::NonZeroU32;
+
+    #[test]
+    fn backlight_endpoints_are_static_at_either_polarity() {
+        let limit = NonZeroU32::new(2_000).unwrap();
+        let high = BacklightConfig::new(limit, ActiveLevel::High);
+        let low = BacklightConfig::new(limit, ActiveLevel::Low);
+        assert_eq!(high.drive(0), Drive::Static(false));
+        assert_eq!(high.drive(255), Drive::Static(true));
+        assert_eq!(low.drive(0), Drive::Static(true));
+        assert_eq!(low.drive(255), Drive::Static(false));
+        assert_eq!(high.drive(1), Drive::FallingEdge(48));
+        assert_eq!(high.drive(128), Drive::FallingEdge(6_024));
+        assert_eq!(low.drive(128), Drive::FallingEdge(5_976));
+        assert_eq!(low.drive(254), Drive::FallingEdge(47));
+    }
+
+    #[test]
+    fn backlight_frequency_keeps_enough_ticks_and_never_overshoots() {
+        let fast = BacklightConfig::new(NonZeroU32::MAX, ActiveLevel::High);
+        assert_eq!(fast.frequency_hz(), 93_750);
+        assert_eq!(fast.drive(254), Drive::FallingEdge(255));
+        let slow = BacklightConfig::new(NonZeroU32::MIN, ActiveLevel::High);
+        assert_eq!(slow.frequency_hz(), 1);
+        assert!(slow.prescale > 0 && slow.period <= u32::from(u16::MAX));
+        assert!(matches!(slow.drive(128), Drive::FallingEdge(edge) if edge > 32_000));
     }
 }

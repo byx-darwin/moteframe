@@ -176,6 +176,38 @@ class BoundaryTests(unittest.TestCase):
         ]
         self.assertEqual(len(BOUNDARY.validate_tracked(rejected)), len(rejected))
 
+    def test_fr8029dp_public_sources_exclude_product_inputs_and_debug_dumps(self):
+        approved = [
+            "docs/architecture/fr8029dp-display-platform.md",
+            "devices/scripts/ble_peripheral.swift",
+            "devices/chips/freqchip/fr802x/fr8029dp/Cargo.toml",
+            "devices/chips/freqchip/fr802x/fr8029dp/src/lib.rs",
+            "devices/chips/freqchip/fr802x/fr8029dp/src/board_resources.rs",
+            "devices/chips/freqchip/fr802x/fr8029dp/src/spi0_panel.rs",
+            "devices/chips/freqchip/fr802x/fr8029dp/src/pwm_backlight.rs",
+            "devices/chips/freqchip/fr802x/common/src/pwm/hardware.rs",
+            "devices/chips/freqchip/fr802x/fr8029dp/tests/board_resources.rs",
+            "devices/chips/freqchip/fr802x/common/src/spi.rs",
+            "devices/chips/freqchip/fr802x/common/src/spi/engine.rs",
+            "devices/chips/freqchip/fr802x/common/src/spi/hardware.rs",
+            "devices/chips/freqchip/fr802x/common/src/spi/tests.rs",
+            "devices/chips/freqchip/fr802x/fr8029dp/src/psram.rs",
+            "devices/chips/freqchip/fr802x/fr8029dp/src/psram/qspi1.rs",
+            "devices/chips/freqchip/fr802x/fr8029dp/tests/psram.rs",
+            "devices/firmware/fr8029dp-bringup/src/main.rs",
+        ]
+        for path in approved:
+            self.write(path, "public input")
+        self.assertEqual(BOUNDARY.validate_files(self.root), [])
+
+        unreviewed = [
+            "docs/architecture/product-pinout.xlsx",
+            "devices/chips/freqchip/fr802x/fr8029dp/src/vendor.c",
+            "devices/chips/freqchip/fr802x/fr8029dp/captures/flash.bin",
+            "devices/firmware/fr8029dp-bringup/captures/flash.bin",
+        ]
+        self.assertEqual(len(BOUNDARY.validate_tracked(unreviewed)), len(unreviewed))
+
     def test_fr8026d_offline_source_excludes_private_evidence_and_images(self):
         self.assertEqual(BOUNDARY.validate_tracked([
             "devices/chips/freqchip/fr802x/fr8026d/src/lib.rs",
@@ -253,6 +285,14 @@ class BoundaryTests(unittest.TestCase):
     def test_should_reject_product_directories(self):
         self.write("boards/product/src/lib.rs", "// private board\n")
         self.assertTrue(any("outside portable scope" in e for e in BOUNDARY.validate_files(self.root)))
+
+    def test_only_reviewed_cortex_m_assembly_is_allowed(self):
+        self.write("devices/runtimes/cortex-m/compact_memory.s", ".thumb\n")
+        self.assertEqual(BOUNDARY.validate_files(self.root), [])
+        self.write("devices/runtimes/cortex-m/private.s", ".thumb\n")
+        self.assertEqual(BOUNDARY.validate_files(self.root), [
+            "outside portable scope: devices/runtimes/cortex-m/private.s",
+        ])
 
     def test_should_reject_binary_resources_even_inside_an_allowed_directory(self):
         self.write("crates/moteframe-core/src/resource.bin", "private resource")

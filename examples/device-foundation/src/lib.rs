@@ -10,6 +10,8 @@
 pub mod model;
 /// Bounded scheduling and retained queue state.
 pub mod services;
+/// Optional timing instrumentation for a link adapter.
+pub mod timing;
 pub use services::{EnqueueError, Link, Resolution, Sample, Services, Snapshot, TxState, TxToken};
 
 /// Real UI pixel array length owned by this consumer.

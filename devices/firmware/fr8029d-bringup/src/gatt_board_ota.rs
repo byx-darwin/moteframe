@@ -2,6 +2,10 @@
 
 use crate::gatt_board_wake as wake;
 use ble_host_trouble::{HostPacketPool, host::prelude::Connection};
+#[cfg(feature = "ble-signed-release")]
+use core::cell::RefCell;
+#[cfg(feature = "ble-peripheral-signed")]
+use core::sync::atomic::{AtomicU32, Ordering};
 use core::{
     cell::Cell,
     task::{Context, Poll},
@@ -11,6 +15,10 @@ use fr8029d_bringup::{
     ota_roles::ab::MaintenancePolicy,
     wake::{OtaWindowAction, RadioDeadline, next_delay_us, ota_window_action},
 };
+#[cfg(feature = "ble-signed-release")]
+use fr8029d_bringup::{ota_ab_flash::SlotFlash, ota_roles::ab::AbMaintenance};
+#[cfg(feature = "ble-signed-release")]
+use p256::ecdsa::VerifyingKey;
 
 pub(super) struct BenchPolicy<F> {
     maintenance_armed: F,
@@ -65,4 +73,66 @@ pub(super) const fn active_slot() -> Slot {
     } else {
         Slot::B
     }
+}
+
+#[cfg(feature = "ble-signed-release")]
+pub(super) fn release_key() -> Result<VerifyingKey, p256::ecdsa::Error> {
+    VerifyingKey::from_sec1_bytes(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/release-key.sec1"
+    )))
+}
+
+#[cfg(feature = "ble-signed-release")]
+pub(super) fn signed_receiver<'a, P: MaintenancePolicy>(
+    flash: &'a RefCell<SlotFlash>,
+    running: Slot,
+    key: &'a VerifyingKey,
+    policy: &'a P,
+) -> AbMaintenance<'a, SlotFlash, P> {
+    AbMaintenance::new_signed(
+        flash,
+        running,
+        *include_bytes!(concat!(env!("OUT_DIR"), "/release-class.bin")),
+        if cfg!(feature = "ble-gatt-freertos") {
+            moteframe_ota::release::Runtime::FreeRtos
+        } else {
+            moteframe_ota::release::Runtime::BareMetal
+        },
+        u32::from_le_bytes(*include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/release-sequence.bin"
+        ))),
+        key,
+        policy,
+    )
+}
+
+// SWD bench authorization for Peripheral-only images. Set to 1 to enable
+// writes and back to 0 to revoke. Each reset starts disarmed.
+#[cfg(feature = "ble-peripheral-signed")]
+#[unsafe(no_mangle)]
+static FR29_OTA_ARM: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(feature = "ble-peripheral-signed")]
+pub(super) async fn run_peripheral<B: ble_controller::LinkBackend<Error = u32>>(
+    backend: B,
+    resources: &mut fr8029d_bringup::gatt_runner::Resources,
+    identity: fr8029d_bringup::gatt_runner::GattIdentity,
+    report: impl FnMut(fr8029d_bringup::gatt_runner::GattReport),
+) -> fr8029d_bringup::gatt_runner::GattRunError<u32> {
+    use ble_controller::{Controller, HciController};
+    use fr8029d_bringup::gatt_runner::{GattRunError, run_peripheral_maintenance};
+
+    let Ok(key) = release_key() else {
+        return GattRunError::Profile;
+    };
+    let running = active_slot();
+    // SAFETY: Startup checked VTOR. This foreground is the sole QSPI writer
+    // and the maintenance policy gates operations on the radio deadline.
+    let flash = RefCell::new(unsafe { SlotFlash::new(running) });
+    let policy = BenchPolicy::new(|| FR29_OTA_ARM.load(Ordering::Acquire) == 1);
+    let ota = signed_receiver(&flash, running, &key, &policy);
+    let hci = HciController::new_with_external_wake(Controller::new(backend, identity.version));
+    run_peripheral_maintenance(&hci, resources, identity, report, &ota).await
 }

@@ -28,7 +28,7 @@
   firmware has its own manifest under `devices/firmware/`. For shared changes,
   build each affected firmware and its applicable bare-metal and FreeRTOS profiles.
 - Run `make supply-chain` for dependency changes. It audits the root, device
-  workspace and both independent firmware manifests using their locked graphs.
+  workspace and each independent firmware manifest using their locked graphs.
   Fetch their dependencies and the advisory database before working offline.
   Run `make hooks` before an explicitly authorized commit.
 - Never stage, commit, push, publish, create a release, or operate hardware

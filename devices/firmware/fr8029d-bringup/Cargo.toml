@@ -9,6 +9,7 @@ license = "Apache-2.0"
 [workspace]
 
 [dependencies]
+p256 = { version = "=0.14.0", optional = true, default-features = false, features = ["ecdsa"] }
 fr8026d-bringup = { path = "../fr8026d-bringup", version = "=0.1.0", optional = true, default-features = false }
 fr8026d-chip = { path = "../../chips/freqchip/fr802x/fr8026d", version = "=0.1.0", optional = true, default-features = false }
 moteframe-ota = { path = "../../crates/moteframe-ota", version = "=0.1.0", optional = true, features = ["sha256"] }
@@ -47,6 +48,7 @@ fr8026d-radio = ["ble-gatt-board", "ble-gatt-event-driven", "fr8026d-backend", "
 ota-v1 = ["dep:sha2", "dep:moteframe-ota"]
 wearable-product-ota = ["ota-v1", "dep:moteframe-wearable-protocol"]
 ota-ab = ["ota-v1", "boot-supervisor"]
+ota-release-auth = ["ota-ab", "moteframe-ota/release-auth", "dep:p256"]
 ble-gatt-ota = ["ota-v1", "sha2/force-soft-compact", "qspi-config", "ble-gatt-xip-compact", "ble-gatt-event-driven"]
 ble-gatt-ota-ab = ["ota-ab", "ble-gatt-xip-compact", "ble-gatt-event-driven"]
 ble-ota-role-switch = ["ota-ab", "ble-controller/central", "moteframe-ota/maintenance-status"]
@@ -54,6 +56,9 @@ ble-ab-maintenance = ["ota-ab", "ble-gatt-profile", "ble-host-trouble/peripheral
 ble-dual-role-runner = ["ble-ota-role-switch", "ble-ab-maintenance", "ble-host-trouble/dual-role"]
 ble-peripheral = ["ble-gatt-ota-ab", "ble-gatt-1m-only"]
 ble-dual-role = ["ble-dual-role-runner", "ble-central-board", "ble-gatt-ota-ab", "ble-gatt-1m-only"]
+ble-peripheral-signed = ["ble-peripheral", "ble-signed-release"]
+ble-dual-role-signed = ["ble-dual-role", "ble-signed-release"]
+ble-signed-release = ["ble-ab-maintenance", "ota-release-auth"]
 boot-supervisor = ["dep:sha2", "dep:moteframe-ota", "fr8029d-chip/boot-watchdog", "fr8029d-chip/qspi"]
 boot-slot-a = ["boot-supervisor", "ble-gatt-xip", "ble-gatt-event-driven"]
 boot-slot-b = ["boot-supervisor", "ble-gatt-xip", "ble-gatt-event-driven"]

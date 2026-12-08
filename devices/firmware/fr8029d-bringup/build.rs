@@ -73,6 +73,12 @@ compile_error!("Select the FR8029D short-packet board backend for ble-central-bo
 ))]
 compile_error!("Select one BLE role profile per firmware image");
 
+#[cfg(all(
+    feature = "ble-signed-release",
+    not(any(feature = "ble-peripheral-signed", feature = "ble-dual-role-signed"))
+))]
+compile_error!("Select ble-peripheral-signed or ble-dual-role-signed");
+
 use std::{
     env,
     error::Error,
@@ -302,6 +308,9 @@ fn build_freertos(manifest_dir: &Path) -> Result<(), Box<dyn Error>> {
             )
             .with_extension("o");
         let mut command = Command::new(&clang);
+        if cfg!(feature = "ble-signed-release") {
+            command.arg("-DFR29_SIGNED_RELEASE=1");
+        }
         if cfg!(feature = "ble-dual-role") {
             command.arg("-DFR29_DUAL_ROLE=1");
         }
@@ -396,7 +405,10 @@ fn freertos_kernel(manifest_dir: &Path) -> Result<PathBuf, Box<dyn Error>> {
 #[cfg(feature = "ble-gatt-ota-ab")]
 #[path = "build/ota_identity.rs"]
 mod ota_identity;
-#[cfg(any(feature = "ble-gatt-ota", feature = "ble-gatt-ota-ab"))]
+#[cfg(any(
+    feature = "ble-gatt-ota",
+    all(feature = "ble-gatt-ota-ab", not(feature = "ble-signed-release"))
+))]
 #[path = "src/ota_policy.rs"]
 mod ota_policy;
 
@@ -420,6 +432,35 @@ fn pin_ab_image(manifest_dir: &Path) -> Result<(), Box<dyn Error>> {
         .ok()
         .and_then(|text| ota_identity::device_id(&text))
         .ok_or("FR29_OTA_DEVICE_ID requires 16 hex digits assigned to this board, excluding all zeros and all FF")?;
+    println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_ota_ab=1");
+    let out_dir = PathBuf::from(env::var("OUT_DIR")?);
+    #[cfg(not(feature = "ble-signed-release"))]
+    let manifest = pin_linked_target(manifest_dir)?;
+    #[cfg(feature = "ble-signed-release")]
+    let manifest = {
+        let _ = manifest_dir;
+        provision_release(&out_dir)?
+    };
+    let freertos = cfg!(feature = "ble-gatt-freertos");
+    let profile = [
+        u8::from(cfg!(feature = "boot-slot-b")),
+        u8::from(freertos),
+        u8::from(cfg!(feature = "ble-gatt-dle")),
+        u8::from(cfg!(feature = "ble-gatt-1m-only")),
+    ];
+    std::fs::write(
+        out_dir.join("ota-address.bin"),
+        ota_identity::random_address(device_id, &manifest, profile),
+    )?;
+    std::fs::write(
+        out_dir.join("ota-advertising.bin"),
+        ota_identity::advertisement(device_id, freertos),
+    )?;
+    Ok(())
+}
+
+#[cfg(all(feature = "ble-gatt-ota-ab", not(feature = "ble-signed-release")))]
+fn pin_linked_target(manifest_dir: &Path) -> Result<[u8; 40], Box<dyn Error>> {
     let path = std::fs::canonicalize(env::var("FR29_OTA_AB_ELF")?)?;
     println!("cargo:rerun-if-changed={}", path.display());
     for name in ["pack_boot_v2.py", "pack_probe.py", "gatt_notify_memory.py"] {
@@ -443,28 +484,61 @@ fn pin_ab_image(manifest_dir: &Path) -> Result<(), Box<dyn Error>> {
         )
         .into());
     }
-    println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_ota_ab=1");
-    let manifest = pin_manifest(&output.stdout)?;
-    let out_dir = PathBuf::from(env::var("OUT_DIR")?);
-    let freertos = cfg!(feature = "ble-gatt-freertos");
-    let profile = [
-        u8::from(cfg!(feature = "boot-slot-b")),
-        u8::from(freertos),
-        u8::from(cfg!(feature = "ble-gatt-dle")),
-        u8::from(cfg!(feature = "ble-gatt-1m-only")),
-    ];
-    std::fs::write(
-        out_dir.join("ota-address.bin"),
-        ota_identity::random_address(device_id, &manifest, profile),
-    )?;
-    std::fs::write(
-        out_dir.join("ota-advertising.bin"),
-        ota_identity::advertisement(device_id, freertos),
-    )?;
-    Ok(())
+    pin_manifest(&output.stdout)
 }
 
-#[cfg(any(feature = "ble-gatt-ota", feature = "ble-gatt-ota-ab"))]
+#[cfg(feature = "ble-signed-release")]
+fn provision_release(out_dir: &Path) -> Result<[u8; 40], Box<dyn Error>> {
+    use sha2::{Digest, Sha256};
+
+    for name in [
+        "FR29_RELEASE_PUBLIC_KEY",
+        "FR29_RELEASE_CLASS",
+        "FR29_RELEASE_SEQUENCE",
+    ] {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    let key_path = std::fs::canonicalize(env::var("FR29_RELEASE_PUBLIC_KEY")?)?;
+    println!("cargo:rerun-if-changed={}", key_path.display());
+    let key = std::fs::read(key_path)?;
+    if key.len() != 65 || key.first() != Some(&4) {
+        return Err("FR29_RELEASE_PUBLIC_KEY must be an uncompressed SEC1 P-256 public key".into());
+    }
+    let class = ota_identity::decode_id::<16>(&env::var("FR29_RELEASE_CLASS")?)
+        .ok_or("FR29_RELEASE_CLASS must contain 32 hex digits for a non-reserved class")?;
+    let sequence = env::var("FR29_RELEASE_SEQUENCE")?.parse::<u32>()?;
+    if sequence == 0 {
+        return Err("FR29_RELEASE_SEQUENCE must be greater than zero".into());
+    }
+    std::fs::write(out_dir.join("release-key.sec1"), &key)?;
+    std::fs::write(out_dir.join("release-class.bin"), class)?;
+    std::fs::write(out_dir.join("release-sequence.bin"), sequence.to_le_bytes())?;
+    println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_ota=1");
+    println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_signed_release=1");
+    println!("cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_release_sequence={sequence}");
+    for (index, word) in class.as_chunks::<4>().0.iter().enumerate() {
+        let value = u32::from_le_bytes(*word);
+        println!(
+            "cargo:rustc-link-arg-bin={BLE_BIN}=--defsym=__gatt_release_class_{index}={value}"
+        );
+    }
+
+    // Keep the signed reference separate from the pinned-digest probe's GATT identity.
+    let mut hash = Sha256::new();
+    hash.update(b"FR29 signed release");
+    hash.update(class);
+    hash.update(sequence.to_le_bytes());
+    hash.update([u8::from(cfg!(feature = "ble-dual-role"))]);
+    hash.update(&key);
+    let mut address_domain = [0; 40];
+    address_domain[..32].copy_from_slice(&hash.finalize());
+    Ok(address_domain)
+}
+
+#[cfg(any(
+    feature = "ble-gatt-ota",
+    all(feature = "ble-gatt-ota-ab", not(feature = "ble-signed-release"))
+))]
 fn pin_manifest(data: &[u8]) -> Result<[u8; 40], Box<dyn Error>> {
     let policy = ota_policy::manifest(data).ok_or("unrepresentable image length")?;
     std::fs::write(

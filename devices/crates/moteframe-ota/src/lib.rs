@@ -14,6 +14,8 @@ mod scan;
 pub use scan::{ImageScan, manifest};
 mod crc;
 pub mod journal;
+#[cfg(feature = "release-auth")]
+pub mod release;
 pub use crc::crc_update;
 
 /// Receiver rejection.
@@ -136,6 +138,13 @@ pub trait Install<M, const PAGE: usize> {
 
     /// Discard progress from a verification that stopped being polled.
     fn cancel_verification(&mut self) {}
+
+    /// Retain a newly verified proof for durable install metadata, if needed.
+    ///
+    /// The release receiver calls this once when binding that release, after
+    /// applying the board's signature policy and checking for an owned transfer.
+    #[cfg(feature = "release-auth")]
+    fn bind_release(&mut self, _release: release::ReleaseManifest, _proof: &release::Envelope) {}
 }
 
 impl<M: Medium, I: Install<M, PAGE>, const PAGE: usize, const RETRY: usize>

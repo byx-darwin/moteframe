@@ -1,0 +1,45 @@
+[package]
+name = "fr8029dp-chip"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = []
+psram = []
+gpio-output = ["dep:critical-section", "dep:moteframe-core"]
+spi-master = ["dep:critical-section", "dep:fr802x-common", "fr802x-common/spi-master"]
+pwm-backlight = ["dep:critical-section", "dep:fr802x-common", "fr802x-common/pwm"]
+i2c0 = ["dep:fr802x-common", "fr802x-common/i2c"]
+radio-scan = ["dep:fr802x-common", "fr802x-common/radio-scan", "fr802x-common/radio-registers"]
+radio-initiator = ["radio-scan", "fr802x-common/radio-initiator"]
+radio-peripheral = ["dep:fr802x-common", "fr802x-common/radio-peripheral"]
+boot-supervisor = ["qspi-ota", "fr802x-common/boot-watchdog"]
+qspi-ota = ["dep:fr802x-common", "fr802x-common/qspi"]
+boot-power-check = ["dep:fr802x-common", "fr802x-common/boot-power-check"]
+
+[dependencies]
+fr802x-common = { path = "../common", version = "=0.1.0", default-features = false, optional = true }
+
+[target.'cfg(target_arch = "arm")'.dependencies]
+critical-section = { workspace = true, optional = true }
+moteframe-core = { path = "../../../../../crates/moteframe-core", version = "=0.2.0", default-features = false, optional = true }
+
+[[test]]
+name = "psram"
+required-features = ["psram"]
+
+[lints.rust]
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+todo = "deny"
+dbg_macro = "deny"
+undocumented_unsafe_blocks = "deny"
+module_name_repetitions = "allow"

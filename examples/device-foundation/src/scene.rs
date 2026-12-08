@@ -3,7 +3,10 @@
 // See LICENSE and NOTICE for license and source attribution.
 
 //! Synthetic resource catalog and a stable, format-aware scene.
-use crate::{ASSET_BYTES, Snapshot, services::Damage};
+use crate::{
+    ASSET_BYTES, Snapshot,
+    services::{Damage, SceneDamage},
+};
 use core::num::NonZeroU32;
 use moteframe_assets::{AssetError, Mono8, Raster, Rgb565Be};
 use moteframe_core::{Dimensions, ReadAt};
@@ -19,6 +22,12 @@ use moteframe_ui::{
 };
 /// Fixed logical example geometry, independent of panel wiring.
 pub const SIZE: Dimensions = Dimensions::new(32, 16);
+const SELECTION_DIGITS: [[u8; 5]; 4] = [
+    [0b111, 0b101, 0b101, 0b101, 0b111],
+    [0b010, 0b110, 0b010, 0b010, 0b111],
+    [0b111, 0b001, 0b111, 0b100, 0b111],
+    [0b111, 0b001, 0b111, 0b001, 0b111],
+];
 /// Logical synthetic resource bytes; fixture storage has a four-byte prefix.
 pub const RESOURCE_LENGTH: u32 = 31;
 /// Immutable descriptors and identity; never owns a reader or loaded pixels.
@@ -79,17 +88,22 @@ impl RenderScratch {
 pub type SceneError<E> = AssetError<moteframe_storage::ReadError<E>>;
 /// One next-frame union; marker-only activity never reads resource pixels.
 pub(crate) fn damage_rect(d: Damage) -> Option<Rectangle> {
-    let (x, width) = match (d.full, d.rx, d.tx) {
-        (true, _, _) => (0, 32),
-        (false, true, true) => (1, 6),
-        (false, true, false) => (1, 2),
-        (false, false, true) => (5, 2),
-        _ => return None,
+    match d.scene {
+        SceneDamage::Full => return Some(Rectangle::new(Point::zero(), Size::new(32, 16))),
+        SceneDamage::Selection => {
+            // The bounding box covers both the digit and the selected swatch.
+            let height = if d.rx || d.tx { 13 } else { 10 };
+            return Some(Rectangle::new(Point::new(1, 2), Size::new(30, height)));
+        }
+        SceneDamage::None => {}
+    }
+    let (x, width) = match (d.rx, d.tx) {
+        (true, true) => (1, 6),
+        (true, false) => (1, 2),
+        (false, true) => (5, 2),
+        (false, false) => return None,
     };
-    Some(Rectangle::new(
-        Point::new(x, if d.full { 0 } else { 14 }),
-        Size::new(width, if d.full { 16 } else { 1 }),
-    ))
+    Some(Rectangle::new(Point::new(x, 14), Size::new(width, 1)))
 }
 /// Render a frozen snapshot into the current clip using real source-backed rasters.
 /// The physical source exposes a four-byte prefix; `ReadWindow` restricts all
@@ -148,8 +162,17 @@ pub fn render<R: ReadAt + ?Sized>(
                 .map(|(x, p)| Pixel(Point::new(8 + i32::try_from(x).unwrap_or(0), 1), *p)),
         );
     }
-    let selected = [Rgb565::RED, Rgb565::GREEN, Rgb565::BLUE, Rgb565::WHITE]
-        [usize::from(snapshot.selection % 4)];
+    let selection = usize::from(snapshot.selection % 4);
+    if (2..7).contains(&y) && clip.top_left.x < 22 {
+        let row = usize::try_from(y - 2).map_err(|_| AssetError::Bounds)?;
+        let bits = SELECTION_DIGITS[selection][row];
+        let _ = tile.draw_iter(
+            (0..3)
+                .filter(|x| bits & (4 >> x) != 0)
+                .map(|x| Pixel(Point::new(19 + x, y), Rgb565::WHITE)),
+        );
+    }
+    let selected = [Rgb565::RED, Rgb565::GREEN, Rgb565::BLUE, Rgb565::WHITE][selection];
     let _ = tile.fill_solid(
         &Rectangle::new(Point::new(1, 8), Size::new(30, 4)),
         selected,

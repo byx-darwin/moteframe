@@ -1,4 +1,4 @@
-// Mac central for the RUST-LINK and FR8029D bench probes.
+// Mac central for the RUST-LINK, FR8029D and FR8029DP bench probes.
 import Foundation
 import CoreBluetooth
 
@@ -33,6 +33,101 @@ struct WriteExchange {
     }
 }
 
+struct DpEchoRun {
+    enum Notification {
+        case matched, unexpected, duplicate
+    }
+
+    let runID: UInt64
+    let writesPerRound: Int
+    private var exchange: WriteExchange?
+    private(set) var verified = 0
+    private(set) var firstInRound = 1
+    private(set) var sequence = 0
+    private var counted = false
+    private var writeStarted: UInt64 = 0
+    private var firstWriteAt: UInt64?
+    private var lastVerifiedAt: UInt64?
+    private var maxExchangeUs: UInt64 = 0
+    private var maxWriteGapNs: UInt64 = 0
+
+    var isVerified: Bool { exchange?.isVerified == true }
+    var roundComplete: Bool { verified - firstInRound + 1 == writesPerRound }
+
+    func logFields(startedAt: UInt64, timestamp: UInt64) -> [String: Any] {
+        [
+            "run_id": String(format: "%016llx", runID),
+            "elapsed_us": (timestamp - startedAt) / 1_000,
+            "mac_uptime_ns": timestamp,
+        ]
+    }
+
+    func roundLogFields(startedAt: UInt64) -> [String: Any]? {
+        guard roundComplete, let first = firstWriteAt, let last = lastVerifiedAt else { return nil }
+        return [
+            "first_sequence": firstInRound,
+            "last_sequence": sequence,
+            "verified_writes": writesPerRound,
+            "max_exchange_us": maxExchangeUs,
+            "max_write_gap_ns": maxWriteGapNs,
+            "echo_window_mac_uptime_ns": [first, last],
+            "echo_window_elapsed_us": [(first - startedAt) / 1_000, (last - startedAt) / 1_000],
+        ]
+    }
+
+    func packet(sequence: Int) -> Data {
+        let number = UInt32(sequence)
+        var bytes = Data("DPEC".utf8)
+        withUnsafeBytes(of: runID.littleEndian) { bytes.append(contentsOf: $0) }
+        withUnsafeBytes(of: number.littleEndian) { bytes.append(contentsOf: $0) }
+        withUnsafeBytes(of: (~number).littleEndian) { bytes.append(contentsOf: $0) }
+        return bytes
+    }
+
+    mutating func begin(at timestamp: UInt64) -> Data {
+        if firstWriteAt != nil {
+            maxWriteGapNs = max(maxWriteGapNs, timestamp - writeStarted)
+        }
+        writeStarted = timestamp
+        if firstWriteAt == nil { firstWriteAt = timestamp }
+        sequence = verified + 1
+        let bytes = packet(sequence: sequence)
+        exchange = WriteExchange(request: bytes, expectedReply: bytes)
+        counted = false
+        return bytes
+    }
+
+    mutating func acknowledge() {
+        exchange?.acknowledge()
+    }
+
+    mutating func observe(_ bytes: Data) -> Notification {
+        guard bytes == exchange?.expectedReply else { return .unexpected }
+        guard exchange?.replyVerified == false else { return .duplicate }
+        _ = exchange?.observe(bytes)
+        return .matched
+    }
+
+    mutating func finishWrite(at timestamp: UInt64) -> Bool {
+        guard isVerified && !counted else { return false }
+        counted = true
+        verified += 1
+        lastVerifiedAt = timestamp
+        maxExchangeUs = max(maxExchangeUs, (timestamp - writeStarted) / 1_000)
+        return true
+    }
+
+    mutating func nextRound() {
+        exchange = nil
+        firstInRound = verified + 1
+        sequence = 0
+        firstWriteAt = nil
+        lastVerifiedAt = nil
+        maxExchangeUs = 0
+        maxWriteGapNs = 0
+    }
+}
+
 enum AdvertisementMatch: String {
     case localName = "local_name"
     case manufacturerData = "manufacturer_data"
@@ -43,13 +138,27 @@ enum ProbeProfile: String {
     case bare = "FR29-GAT2"
     case bareFlash = "FR29-XN01"
     case freeRTOS = "FR29-RTOS"
+    case dp = "FR29DP-P"
+    case dpOta = "FR29DP-O"
 
     private static let bareMarker = Data([0xff, 0xff] + Array("MFR29A1".utf8))
     private static let freeRTOSMarker = Data([0xff, 0xff] + Array("MFR29R1".utf8))
 
-    var rounds: Int { self == .rustLink ? 1 : 2 }
+    var isDp: Bool { self == .dp || self == .dpOta }
+    var rounds: Int { self == .rustLink ? 1 : (isDp ? 10 : 2) }
+    var advertisedServiceID: CBUUID? {
+        switch self {
+        case .dp: return serviceID
+        case .dpOta: return CBUUID(string: "2f8029e0-7ff7-48b0-a64e-d6ebc735b251")
+        default: return nil
+        }
+    }
 
-    func matchAdvertisement(localName: String?, manufacturerData: Data?) -> AdvertisementMatch? {
+    func matchAdvertisement(localName: String?, manufacturerData: Data?,
+                            advertisedServices: [CBUUID] = []) -> AdvertisementMatch? {
+        if let advertised = advertisedServiceID {
+            return localName == rawValue && advertisedServices.contains(advertised) ? .localName : nil
+        }
         if self != .rustLink,
            manufacturerData == Self.bareMarker || manufacturerData == Self.freeRTOSMarker {
             switch self {
@@ -86,24 +195,44 @@ enum ProbeProfile: String {
 }
 
 struct ProbeOptions {
-    static let usage = "Usage: ble_connect.swift [RUST-LINK|FR29-GAT2|FR29-XN01|FR29-RTOS] [--timeout SECONDS]"
+    static let usage = """
+        Usage: ble_connect.swift [RUST-LINK|FR29-GAT2|FR29-XN01|FR29-RTOS|FR29DP-P|FR29DP-O] [--timeout SECONDS]
+        FR8029DP options: [--rounds 1...100] [--writes-per-round 1...1000] [--interval-ms 0...5000]
+        FR8029DP timeout: 1...3600 seconds. Other profiles: 1...300 seconds.
+        """
     let probe: ProbeProfile
     let timeout: Int
+    let rounds: Int
+    let writesPerRound: Int
+    let intervalMs: Int
 
     static func parse(_ arguments: [String]) -> Self? {
-        var remaining = arguments
-        var timeout = 60
-        if let index = remaining.firstIndex(of: "--timeout") {
-            guard remaining.count > index + 1,
-                  let seconds = Int(remaining[index + 1]),
-                  (1...300).contains(seconds) else { return nil }
-            timeout = seconds
-            remaining.removeSubrange(index...index + 1)
+        let ranges = ["--timeout": 1...3600, "--rounds": 1...100,
+                      "--writes-per-round": 1...1000, "--interval-ms": 0...5000]
+        var values: [String: Int] = [:]
+        var profile: ProbeProfile?
+        var index = 0
+        while index < arguments.count {
+            let argument = arguments[index]
+            index += 1
+            if let allowed = ranges[argument] {
+                guard values[argument] == nil, index < arguments.count,
+                      let value = Int(arguments[index]), allowed.contains(value) else { return nil }
+                values[argument] = value
+                index += 1
+            } else {
+                guard profile == nil, let probe = ProbeProfile(rawValue: argument) else { return nil }
+                profile = probe
+            }
         }
-        guard remaining.count <= 1,
-              let probe = ProbeProfile(rawValue: remaining.first ?? "RUST-LINK")
+        let probe = profile ?? .rustLink
+        let timeout = values["--timeout"] ?? 60
+        guard probe.isDp || (timeout <= 300 && values.keys.allSatisfy({ $0 == "--timeout" }))
         else { return nil }
-        return Self(probe: probe, timeout: timeout)
+        return Self(probe: probe, timeout: timeout,
+                    rounds: values["--rounds"] ?? probe.rounds,
+                    writesPerRound: values["--writes-per-round"] ?? 1,
+                    intervalMs: values["--interval-ms"] ?? 100)
     }
 }
 
@@ -115,6 +244,7 @@ final class LinkCentral: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
         case subscription
         case writeResponse = "write_response"
         case notification, verified, disconnect, finished
+        case betweenWrites = "between_writes"
 
         var awaitingExchange: Bool { self == .writeResponse || self == .notification }
     }
@@ -122,6 +252,8 @@ final class LinkCentral: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     private let probe: ProbeProfile
     private let serviceID: CBUUID
     private let characteristicID: CBUUID
+    private let options: ProbeOptions
+    private let started = DispatchTime.now().uptimeNanoseconds
     private var central: CBCentralManager!
     private var target: CBPeripheral?
     private var identity: UUID?
@@ -129,16 +261,22 @@ final class LinkCentral: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     private var round = 1
     private var completedRounds = 0
     private var exchange: WriteExchange
+    private var dpRun: DpEchoRun?
     private var connected = false
     private var discovered = false
     private var advertisementReports = 0
     private var matchingAdvertisements = 0
 
     init(options: ProbeOptions) {
+        self.options = options
         probe = options.probe
         serviceID = probe.serviceID
         characteristicID = probe.characteristicID
         exchange = probe.exchange(round: 1)
+        if probe.isDp {
+            dpRun = DpEchoRun(runID: UInt64.random(in: .min ... .max),
+                              writesPerRound: options.writesPerRound)
+        }
         super.init()
         central = CBCentralManager(delegate: self, queue: .main,
             options: [CBCentralManagerOptionShowPowerAlertKey: false])
@@ -152,6 +290,11 @@ final class LinkCentral: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
         value["event"] = event
         value["name"] = probe.rawValue
         value["round"] = round
+        if let dpRun {
+            value.merge(dpRun.logFields(startedAt: started, timestamp: DispatchTime.now().uptimeNanoseconds)) {
+                _, current in current
+            }
+        }
         emit(value)
     }
 
@@ -159,20 +302,29 @@ final class LinkCentral: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
         phase = .scan
         report("scan_started")
         central.scanForPeripherals(
-            withServices: nil,
+            withServices: probe.advertisedServiceID.map { [$0] },
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
         )
     }
 
     private func finish(_ status: Int32, reason: String) {
         guard phase != .finished else { return }
-        report("complete", ["phase": phase.rawValue, "reason": reason,
+        var fields: [String: Any] = ["phase": phase.rawValue, "reason": reason,
                             "connected": connected, "services_discovered": discovered,
                             "write_acknowledged": exchange.writeAcknowledged,
                             "reply_verified": exchange.replyVerified,
                             "completed_rounds": completedRounds,
                             "advertisement_reports": advertisementReports,
-                            "matching_advertisements": matchingAdvertisements])
+                            "matching_advertisements": matchingAdvertisements]
+        if let dpRun {
+            fields.removeValue(forKey: "write_acknowledged")
+            fields.removeValue(forKey: "reply_verified")
+            fields["verified_writes"] = dpRun.verified
+            fields["expected_writes"] = options.rounds * options.writesPerRound
+            fields["expected_rounds"] = options.rounds
+            fields["interval_ms"] = options.intervalMs
+        }
+        report("complete", fields)
         phase = .finished
         if central.state == .poweredOn {
             central.stopScan()
@@ -183,7 +335,9 @@ final class LinkCentral: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
 
     private func fail(_ reason: String) {
         guard phase != .finished else { return }
-        report("failed", ["phase": phase.rawValue, "reason": reason])
+        var fields: [String: Any] = ["phase": phase.rawValue, "reason": reason]
+        if let dpRun { fields["sequence"] = dpRun.sequence }
+        report("failed", fields)
         finish(4, reason: reason)
     }
 
@@ -197,8 +351,32 @@ final class LinkCentral: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
             finish(0, reason: "verified")
             return
         }
+        disconnectAfterEcho(peripheral)
+    }
+
+    private func startDpWrite(_ peripheral: CBPeripheral, _ characteristic: CBCharacteristic) {
+        guard let request = dpRun?.begin(at: DispatchTime.now().uptimeNanoseconds) else { return }
+        phase = .writeResponse
+        peripheral.writeValue(request, for: characteristic, type: .withResponse)
+    }
+
+    private func finishDpWrite(_ peripheral: CBPeripheral, _ characteristic: CBCharacteristic) {
+        guard phase.awaitingExchange,
+              dpRun?.finishWrite(at: DispatchTime.now().uptimeNanoseconds) == true else { return }
+        if dpRun?.roundComplete == true {
+            disconnectAfterEcho(peripheral)
+        } else {
+            phase = .betweenWrites
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(options.intervalMs)) { [self] in
+                guard phase == .betweenWrites, isCurrent(peripheral, characteristic) else { return }
+                startDpWrite(peripheral, characteristic)
+            }
+        }
+    }
+
+    private func disconnectAfterEcho(_ peripheral: CBPeripheral) {
         phase = .verified
-        // Let the bench SWD observer sample the transmission before disconnecting.
+        // Leave time for the board to observe the link ACK and for extra Notify callbacks.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [self] in
             guard phase == .verified, peripheral === target else { return }
             phase = .disconnect
@@ -223,7 +401,8 @@ final class LinkCentral: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
         advertisementReports += 1
         guard let match = probe.matchAdvertisement(
             localName: advertisementData[CBAdvertisementDataLocalNameKey] as? String,
-            manufacturerData: advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data
+            manufacturerData: advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
+            advertisedServices: advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
         ) else { return }
         matchingAdvertisements += 1
         guard advertisementData[CBAdvertisementDataIsConnectable] as? Bool == true,
@@ -264,12 +443,21 @@ final class LinkCentral: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
             return
         }
         target = nil
-        if completedRounds == probe.rounds {
+        if let dpRun {
+            guard let verification = dpRun.roundLogFields(startedAt: started) else {
+                fail("DP round is missing verified echo timestamps")
+                return
+            }
+            completedRounds += 1
+            report("echo_round_verified", verification)
+        }
+        if completedRounds == options.rounds {
             report("reconnect_verified", ["completed_rounds": completedRounds])
             finish(0, reason: "verified")
         } else {
             round += 1
             exchange = probe.exchange(round: round)
+            dpRun?.nextRound()
             scan()
         }
     }
@@ -322,6 +510,10 @@ final class LinkCentral: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
             fail(error?.localizedDescription ?? "Notify subscription was not enabled")
             return
         }
+        if dpRun != nil {
+            startDpWrite(peripheral, characteristic)
+            return
+        }
         phase = .writeResponse
         report("write_sent", ["hex": hex(exchange.request)])
         peripheral.writeValue(exchange.request, for: characteristic, type: .withResponse)
@@ -330,6 +522,13 @@ final class LinkCentral: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic,
                     error: Error?) {
         guard phase == .writeResponse, isCurrent(peripheral, characteristic) else { return }
+        if dpRun != nil {
+            if let error { fail(error.localizedDescription); return }
+            dpRun?.acknowledge()
+            phase = .notification
+            finishDpWrite(peripheral, characteristic)
+            return
+        }
         report("write_ack", ["success": error == nil, "error": error?.localizedDescription ?? "none"])
         if let error { fail(error.localizedDescription); return }
         exchange.acknowledge()
@@ -339,7 +538,22 @@ final class LinkCentral: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic,
                     error: Error?) {
-        guard phase.awaitingExchange, isCurrent(peripheral, characteristic) else { return }
+        guard isCurrent(peripheral, characteristic) else { return }
+        if dpRun != nil {
+            guard phase.awaitingExchange || phase == .betweenWrites || phase == .verified
+                    || phase == .disconnect || phase == .subscription else { return }
+            if let error { fail(error.localizedDescription); return }
+            switch dpRun?.observe(characteristic.value ?? Data()) {
+            case .matched:
+                finishDpWrite(peripheral, characteristic)
+            case .duplicate:
+                fail("duplicate Notify for current sequence")
+            case .unexpected, nil:
+                fail("unexpected Notify payload or sequence")
+            }
+            return
+        }
+        guard phase.awaitingExchange else { return }
         if let error { fail(error.localizedDescription); return }
         let bytes = characteristic.value ?? Data()
         let matches = exchange.observe(bytes)
@@ -396,9 +610,100 @@ func testProbeExchanges() {
         precondition(second.observe(second.request) && second.isVerified)
     }
 }
+
+func testDpEchoAcceptance() {
+    let diag = CBUUID(string: "2f8029d0-7ff7-48b0-a64e-d6ebc735b251")
+    let ota = CBUUID(string: "2f8029e0-7ff7-48b0-a64e-d6ebc735b251")
+    precondition(ProbeProfile.dp.matchAdvertisement(localName: "FR29DP-P", manufacturerData: nil,
+                                                      advertisedServices: [diag]) == .localName)
+    precondition(ProbeProfile.dpOta.matchAdvertisement(localName: "FR29DP-O", manufacturerData: nil,
+                                                         advertisedServices: [ota]) == .localName)
+    precondition(ProbeProfile.dp.matchAdvertisement(localName: "FR29DP-P", manufacturerData: nil,
+                                                      advertisedServices: [ota]) == nil)
+    precondition(ProbeProfile.dp.matchAdvertisement(localName: "FR29DP-P", manufacturerData: nil) == nil)
+    precondition(ProbeProfile.dpOta.matchAdvertisement(localName: "FR29DP-P", manufacturerData: nil,
+                                                         advertisedServices: [ota]) == nil)
+    precondition(ProbeProfile.dpOta.serviceID == diag)
+
+    let options = ProbeOptions.parse(["FR29DP-O", "--rounds", "10", "--writes-per-round", "12",
+                                      "--interval-ms", "100", "--timeout", "180"])
+    precondition(options?.rounds == 10 && options?.writesPerRound == 12 && options?.intervalMs == 100)
+    precondition(ProbeOptions.parse(["FR29DP-P", "--rounds", "1", "--interval-ms", "0"])?.rounds == 1)
+    precondition(ProbeOptions.parse(["FR29DP-P", "--rounds", "0"]) == nil)
+    precondition(ProbeOptions.parse(["FR29DP-P", "--rounds", "1", "--rounds", "2"]) == nil)
+    precondition(ProbeOptions.parse(["FR29DP-P", "--writes-per-round", "1001"]) == nil)
+    precondition(ProbeOptions.parse(["FR29DP-P", "--interval-ms", "5001"]) == nil)
+    precondition(ProbeOptions.parse(["FR29DP-O", "--timeout", "900"])?.timeout == 900)
+    precondition(ProbeOptions.parse(["FR29DP-O", "--timeout", "3601"]) == nil)
+    precondition(ProbeOptions.parse(["RUST-LINK", "--timeout", "301"]) == nil)
+    precondition(ProbeOptions.parse(["RUST-LINK", "--writes-per-round", "2"]) == nil)
+
+    var run = DpEchoRun(runID: 0x8070605040302010, writesPerRound: 2)
+    let clockStart: UInt64 = 9_007_199_254_740_992
+    let clockNow = clockStart + 2_501
+    let clockFields = run.logFields(startedAt: clockStart, timestamp: clockNow)
+    let clockJson = try! JSONSerialization.data(withJSONObject: clockFields)
+    let decodedClock = try! JSONSerialization.jsonObject(with: clockJson) as? [String: Any]
+    precondition(decodedClock?["run_id"] as? String == "8070605040302010")
+    precondition(decodedClock?["mac_uptime_ns"] as? UInt64 == clockNow)
+    precondition(decodedClock?["elapsed_us"] as? UInt64 == 2)
+    let first = run.begin(at: clockNow)
+    precondition(first == Data([0x44, 0x50, 0x45, 0x43, 0x10, 0x20, 0x30, 0x40,
+                                0x50, 0x60, 0x70, 0x80, 1, 0, 0, 0, 0xfe, 0xff, 0xff, 0xff]))
+    precondition(run.observe(first) == .matched && !run.isVerified)
+    precondition(run.observe(first) == .duplicate && !run.isVerified)
+    run.acknowledge()
+    precondition(run.isVerified && run.finishWrite(at: clockNow + 2_000) && run.verified == 1)
+    precondition(run.roundLogFields(startedAt: clockStart) == nil)
+    precondition(!run.finishWrite(at: clockNow + 3_000))
+    precondition(run.observe(first) == .duplicate)
+    let second = run.begin(at: clockNow + 10_000)
+    run.acknowledge()
+    precondition(run.observe(first) == .unexpected && !run.isVerified)
+    let previousRun = DpEchoRun(runID: 0x80, writesPerRound: 2)
+    precondition(run.observe(previousRun.packet(sequence: 2)) == .unexpected && !run.isVerified)
+    precondition(run.observe(second) == .matched && run.finishWrite(at: clockNow + 14_000))
+    let firstRound = run.roundLogFields(startedAt: clockStart)
+    precondition(firstRound?["echo_window_mac_uptime_ns"] as? [UInt64] == [clockNow, clockNow + 14_000])
+    precondition(firstRound?["echo_window_elapsed_us"] as? [UInt64] == [2, 16])
+    precondition(firstRound?["max_exchange_us"] as? UInt64 == 4)
+    precondition(firstRound?["max_write_gap_ns"] as? UInt64 == 10_000)
+    precondition(run.roundComplete && run.verified == 2)
+    run.nextRound()
+    precondition(!run.roundComplete)
+    precondition(run.roundLogFields(startedAt: clockStart) == nil)
+    let third = run.begin(at: clockNow + 20_000)
+    precondition(third != first && third != second && run.sequence == 3)
+    precondition(run.observe(second) == .unexpected)
+    precondition(!run.finishWrite(at: clockNow + 21_000))
+    run.acknowledge()
+    precondition(run.observe(third) == .matched && run.finishWrite(at: clockNow + 21_000))
+    let fourth = run.begin(at: clockNow + 22_001)
+    run.acknowledge()
+    precondition(run.observe(fourth) == .matched && run.finishWrite(at: clockNow + 22_300))
+    precondition(run.roundLogFields(startedAt: clockStart)?["max_write_gap_ns"] as? UInt64 == 2_001)
+
+    var acceptance = DpEchoRun(runID: 42, writesPerRound: 12)
+    var packets: Set<Data> = []
+    for round in 1...10 {
+        for number in 1...12 {
+            let timestamp = UInt64((round * 12 + number) * 1_000)
+            let packet = acceptance.begin(at: timestamp)
+            precondition(packet.count == 20 && packets.insert(packet).inserted)
+            acceptance.acknowledge()
+            precondition(acceptance.observe(packet) == .matched && acceptance.finishWrite(at: timestamp + 500))
+        }
+        precondition(acceptance.roundComplete && acceptance.verified == round * 12)
+        let start = UInt64((round * 12 + 1) * 1_000)
+        let end = UInt64((round * 12 + 12) * 1_000 + 500)
+        precondition(acceptance.roundLogFields(startedAt: 0)?["echo_window_mac_uptime_ns"] as? [UInt64] == [start, end])
+        acceptance.nextRound()
+    }
+}
 testProbeAdvertisementMatching()
 testProbeExchanges()
-print("BLE probe advertisement and exchange checks passed")
+testDpEchoAcceptance()
+print("BLE probe advertisement, exchange, FR8029DP sequence and clock checks passed")
 #else
 let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments == ["--help"] {

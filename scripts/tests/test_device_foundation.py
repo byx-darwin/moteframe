@@ -15,7 +15,7 @@ class FoundationTests(unittest.TestCase):
         spec=importlib.util.spec_from_file_location('device_foundation',PATH)
         cls.module=importlib.util.module_from_spec(spec);spec.loader.exec_module(cls.module)
         cls.metadata=json.loads(subprocess.check_output(['cargo','metadata','--manifest-path',str(cls.module.MANIFEST),'--offline','--locked','--format-version','1'],text=True))
-    def test_metadata_accepts_only_standalone_approved_six_path_dependencies(self):
+    def test_metadata_accepts_reviewed_runtime_and_panel_fixture_paths(self):
         self.module.validate_metadata(self.metadata,False)
     def test_publication_workspace_feature_and_dependency_drift_are_rejected(self):
         app=next(p for p in self.metadata['packages'] if p['name']=='moteframe-device-foundation')
@@ -27,8 +27,24 @@ class FoundationTests(unittest.TestCase):
                          lambda m:next(p for p in m['packages'] if p['name']=='moteframe-ui').update(source='git+unreviewed')]:
             m=copy.deepcopy(self.metadata);mutation(m)
             with self.subTest(mutation=mutation),self.assertRaises(ValueError):self.module.validate_metadata(m,False)
+    def test_display_fixture_cannot_become_a_runtime_dependency(self):
+        m=copy.deepcopy(self.metadata)
+        app=next(p for p in m['packages'] if p['name']=='moteframe-device-foundation')
+        panel=next(d for d in app['dependencies'] if d['name']=='moteframe-display')
+        panel['kind']=None
+        with self.assertRaisesRegex(ValueError,'kind/version drift: moteframe-display'):
+            self.module.validate_metadata(m,False)
+
+    def test_shared_workspace_path_cannot_hide_normal_display_dependency(self):
+        m=copy.deepcopy(self.metadata)
+        app=next(p for p in m['packages'] if p['name']=='moteframe-device-foundation')
+        panel=next(d for d in app['dependencies'] if d['name']=='moteframe-display')
+        app['dependencies'].insert(0,dict(panel,kind=None))
+        with self.assertRaises(ValueError):
+            self.module.validate_metadata(m,False)
+
     def test_external_and_reclassified_targets_are_rejected_before_building(self):
-        for name in ['moteframe-device-foundation','moteframe-core','moteframe-ui']:
+        for name in ['moteframe-device-foundation','moteframe-core','moteframe-ui','moteframe-display']:
             for kind in ['lib','test','example','custom-build']:
                 m=copy.deepcopy(self.metadata)
                 package=next(p for p in m['packages'] if p['name']==name)

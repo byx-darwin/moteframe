@@ -10,8 +10,10 @@ pub mod gpio;
 pub mod i2c;
 #[cfg(all(feature = "pmu", target_arch = "arm"))]
 pub mod pmu;
-#[cfg(all(feature = "pwm", target_arch = "arm"))]
+#[cfg(feature = "pwm")]
 pub mod pwm;
+#[cfg(feature = "spi-master")]
+pub mod spi;
 #[cfg(feature = "timer0")]
 pub mod timer0;
 #[cfg(feature = "touchkey")]
@@ -21,6 +23,8 @@ pub mod trng;
 
 #[cfg(feature = "battery")]
 pub mod battery;
+#[cfg(all(feature = "boot-power-check", any(test, target_arch = "arm")))]
+pub mod boot_power;
 #[cfg(all(feature = "boot-watchdog", any(test, target_arch = "arm")))]
 pub mod boot_watchdog;
 #[cfg(feature = "qspi")]

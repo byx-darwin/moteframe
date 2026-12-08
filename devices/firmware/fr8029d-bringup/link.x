@@ -37,8 +37,9 @@ __image_origin = __gatt_sram ? (__rtos ? (__gatt_event ? __rtos_event_image : 0x
    the layout-v1 XIP partition. Both variants reserve 24 KiB more task stack. */
 __secure_stack = __secure_bench ? 24K : 0;
 __dual_role = DEFINED(__gatt_dual_role);
-__dual_stack = __dual_role ? 8K : 0;
-__gatt_flash_budget = (__dual_role ? 36K : 0) + (__secure_bench ? 84K : 0) + (__boot_slots ? 4K : 0) +
+__signed_release = DEFINED(__gatt_signed_release);
+__dual_stack = (__dual_role ? 8K : 0) + (__signed_release ? 16K : 0);
+__gatt_flash_budget = (__signed_release ? 48K : 0) + (__dual_role ? 36K : 0) + (__secure_bench ? 84K : 0) + (__boot_slots ? 4K : 0) +
     (DEFINED(__gatt_ota) ? 2K + (__rtos ? 0 : (DEFINED(__gatt_ota_ab) ? 256 : 320)) : 0) +
     /* v2 includes interval negotiation and separately budgeted Flash steps. */
     (DEFINED(__gatt_ota_ab) ? 6K + (__rtos ? 0 : 768) : 0) +
@@ -144,4 +145,4 @@ ASSERT(DEFINED(__probe_in_sram) || __fr29_image_end <= __application_end, "XIP p
 
 ASSERT(!__secure_bench || __stack_top <= 0x20018000, "secure profile exceeds application SRAM")
 
-ASSERT(!__dual_role || (__boot_slots && __stack_top <= 0x20018000), "dual-role requires an A/B application slot and internal SRAM")
+ASSERT(!(__dual_role || __signed_release) || (__boot_slots && __stack_top <= 0x20018000), "dual-role and signed OTA require an A/B application slot and internal SRAM")

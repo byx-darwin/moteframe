@@ -25,6 +25,8 @@ LAYOUTS={'APP_'+key for key in ['UI','DEMO','SESSION','SERVICES','LINK','CATALOG
                                 'VALUE_BYTES','ASSET_BYTES']}
 DEPENDENCIES={'moteframe-'+name:(['refresh','frame-pacing'] if name=='ui' else [])
               for name in ['core','ui','assets','storage','input','ble']}
+PANEL_FIXTURE='moteframe-display'
+APP_DEPENDENCIES=DEPENDENCIES | {PANEL_FIXTURE:[]}
 
 
 
@@ -32,7 +34,7 @@ def validate_targets(package):
     """Allow only the exact source/kind/name tuples before Cargo executes code."""
     name=package['name']
     owner=APP if name=='moteframe-device-foundation' else ROOT/'crates'/name
-    paths=({'src/lib.rs','examples/replay.rs','tests/services.rs','tests/integration.rs','tests/replay.rs'}
+    paths=({'src/lib.rs','examples/replay.rs','tests/services.rs','tests/integration.rs','tests/replay.rs','tests/panel.rs'}
            if name=='moteframe-device-foundation' else
            {p for p in RUST_FILES[name] if p=='src/lib.rs' or p.startswith(('tests/','examples/'))})
     expected=set()
@@ -57,21 +59,23 @@ def validate_metadata(m,small):
         raise ValueError('standalone example workspace/publication/features drift')
     validate_targets(p)
     deps={d['name']:d for d in p['dependencies']}
-    if set(deps)!=set(DEPENDENCIES):raise ValueError('unexpected application dependencies')
+    if len(p['dependencies'])!=len(deps) or set(deps)!=set(APP_DEPENDENCIES):
+        raise ValueError('unexpected or duplicate application dependencies')
     literals=re.findall(r'\bpath\s*=\s*"([^"\n]+)"',MANIFEST.read_text())
-    if len(literals)!=6 or set(literals)!={'../../crates/'+n for n in DEPENDENCIES}:
-        raise ValueError('example must retain six reviewed relative paths')
-    for name,features in DEPENDENCIES.items():
+    if len(literals)!=len(APP_DEPENDENCIES) or set(literals)!={'../../crates/'+n for n in APP_DEPENDENCIES}:
+        raise ValueError('example must use only its reviewed relative paths')
+    for name,features in APP_DEPENDENCIES.items():
         d=deps[name]
+        kind='dev' if name==PANEL_FIXTURE else None
         if (Path(d['path'])!=ROOT/'crates'/name or d['uses_default_features']
-                or d['features']!=features or d['kind'] is not None or d['req']!='=0.2.0'):
+                or d['features']!=features or d['kind']!=kind or d['req']!='=0.2.0'):
             raise ValueError('application path/default features/kind/version drift: '+name)
-    expected=set(DEPENDENCIES)|{p['name']}
+    expected=set(APP_DEPENDENCIES)|{p['name']}
     actual={item['name'] for item in m['packages'] if item['source'] is None}
     if actual!=expected:raise ValueError('unexpected local/private resolved package')
     for item in m['packages']:
         name=item['name']
-        if name in DEPENDENCIES:
+        if name in APP_DEPENDENCIES:
             validate_targets(item)
             if (item['source'] is not None or Path(item['manifest_path'])!=ROOT/'crates'/name/'Cargo.toml'
                     or item['version']!='0.2.0'):
@@ -86,8 +90,8 @@ def validate_metadata(m,small):
     if sorted(nodes[p['id']]['features'])!=(['default','small-memory'] if small else ['default']):
         raise ValueError('wrong application profile resolved')
     for item in m['packages']:
-        if item['name'] in DEPENDENCIES:
-            wanted=['frame-pacing','refresh'] if item['name']=='moteframe-ui' else []
+        if item['name'] in APP_DEPENDENCIES:
+            wanted=sorted(APP_DEPENDENCIES[item['name']])
             if nodes[item['id']]['features']!=wanted:
                 raise ValueError('unexpected portable feature activation: '+item['name'])
 
@@ -102,7 +106,8 @@ def validate_image(data):
         raise ValueError('wrong/truncated final PPM')
     pixels=data[len(prefix):]
     for x,y,rgb in [(1,1,(255,255,255)),(2,1,(0,0,0)),(8,1,(255,0,0)),
-                    (9,1,(0,255,0)),(10,1,(0,0,255)),(1,8,(255,0,0)),
+                    (9,1,(0,255,0)),(10,1,(0,0,255)),(19,2,(255,255,255)),
+                    (20,3,(0,0,0)),(1,8,(255,0,0)),
                     (1,14,(0,0,0)),(5,14,(0,0,0)),(9,14,(255,255,255))]:
         start=(y*32+x)*3
         if tuple(pixels[start:start+3])!=rgb:raise ValueError('unexpected replay pixel')

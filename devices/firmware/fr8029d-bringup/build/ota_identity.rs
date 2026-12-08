@@ -3,14 +3,18 @@
 use sha2::{Digest, Sha256};
 
 pub fn device_id(text: &str) -> Option<[u8; 8]> {
-    if text.len() != 16 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    decode_id(text)
+}
+
+pub fn decode_id<const LEN: usize>(text: &str) -> Option<[u8; LEN]> {
+    if text.len() != LEN * 2 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
-    let mut id = [0; 8];
+    let mut id = [0; LEN];
     for (index, byte) in id.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok()?;
     }
-    (id != [0; 8] && id != [0xff; 8]).then_some(id)
+    (id != [0; LEN] && id != [0xff; LEN]).then_some(id)
 }
 
 pub fn advertisement(id: [u8; 8], freertos: bool) -> [u8; 26] {
