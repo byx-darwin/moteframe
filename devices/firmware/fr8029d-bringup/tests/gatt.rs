@@ -949,13 +949,13 @@ fn ota_over_gatt(
 
     let _fixture = HOST_FIXTURE.lock().unwrap();
     let radio = ScriptedRadio::default();
-    let chunk_size = if ab && cfg!(feature = "ble-gatt-dle") {
+    let chunk_size = if cfg!(feature = "ble-gatt-dle") {
         239
     } else {
         15
     };
     #[cfg(feature = "ble-gatt-dle")]
-    if ab {
+    {
         radio.0.borrow_mut().lengths = Some(ble_controller::DataLength::LEGACY);
     }
     let mut resources = Resources::new();
@@ -999,7 +999,7 @@ fn ota_over_gatt(
         ));
         pump_until(pump, || connected.get());
         #[cfg(feature = "ble-gatt-dle")]
-        if ab {
+        {
             pump_until(pump, || {
                 radio.0.borrow().lengths == Some(ble_controller::DataLength::MAX)
             });
@@ -1013,7 +1013,7 @@ fn ota_over_gatt(
     };
     connect(&mut pump, 24);
     let value_handle = discover_ota(&radio, &mut pump, ab);
-    if ab {
+    if ab || cfg!(all(feature = "ble-gatt-dle", feature = "ble-gatt-freertos")) {
         let signal = radio.0.borrow_mut().signals.pop_front().unwrap();
         assert!(matches!(
             signal.as_slice(),
@@ -1158,5 +1158,46 @@ fn ota_characteristic_resumes_into_the_inactive_ab_slot() {
                 assert_eq!(old, new, "unexpected write at {address:#x}");
             }
         }
+    }
+}
+
+#[cfg(feature = "ble-gatt-event-driven")]
+#[test]
+fn event_entry_points_fit_the_shared_runner_future() {
+    use core::mem::size_of_val;
+    use fr8029d_bringup::gatt_runner::{run_event_driven, run_event_driven_with_application};
+
+    let identity = GattIdentity {
+        address: RandomAddress::new([1, 2, 3, 4, 5, 0xc0]).unwrap(),
+        version: Version::new(8, 0xffff, 1),
+        name: "FR29-RTOS",
+        advertising_data: &[2, 1, 6],
+    };
+    let mut resources = Resources::new();
+    let radio = ScriptedRadio::default;
+    // Compare the same backend, packet configuration and Host on this target.
+    let budget = size_of_val(&run_event_driven_with_application(
+        radio(),
+        &mut resources,
+        identity,
+        |_| {},
+        None,
+        (),
+    ));
+    let regular = size_of_val(&run_event_driven(radio(), &mut resources, identity, |_| {}));
+    assert!(
+        regular <= budget,
+        "event future {regular} B exceeds {budget} B"
+    );
+    #[cfg(feature = "ota-v1")]
+    {
+        let ota = size_of_val(&fr8029d_bringup::gatt_runner::run_event_driven_ota(
+            radio(),
+            &mut resources,
+            identity,
+            |_| {},
+            &mut |_| true,
+        ));
+        assert!(ota <= budget, "OTA future {ota} B exceeds {budget} B");
     }
 }

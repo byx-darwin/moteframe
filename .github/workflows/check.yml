@@ -135,6 +135,9 @@ jobs:
         working-directory: devices/firmware/fr8029d-bringup
         run: |
           cargo test --locked --features ota-ab,qspi-config,ble-gatt-event-driven
+          # Exercise the RTOS interval policy with the scripted radio on the host.
+          RUSTFLAGS='--cfg feature="ble-gatt-freertos"' \
+            cargo test --locked --features ota-v1,ble-gatt-event-driven,ble-gatt-dle --test gatt
           cargo test --locked --features ota-ab,ble-gatt-event-driven,ble-gatt-dle --test gatt --test ota_ab
           for runtime in bare freertos; do
             extra=""
@@ -150,6 +153,7 @@ jobs:
           Path(sys.argv[2]).write_bytes(b"".join(data for _, data in image.loads))
           PYTHON
             sh build-radio.sh --features "ble-gatt-ota$extra"
+            sh build-radio.sh --features "ble-gatt-ota,ble-gatt-dle$extra"
           done
       - name: Link FR8029D secure GATT images for both runtimes and packet lengths
         working-directory: devices/firmware/fr8029d-bringup

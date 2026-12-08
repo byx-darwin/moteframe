@@ -9,7 +9,15 @@ use ble_controller::{
     RandomAddress, Version,
 };
 pub use ble_host_trouble::Resources;
-#[cfg(any(feature = "ota-ab", feature = "wearable-secure-probe"))]
+#[cfg(any(
+    feature = "ota-ab",
+    feature = "wearable-secure-probe",
+    all(
+        feature = "ota-v1",
+        feature = "ble-gatt-dle",
+        feature = "ble-gatt-freertos"
+    )
+))]
 use ble_host_trouble::host::prelude::{Connection, RequestedConnParams};
 use ble_host_trouble::{
     HostPacketPool as DefaultPacketPool, build,
@@ -210,18 +218,7 @@ pub fn run<B: LinkBackend, F: FnMut(GattReport)>(
 /// Runs the same GATT application with owner-driven radio service.
 /// The board advances the radio on IRQ, timer and software wakes, including
 /// while the Host receive lane is blocked.
-#[cfg(all(feature = "ble-gatt-event-driven", not(feature = "ble-gatt-dle")))]
-pub async fn run_event_driven<B: LinkBackend, F: FnMut(GattReport)>(
-    backend: B,
-    resources: &mut Resources,
-    identity: GattIdentity,
-    report: F,
-) -> GattRunError<B::Error> {
-    run_events(backend, resources, identity, report, None).await
-}
-
-/// Runs the event-driven Host with its controller queues borrowed in place.
-#[cfg(all(feature = "ble-gatt-event-driven", feature = "ble-gatt-dle"))]
+#[cfg(feature = "ble-gatt-event-driven")]
 pub fn run_event_driven<B: LinkBackend, F: FnMut(GattReport)>(
     backend: B,
     resources: &mut Resources,
@@ -287,21 +284,14 @@ fn run_event_driven_with_callback<B: LinkBackend, F: FnMut(GattReport), A: GattA
 /// Run the event-driven Host with the resumable OTA write service. A `None`
 /// frame signals a new connection so the receiver can suspend its session.
 #[cfg(all(feature = "ble-gatt-event-driven", feature = "ota-v1"))]
-pub async fn run_event_driven_ota<B: LinkBackend, F: FnMut(GattReport)>(
+pub fn run_event_driven_ota<B: LinkBackend, F: FnMut(GattReport)>(
     backend: B,
     resources: &mut Resources,
     identity: GattIdentity,
     report: F,
-    receive: &mut dyn FnMut(Option<&[u8]>) -> bool,
-) -> GattRunError<B::Error> {
-    run_events(
-        backend,
-        resources,
-        identity,
-        report,
-        Some(OtaCallback::Immediate(receive)),
-    )
-    .await
+    receive: ImmediateOta<'_>,
+) -> impl Future<Output = GattRunError<B::Error>> {
+    run_event_driven_with_application(backend, resources, identity, report, Some(receive), ())
 }
 
 /// Run the same GATT OTA service with cooperatively polled write handling.
@@ -365,32 +355,6 @@ impl OtaCallback<'_> {
             Self::Stepped(receive) => receive(request),
         }
     }
-}
-
-#[cfg(all(
-    feature = "ble-gatt-event-driven",
-    any(not(feature = "ble-gatt-dle"), feature = "ota-v1")
-))]
-async fn run_events<B: LinkBackend, F: FnMut(GattReport)>(
-    backend: B,
-    resources: &mut Resources,
-    identity: GattIdentity,
-    report: F,
-    ota: Option<OtaCallback<'_>>,
-) -> GattRunError<B::Error> {
-    let hci = HciController::new_with_external_wake(Controller::new(backend, identity.version));
-    run_hci::<true, _, _, _>(
-        hci.borrowed(),
-        resources,
-        identity,
-        report,
-        ota,
-        &(),
-        || hci.service(),
-        #[cfg(feature = "ota-ab")]
-        None,
-    )
-    .await
 }
 
 #[cfg_attr(
@@ -550,7 +514,15 @@ fn build_resumable_gap<'d>(
     Ok(())
 }
 
-#[cfg(any(feature = "ota-ab", feature = "wearable-secure-probe"))]
+#[cfg(any(
+    feature = "ota-ab",
+    feature = "wearable-secure-probe",
+    all(
+        feature = "ota-v1",
+        feature = "ble-gatt-dle",
+        feature = "ble-gatt-freertos"
+    )
+))]
 async fn request_ota_interval<C>(
     stack: &Stack<'_, C, DefaultPacketPool>,
     link: &Connection<'_, DefaultPacketPool>,
@@ -645,8 +617,22 @@ where
             .map_err(|error| GattRunError::Host(BleHostError::BleHost(error)))?;
         #[cfg(feature = "ota-ab")]
         let stepped = matches!(ota.as_ref(), Some(OtaCallback::Stepped(_)));
-        #[cfg(feature = "ota-ab")]
-        if stepped {
+        #[cfg(any(
+            feature = "ota-ab",
+            all(
+                feature = "ota-v1",
+                feature = "ble-gatt-dle",
+                feature = "ble-gatt-freertos"
+            )
+        ))]
+        if ota.as_ref().is_some_and(|callback| match callback {
+            // A long DATA write can fill a Flash page and start a sector erase.
+            OtaCallback::Immediate(_) => {
+                cfg!(all(feature = "ble-gatt-dle", feature = "ble-gatt-freertos"))
+            }
+            #[cfg(any(feature = "ota-ab", feature = "wearable-secure-probe"))]
+            OtaCallback::Stepped(_) => true,
+        }) {
             request_ota_interval(stack, connection.raw()).await;
         }
         if let Some(receive @ OtaCallback::Immediate(_)) = ota.as_mut() {
