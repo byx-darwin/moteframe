@@ -70,8 +70,20 @@ impl Mode {
 
 pub(super) struct Scan {
     window: PassiveScanWindow,
+    local: [u8; 6],
     start: u32,
     period: u32,
+}
+
+impl Scan {
+    fn arm(&mut self, now: u32) -> Receiver {
+        self.start = advance_clock(now, CENTRAL_LEAD_TICKS);
+        write_record(
+            PACKET_RAM + usize::from(CONTROL_OFFSET),
+            &self.window.control_record(self.local),
+        );
+        Receiver::start()
+    }
 }
 
 pub(super) struct Create {
@@ -115,17 +127,14 @@ impl Radio {
         let Some(window) = full_scan_window(request.window) else {
             return Ok(false);
         };
-        let now = clock().ok_or(3_u32)?;
-        write_record(
-            PACKET_RAM + usize::from(CONTROL_OFFSET),
-            &window.control_record(request.local.bytes()),
-        );
-        self.receiver = Some(Receiver::start());
-        self.central = Mode::Scan(Scan {
+        let mut scan = Scan {
             window,
-            start: advance_clock(now, CENTRAL_LEAD_TICKS),
+            local: request.local.bytes(),
+            start: 0,
             period: u32::from(request.interval) * 2,
-        });
+        };
+        self.receiver = Some(scan.arm(clock().ok_or(3_u32)?));
+        self.central = Mode::Scan(scan);
         #[cfg(feature = "ble-gatt-event-driven")]
         self.publish_deadline();
         Ok(true)
@@ -250,7 +259,7 @@ impl Radio {
                     now = clock().ok_or(3_u32)?;
                 }
                 Ok(None) if !pending.expired(now) => return Ok(()),
-                Ok(None) => return self.fail_central(),
+                Ok(None) => return self.central_window_timeout(),
                 Err(error) => {
                     self.stop_central()?;
                     return Err(error);
@@ -413,6 +422,21 @@ impl Radio {
                 Ok(())
             }
         }
+    }
+
+    fn central_window_timeout(&mut self) -> Result<(), u32> {
+        let Mode::Scan(scan) = &mut self.central else {
+            return self.fail_central();
+        };
+        // The missing end leaves ownership of the slot and RX descriptors uncertain.
+        // Reset the scheduler before rebuilding them, keeping the Host scan enabled.
+        configure_baseband()?;
+        let now = clock().ok_or(3_u32)?;
+        super::super::gatt_board_time::rebase_clock(now);
+        self.pending = None;
+        self.slot = 0;
+        self.receiver = Some(scan.arm(now));
+        Ok(())
     }
 
     fn fail_central(&mut self) -> Result<(), u32> {

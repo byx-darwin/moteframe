@@ -475,6 +475,44 @@ mod central_hci {
     }
 
     #[test]
+    fn passive_scan_timeout_discards_stale_rx_and_reports_the_next_peer() {
+        let hci = hci();
+        hci.command(0x200b, &[0, 40, 0, 20, 0, 1, 0]).unwrap();
+        hci.command(0x200c, &[1, 0]).unwrap();
+        hci.service().unwrap();
+        receive(0, 0x40, 0, time(75), 0, &LOCAL);
+        EVENT_CLOCK.set(Some(240));
+        hci.service().unwrap();
+        hci.service().unwrap();
+        assert_eq!(test_halfword(rx_descriptor_address(0)) & RX_READY, 0);
+        assert_eq!(test_halfword(PACKET_RAM + 0x150), 0x020a);
+        assert_eq!(SUBMITTED_SLOTS.get(), 1);
+        receive(0, 0x40, 0, time(276), 0, &PEER);
+        finish_slot(0, 315);
+        hci.service().unwrap();
+        let mut buffer = hci.alloc_buf().unwrap();
+        let ControllerToHostPacket::Event(report) = ready(hci.read(&mut buffer)).unwrap() else {
+            panic!("missing post-timeout advertising report");
+        };
+        assert_eq!(report.kind, EventKind::Le);
+        assert_eq!(&report.data[4..10], &PEER);
+    }
+
+    #[test]
+    fn passive_scan_timeout_still_allows_maintenance_advertising() {
+        let hci = hci();
+        hci.command(0x200b, &[0, 40, 0, 20, 0, 1, 0]).unwrap();
+        hci.command(0x200c, &[1, 0]).unwrap();
+        hci.service().unwrap();
+        EVENT_CLOCK.set(Some(240));
+        hci.service().unwrap();
+        hci.command(0x200c, &[0, 0]).unwrap();
+        assert!(hci.radio_quiet().unwrap());
+        enable_peripheral_advertising(&hci);
+        assert!(!hci.radio_quiet().unwrap());
+    }
+
+    #[test]
     fn expired_initiator_record_is_rebuilt_before_hardware_owns_it() {
         let hci = hci();
         hci.command(0x200d, &CREATE).unwrap();
@@ -663,6 +701,22 @@ mod central_hci {
         hci.command(0x200d, &CREATE).unwrap();
     }
 
+    fn enable_peripheral_advertising(hci: &HciController<gatt_board_radio::Radio>) {
+        hci.command(0x2005, &gatt_board_radio::gatt_address())
+            .unwrap();
+        hci.command(0x2006, &[160, 0, 160, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 7, 0])
+            .unwrap();
+        #[cfg(not(feature = "ble-gatt-ota-ab"))]
+        let data = &b"\x02\x01\x06\x0a\x09FR29-GAT2"[..];
+        #[cfg(feature = "ble-gatt-ota-ab")]
+        let data = &gatt_board_radio::OTA_ADVERTISING_DATA[..];
+        let mut hci_data = [0; 32];
+        hci_data[0] = u8::try_from(data.len()).unwrap();
+        hci_data[1..=data.len()].copy_from_slice(data);
+        hci.command(0x2008, &hci_data).unwrap();
+        hci.command(0x200a, &[1]).unwrap();
+    }
+
     #[test]
     fn cancelling_create_allows_peripheral_advertising_then_scanning() {
         let hci = hci();
@@ -677,19 +731,7 @@ mod central_hci {
         assert_eq!(cancelled.kind, EventKind::Le);
         assert_eq!(cancelled.data[..2], [1, 2]);
         assert!(hci.radio_quiet().unwrap());
-        hci.command(0x2005, &gatt_board_radio::gatt_address())
-            .unwrap();
-        hci.command(0x2006, &[160, 0, 160, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 7, 0])
-            .unwrap();
-        #[cfg(not(feature = "ble-gatt-ota-ab"))]
-        let data = &b"\x02\x01\x06\x0a\x09FR29-GAT2"[..];
-        #[cfg(feature = "ble-gatt-ota-ab")]
-        let data = &gatt_board_radio::OTA_ADVERTISING_DATA[..];
-        let mut hci_data = [0; 32];
-        hci_data[0] = u8::try_from(data.len()).unwrap();
-        hci_data[1..=data.len()].copy_from_slice(data);
-        hci.command(0x2008, &hci_data).unwrap();
-        hci.command(0x200a, &[1]).unwrap();
+        enable_peripheral_advertising(&hci);
         assert!(!hci.radio_quiet().unwrap());
         hci.command(0x200a, &[0]).unwrap();
         assert!(hci.radio_quiet().unwrap());
