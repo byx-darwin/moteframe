@@ -16,7 +16,7 @@ moteframe-wearable-protocol = { path = "../../crates/moteframe-wearable-protocol
 fr8029d-chip = { path = "../../chips/freqchip/fr802x/fr8029d", version = "=0.1.0", default-features = false, features = ["factory-trim"] }
 sha2 = { version = "=0.10.9", optional = true, default-features = false }
 moteframe-storage = { path = "../../../crates/moteframe-storage", version = "=0.2.0", optional = true, features = ["config-store"] }
-heapless = { version = "=0.9.3", default-features = false, optional = true }
+heapless = { version = "=0.9.4", default-features = false, optional = true }
 ble-controller = { path = "../../crates/ble-controller", version = "=0.1.0", default-features = false, optional = true }
 ble-host-trouble = { path = "../../crates/ble-host-trouble", version = "=0.1.0", default-features = false, optional = true }
 bt-hci = { version = "=0.10.0", default-features = false, optional = true }
