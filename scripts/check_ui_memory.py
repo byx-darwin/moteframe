@@ -8,10 +8,10 @@ import subprocess
 from check_memory import TARGET, read_layout, read_object
 from check_ui_configuration import effective
 
-from cargo_artifacts import library_flags, target_libraries
+from cargo_artifacts import CHECK_OUTPUT, library_flags, target_libraries
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / 'target/ui-config-implementation/memory'
+OUT = CHECK_OUTPUT / 'ui-config-implementation/memory'
 BASE_NAMES = {'MF_'+n for n in ['SETTINGS_565','SETTINGS_888','SETTINGS_GRAY','SETTINGS_BINARY','STATE','CONTEXT','RESOURCE_KEY','RESOURCE_META','RESOURCE_VIEW','RUN_8','RUN_32','WORKSPACE']}
 COMBINATIONS = {'base': [], 'layout': ['layout'], 'refresh': ['refresh'], 'damage': ['damage'], 'pacing': ['frame-pacing'], 'default': ['layout','refresh','damage'], 'all': ['layout','refresh','damage','frame-pacing']}
 
@@ -94,7 +94,7 @@ def main():
             raise ValueError('empty/nonexecuted consumer')
         report['combinations'][name]={'requested_features':features,'effective_features':sorted(present),'host_layout':host,'arm_layout':layout,'linked_sections':sections,'flash_section_bytes':sections['.text']+sections['.rodata']+sections['.data'],'object_frames':read_object(obj.read_bytes())['function_frames']}
     (OUT/'report.json').write_text(json.dumps(report,indent=2)+'\n')
-    print('UI configuration ARM layout/link/frame evidence: target/ui-config-implementation/memory/report.json')
+    print('UI configuration ARM layout/link/frame evidence:', (OUT / 'report.json').relative_to(ROOT))
 
 
 if __name__=='__main__':

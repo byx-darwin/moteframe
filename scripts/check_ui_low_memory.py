@@ -2,21 +2,21 @@
 """Test and ARM-build the standalone application in both real RAM profiles."""
 from pathlib import Path
 import json
-import os
 import re
 import subprocess
 import sys
+from cargo_artifacts import CHECK_OUTPUT, host_environment
 from check_memory import TARGET
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "examples/ui-low-memory"
 MANIFEST = APP / "Cargo.toml"
-OUT = ROOT / "target/ui-low-memory"
+OUT = CHECK_OUTPUT / "ui-low-memory"
 
 
 def run(arguments, log):
     """Use the checked-in standalone lock, offline, in a stable target folder."""
-    environment = dict(os.environ, CARGO_TARGET_DIR=str(OUT / "build"))
+    environment = host_environment(OUT / "build")
     result = subprocess.run(
         ["cargo", arguments[0], "--manifest-path", str(MANIFEST), "--offline", "--locked",
          *arguments[1:]],

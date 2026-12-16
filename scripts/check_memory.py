@@ -11,7 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 
-from cargo_artifacts import library_flags, target_libraries
+from cargo_artifacts import CHECK_OUTPUT, library_flags, target_libraries
 
 TARGET = "thumbv8m.main-none-eabi"
 ROOT = Path(__file__).resolve().parents[1]
@@ -140,7 +140,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", help="optional reviewed 0.1 source revision")
     args = parser.parse_args()
-    output = ROOT / "target/color-types/memory"
+    output = CHECK_OUTPUT / "color-types/memory"
     output.mkdir(parents=True, exist_ok=True)
     source = ROOT / "crates/moteframe-ui/examples/memory.rs"
     host = json.loads(run(["cargo", "run", "-p", "moteframe-ui", "--example", "memory", "--offline", "--locked"]))
@@ -170,7 +170,7 @@ def main():
             raise ValueError("missing required probe frames")
     name = "comparison.json" if args.baseline else "report.json"
     (output / name).write_text(json.dumps(report, indent=2) + "\n")
-    print("Host/ARM color layouts and compiler object/frame evidence: target/color-types/memory/" + name)
+    print("Host/ARM color layouts and compiler object/frame evidence:", (output / name).relative_to(ROOT))
 
 
 if __name__ == "__main__":

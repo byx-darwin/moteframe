@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-from cargo_artifacts import target_libraries
+from cargo_artifacts import CHECK_OUTPUT, target_libraries
 
 from check_core_compatibility import (ROOT, TARGET, SEEDS, LINKER, context, fixed_environment,
                                       libraries, options, run)
@@ -12,7 +12,7 @@ from check_memory import read_layout, read_object
 from check_ui_memory import linked_sections
 
 PROBE = ROOT / 'scripts/probes/portable_modules.rs'
-OUT = ROOT / 'target/portable-modules-delivery/resources'
+OUT = CHECK_OUTPUT / 'portable-modules-delivery/resources'
 MODES = {'storage-owned': 'storage_owned', 'storage-borrowed': 'storage_borrowed',
          'ble8': 'ble8', 'ble32': 'ble32', 'ble-borrowed8': 'ble_borrowed8'}
 

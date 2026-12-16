@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from cargo_artifacts import library_flags, target_libraries
+from cargo_artifacts import CHECK_OUTPUT, library_flags, target_libraries
 
 from check_memory import TARGET, read_layout, read_object
 from check_ui_configuration import validate_build
@@ -16,7 +16,7 @@ from check_ui_memory import linked_sections
 from check_build_context import validate_context
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / 'target/core-extensibility-implementation/consumers'
+OUT = CHECK_OUTPUT / 'core-extensibility-implementation/consumers'
 REFERENCE = ROOT / 'scripts/core-compatibility-baseline.json'
 REFERENCE_SHA256 = '14d0864f96b837e27535478d62c098ef55bb6e70fe2243de965ed4563774d3ca'
 PROBE = ROOT / 'scripts/probes/core_compat.rs'

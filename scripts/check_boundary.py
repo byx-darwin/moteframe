@@ -69,6 +69,7 @@ ROOT_FILES = {
     "docs/ui-configuration-review-r02.md", "docs/ui-configuration-implementation.md", "docs/ui-configuration.md", "docs/plans/2026-11-02-ui-configuration.md",
 }
 SCRIPTS = {
+    "scripts/build_cache.py", "scripts/tests/test_build_cache.py",
     "scripts/check_secrets.py", "scripts/tests/test_secrets.py",
     "scripts/check_boundary.py", "scripts/commit_message.py", "scripts/check_example.py",
     "scripts/cargo_artifacts.py", "scripts/check_packages.py", "scripts/tests/test_boundary.py",

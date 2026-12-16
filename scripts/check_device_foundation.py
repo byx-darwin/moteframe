@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 
-from cargo_artifacts import target_libraries
+from cargo_artifacts import CHECK_OUTPUT, host_environment, target_libraries
 
 from check_boundary import RESOLVED_UPSTREAM, REGISTRY, RUST_FILES
 from check_core_compatibility import (ROOT, TARGET, SEEDS, LINKER, PROFILE, fixed_environment,
@@ -18,7 +18,7 @@ from check_ui_memory import linked_sections
 
 APP=ROOT/'examples/device-foundation'
 MANIFEST=APP/'Cargo.toml'
-OUT=ROOT/'target/device-foundation'
+OUT=CHECK_OUTPUT / 'device-foundation'
 PROBE=ROOT/'scripts/probes/device_foundation.rs'
 LAYOUTS={'APP_'+key for key in ['UI','DEMO','SESSION','SERVICES','LINK','CATALOG','RENDER',
                                 'SOURCE','SINK','PIXEL_BYTES','RAW_CAPACITY','EVENT_CAPACITY',
@@ -141,7 +141,7 @@ def validate_evidence(cases):
 
 def cargo(args,log,features):
     result=subprocess.run(['cargo',args[0],'--manifest-path',str(MANIFEST),'--offline','--locked',
-                           *args[1:],*features],cwd=ROOT,env={**os.environ,'CARGO_TARGET_DIR':str(OUT/'build')},
+                           *args[1:],*features],cwd=ROOT,env=host_environment(OUT/'build'),
                           text=True,capture_output=True)
     (OUT/log).write_text(result.stdout+result.stderr)
     if result.returncode:raise RuntimeError('Cargo failed: '+log+'\n'+result.stdout+result.stderr)
@@ -226,7 +226,7 @@ def main():
             'probe_sha256':hashlib.sha256(PROBE.read_bytes()).hexdigest(),'cases':cases,
             'limits':'Synthetic host execution, Cortex-M33 link and local frames in this monomorphized consumer only. Owned layouts overlap nested fields and are not added to compiler frames. Excludes complete call chain, IRQ, pools, real clocks/radio and optical hardware behavior.'}
     (OUT/'report.json').write_text(json.dumps(report,indent=2,sort_keys=True)+'\n')
-    print('Default/small outputs identical; report: target/device-foundation/report.json')
+    print('Default/small outputs identical; report:', (OUT / 'report.json').relative_to(ROOT))
 
 
 if __name__=='__main__':

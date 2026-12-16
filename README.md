@@ -368,6 +368,9 @@ UI 继续使用现有 ResourceKey/Metadata/View；不可变目录与可变 reade
 第一次准备依赖可显式运行 `cargo fetch --locked`。已有依赖后，回归命令均离线执行。
 
 ```sh
+make cache-report    # 统计 7 个 target 的磁盘占用，合计超过 3 GiB 时提示复查
+make cache-prune-dry # 预览 7 天以上的增量缓存，按目录列出数量和预计释放空间
+make check-lean      # 独立目录运行 check build，自动回收本轮产物
 make check           # 格式、主机/ARM lint、测试、文档与边界检查
 make build           # 默认 Cortex-M33 release 库，可通过 TARGET 覆盖
 make example         # 生成 target/moteframe-demo.ppm，并检查实际像素
@@ -385,6 +388,105 @@ make secrets         # 本地工作树密钥扫描
 make hooks-install   # 安装 pre-commit / commit-msg hooks
 make hooks           # 对实际源文件执行 hooks，不暂存或提交
 ```
+
+日常开发用 `make check` 复用缓存；批量验收用 `make check-lean`。两者的 `build` 都构建框架 ARM 库，产品固件另行链接。
+低占用模式为本轮创建独立的 `target/lean.*`，覆盖共享的 `CARGO_TARGET_DIR` 和 `CARGO_BUILD_BUILD_DIR`。
+并发构建的输出互相隔离，Cargo 仍可能短暂等候用户级依赖缓存锁。
+常规开发、测试及 UI、设备组合示例的子进程关闭增量编译并使用 1 级调试信息。固定资源探针和 Release 优化设置保持原样。
+正常退出或检查失败后自动回收本轮目录。需要留存报告时使用常规入口。
+
+**清理历史缓存（macOS / Linux）**
+
+1. 运行 `make cache-prune-dry`。它只在当前工作树的 Git 管理目录写入 `moteframe-cache-preview.json`，打印各目录候选数、预计释放空间和执行命令。
+2. 核对范围后复制输出的 `make cache-prune PLAN=…`。要在整仓检查成功后自动清理同一份清单，用 `make check-lean PLAN=…`。不带清单的 `check-lean` 只回收本轮产物。
+3. 清单按工作树和 SHA-256 校验。清单缺失、摘要不符或工作树不符会拒绝执行。新增、指纹变化、预览或执行时忙碌的单元均跳过。再次预览会替换本工作树的清单。
+
+仅检查 7 个构建目录内主机及 Cortex-M33 的 `debug/incremental`，单元内所有目录和文件的修改时间都须早于 7 天前。
+逐个构建目录尝试获取 Cargo 锁，缺少构建锁、符号链接、未知文件与不完整会话均跳过。
+按目录估算释放空间，扣除仍有硬链接引用的文件。3 GiB 只触发提示。清理后首次编译可能较慢。
+实测日志、验收镜像和全片回读按 [归档规则](AGENTS.md) 保存在临时构建目录之外。
+强制终止或文件替换时可能留下 `lean.*`、`.retire-*` 或 `.prune-*`，请先人工核对，后续清理不会递归删除这些残留目录。
+
+<details>
+<summary>低占用构建离线验收 · 2026-12-16</summary>
+
+首轮以 `a3ddb93` 加本地构建工具改动、Rust 1.100.1 验证（记录 `cache-trial.8upqMvdG`）。
+从空构建目录分别运行 `make check build` 和 `make check-lean`，均通过。
+常规检查结束保留 1,386,232 KiB，低占用检查结束前为 1,214,660 KiB，退出后本轮目录已移除。
+另验失败退出、占用锁和硬链接计量。以下为 FR8029D 的独立交叉链接，未上板。
+
+`thumbv8m.main-none-eabi` Release，`ble-gatt-xip,ble-gatt-event-driven`，
+长包加 `ble-gatt-dle`，FreeRTOS 加 `ble-gatt-freertos`。两组用相同路径和顺序，
+每组首项冷构建，后续复用组内依赖。单轮耗时仅供参考。各组对应 ELF 与载荷摘要均一致。
+
+| 配置 | 载荷 B | 常规 s | 低占用 s | XIP 加载段依次拼接的 SHA-256 |
+| --- | ---: | ---: | ---: | --- |
+| 裸机短包 | 68,024 | 6.71 | 6.02 | `0db893ac0f44a07043b7a10fc7d8d6f0b19934d001702451381e403d65d5e9b4` |
+| FreeRTOS 短包 | 71,296 | 2.50 | 2.23 | `2b84fae14ae54e514e23bbc03b20704826b2d4c1b19cb3325bda104618eb257e` |
+| 裸机长包 | 74,136 | 2.37 | 2.16 | `d643f2fb3126ddb5b4550961e5d5036c9e496a76639136691c82e1ed50ae4fa1` |
+| FreeRTOS 长包 | 77,384 | 2.40 | 2.28 | `f45a8e6a93334e45e5be1da1c42019685ee16efa8bf1a75a33b7f15731a6fd77` |
+
+**清理修复复测**（`a3ddb93` 加本地修复，记录 `cache-fix.pJib0EDQ`）。
+常规 `make check build` 与 `make check-lean` 都通过。常规目录保留 1,392,320 KiB，
+低占用目录回收前为 642,532 KiB，退出后为 0 KiB。这是结束时的目录占用，不代表峰值。
+最终 205 项 Python 测试通过，其中 18 项为缓存回归，包括替换目录和同名文件、清单漂移、部分锁占用、共享路径覆盖与失败退出。
+两个临时工程同时编译时，命令行和环境指定的共享目录均未写入。常规及低占用组分别链接以上四个固件，
+每组构建目录占用 106,680 KiB。固定源码路径后，四个 ELF 和四个加载段摘要与首轮逐一相同。
+
+跨目录复验时即使固定 Cargo 输出路径，换一个源码检出路径也得到另一组摘要，裸机长包为 74,144 B。
+在该路径下常规和低占用两组的 ELF 和载荷摘要仍分别一致。复现上表摘要需同时固定源码路径、工具链和构建参数。
+
+**复现 FR8029D 对照**　在仓库根目录运行，先将 `FREERTOS_KERNEL_DIR` 指向本地 V11.2.0 内核（`0adc196`）。
+两组使用相同路径，每组从空目录开始。输出组别、运行时、包型、秒数、载荷字节数、ELF 和载荷 SHA-256。
+用 `du -sk` 记录每组结束时的 KiB。退出后移除本次临时目录。独立 Release 固件占用与整仓检查分开统计。
+
+```sh
+python3 -B - <<'PY'
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
+import os, subprocess, sys
+
+fw = Path("devices/firmware/fr8029d-bringup")
+sys.path.insert(0, str(fw / "tools"))
+from gatt_notify_memory import inspect_image
+
+assert "FREERTOS_KERNEL_DIR" in os.environ
+reference = {}
+Path("target").mkdir(exist_ok=True)
+with TemporaryDirectory(dir="target") as tmp:
+    out = Path(tmp).resolve() / "build"
+    for group in ("base", "lean"):
+        env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(out))
+        for key in ("CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG",
+                    "CARGO_PROFILE_TEST_DEBUG", "CARGO_BUILD_BUILD_DIR"):
+            env.pop(key, None)
+        if group == "lean":
+            env.update(CARGO_INCREMENTAL="0", CARGO_PROFILE_DEV_DEBUG="1",
+                       CARGO_PROFILE_TEST_DEBUG="1")
+        for packet in ("short", "long"):
+            for runtime in ("bare", "rtos"):
+                features = "ble-gatt-xip,ble-gatt-event-driven"
+                if packet == "long":
+                    features += ",ble-gatt-dle"
+                if runtime == "rtos":
+                    features += ",ble-gatt-freertos"
+                start = monotonic()
+                subprocess.run(["sh", str(fw / "build-radio.sh"), "--offline",
+                                "--features", features], env=env, check=True)
+                elapsed = monotonic() - start
+                elf = (out / "thumbv8m.main-none-eabi/release/fr8029d-ble-adv").read_bytes()
+                payload = b"".join(data for _, data in inspect_image(elf, xip=True).loads)
+                hashes = sha256(elf).hexdigest(), sha256(payload).hexdigest()
+                print(group, runtime, packet, round(elapsed, 2), len(payload), *hashes)
+                assert reference.setdefault(features, hashes) == hashes
+        subprocess.run(["du", "-sk", str(out)], check=True)
+        out.rename(out.with_name(group))
+PY
+```
+
+</details>
 
 `cargo fetch` 需要网络；Rust 回归使用 `--offline --locked`。
 `make supply-chain` 使用已有 advisory 缓存；更新 advisory 数据库属于另一次显式网络操作。

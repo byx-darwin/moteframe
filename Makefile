@@ -5,6 +5,31 @@ TARGET ?= thumbv8m.main-none-eabi
 
 check: fmt lint test doc boundary python-tests example memory ui-config ui-low-memory core-compat i2c-compat portable assets-input device-foundation packages independent
 
+# Limit debug changes to ordinary Cargo jobs. Resource checks verify the
+# original compiler environment and use their own fixed release profiles.
+ifneq ($(MOTEFRAME_CHECK_DIR),)
+lint test doc example independent: export CARGO_PROFILE_DEV_DEBUG = 1
+lint test doc example independent: export CARGO_PROFILE_TEST_DEBUG = 1
+lint test doc example independent: export CARGO_INCREMENTAL = 0
+endif
+
+.PHONY: cache-report cache-prune-dry cache-prune check-lean
+cache-report:
+	$(PYTHON) -B scripts/build_cache.py report
+
+cache-prune-dry:
+	$(PYTHON) -B scripts/build_cache.py preview
+
+cache-prune:
+	$(PYTHON) -B scripts/build_cache.py prune "$$PLAN"
+
+check-lean: export MOTEFRAME_MAKE := $(MAKE)
+check-lean:
+	$(PYTHON) -B scripts/build_cache.py lean "$$MOTEFRAME_MAKE"
+ifeq ($(origin PLAN),command line)
+	$(PYTHON) -B scripts/build_cache.py prune "$$PLAN"
+endif
+
 fmt:
 	cargo fmt --all -- --check
 
@@ -33,8 +58,8 @@ build:
 
 example:
 	$(PYTHON) -c "from pathlib import Path; Path('target').mkdir(exist_ok=True)"
-	cargo run -p moteframe-ui --example offline --offline --locked -- target/moteframe-demo.ppm
-	$(PYTHON) scripts/check_example.py target/moteframe-demo.ppm
+	cargo run -p moteframe-ui --example offline --offline --locked -- "$(or $(MOTEFRAME_CHECK_DIR),target)/moteframe-demo.ppm"
+	$(PYTHON) scripts/check_example.py "$(or $(MOTEFRAME_CHECK_DIR),target)/moteframe-demo.ppm"
 
 ui-config:
 	$(PYTHON) scripts/check_ui_configuration.py

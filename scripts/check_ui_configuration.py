@@ -4,10 +4,11 @@ from pathlib import Path
 import itertools
 import json
 import subprocess
+from cargo_artifacts import CHECK_OUTPUT, host_environment
 from check_memory import TARGET
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / 'target/ui-config-implementation/consumers'
+OUT = CHECK_OUTPUT / 'ui-config-implementation/consumers'
 COMMON = '''#![no_std]
 use moteframe_ui as ui;
 use ui::graphics::pixelcolor::BinaryColor as C;
@@ -85,7 +86,7 @@ def consumer(name, features, body, success=True, diagnostic=None, helper=False):
     (directory / 'Cargo.toml').write_text('[package]\nname="ui-consumer"\nversion="0.0.0"\nedition="2024"\n[workspace]\n[dependencies]\n' + deps + '\n')
     (directory / 'src/lib.rs').write_text(COMMON + body)
     subprocess.run(['cargo','generate-lockfile','--manifest-path',str(directory/'Cargo.toml'),'--offline'],check=True,capture_output=True,text=True)
-    result = subprocess.run(['cargo', 'build', '--locked', '--message-format=json', '--manifest-path', str(directory / 'Cargo.toml'), '--offline', '--target', TARGET, '--target-dir', str(OUT / 'build')], capture_output=True, text=True)
+    result = subprocess.run(['cargo', 'build', '--locked', '--message-format=json', '--manifest-path', str(directory / 'Cargo.toml'), '--offline', '--target', TARGET, '--target-dir', str(OUT / 'build')], env=host_environment(), capture_output=True, text=True)
     log = result.stdout + result.stderr
     (directory / 'result.log').write_text(log)
     try:
@@ -116,7 +117,7 @@ def main():
         fixture = OUT / name
         fixture.mkdir(parents=True, exist_ok=True)
         flags = ['--no-default-features'] + (['--features', ','.join(selected)] if selected else [])
-        runtime = subprocess.run(['cargo','test','-p','moteframe-ui','--all-targets','--offline','--locked',*flags], cwd=ROOT, capture_output=True, text=True)
+        runtime = subprocess.run(['cargo','test','-p','moteframe-ui','--all-targets','--offline','--locked',*flags], cwd=ROOT, env=host_environment(), capture_output=True, text=True)
         (fixture/'runtime.log').write_text(runtime.stdout+runtime.stderr)
         if runtime.returncode:
             raise RuntimeError(name + ': runtime subset failed\n' + runtime.stdout + runtime.stderr)
@@ -142,7 +143,7 @@ def main():
     for name, body, diagnostic in cases:
         report.append(consumer(name, features, body, False, diagnostic))
     report.append(consumer('feature-unification', [], 'pub fn merged()->Result<(),ui::ConfigError>{let _=ui::LayoutSettings::new();let _=ui::FrameInterval::Unlimited;let _=feature_helper::FrameInterval::Unlimited;let mut state=ui::UiState::new(settings(),Dimensions::new(2,2),ui::ResourceView::empty(&()))?;let mut pixels=[C::Off;2];let mut session=ui::RefreshSession::new(&mut state,&mut pixels,ui::RefreshSettings::new())?;let mut d=Screen;let _=session.draw(ui::DisplayBinding::new(&mut d,1),ui::ResourceView::empty(&()),|_,_|Ok::<_,()>(()),|_|Ok::<_,()>(()));Ok(())}', helper=True))
-    path = ROOT / 'target/ui-config-implementation/features.json'
+    path = CHECK_OUTPUT / 'ui-config-implementation/features.json'
     path.write_text(json.dumps(report, indent=2)+'\n')
     print(f'UI consumers: {len(report)} passed (16 feature subsets, absent APIs, ownership and feature unification).')
 

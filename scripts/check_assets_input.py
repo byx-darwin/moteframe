@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-from cargo_artifacts import target_libraries
+from cargo_artifacts import CHECK_OUTPUT, target_libraries
 
 from check_core_compatibility import (ROOT, TARGET, SEEDS, LINKER, context,
                                       fixed_environment, libraries, options, run, validate_case)
@@ -13,7 +13,7 @@ from check_memory import read_layout, read_object
 from check_ui_memory import linked_sections
 
 PROBE = ROOT / 'scripts/probes/assets_input.rs'
-OUT = ROOT / 'target/assets-input/resources'
+OUT = CHECK_OUTPUT / 'assets-input/resources'
 MODES = {'off': 'ai_off', 'assets2': 'ai_assets2', 'assets16': 'ai_assets16',
          'input1': 'ai_input1', 'input4': 'ai_input4', 'input16': 'ai_input16'}
 

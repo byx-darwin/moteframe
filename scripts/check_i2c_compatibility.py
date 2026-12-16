@@ -8,14 +8,14 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cargo_artifacts import target_libraries
+from cargo_artifacts import CHECK_OUTPUT, target_libraries
 from check_core_compatibility import (ROOT, TARGET, SEEDS, LINKER, context, digest,
                                       fixed_environment, libraries, options, run)
 from check_memory import read_layout, read_object
 from check_ui_memory import linked_sections
 from check_build_context import validate_context
 
-OUT = ROOT / 'target/i2c-extensibility/consumers'
+OUT = CHECK_OUTPUT / 'i2c-extensibility/consumers'
 PROBE = ROOT / 'scripts/probes/i2c_compat.rs'
 REFERENCE = ROOT / 'scripts/i2c-compatibility-baseline.json'
 REFERENCE_SHA256 = 'a3fde29889da2ffbfb8ca3ed9fa4dda5566b831a8dc122294934733fef03ae34'
