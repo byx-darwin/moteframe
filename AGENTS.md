@@ -1,46 +1,96 @@
 # MoteFrame contributor and agent rules
 
-- Portable framework crates in `crates/` cover interfaces, drawing, display
-  transport, buses, read-only storage views, bounded BLE values, assets, and input.
-  Keep these runtime crates `no_std`, allocation-free, and `forbid(unsafe_code)`.
-- Shared BLE components and reusable external peripheral drivers belong in
-  `devices/crates/`. Place register, radio and Flash drivers under
-  `devices/chips/<vendor>/`, sharing family code where chip behavior agrees.
-  Board wiring, pin assignments and jumpers belong in `devices/boards/<board>/`.
-  Firmware composes those layers and sets partitions, timing and build profiles.
-  The shared FreeRTOS bridge lives in `devices/runtimes/freertos/`.
-  Keep these device dependencies out of the portable framework. Follow the
-  [hardware architecture](docs/architecture/hardware-support.md).
-  Keep private product code, vendor files, original assets and device dumps
-  outside the repository.
-- Use `embedded-hal` and `embedded-graphics`; avoid duplicate abstractions when
-  their existing contracts apply. Runtime crates must not depend on `std`.
-- Preserve synchronous completion, bounded I/O obligations, first-error
-  reporting, and poisoned-bus behavior. Never retry uncertain writes silently.
-- Hardware examples must be supplied by adapters outside the portable core.
-  Host fixtures demonstrate software behavior, not electrical qualification.
-- Use one responsibility per crate; keep dependencies within this workspace or
-  the explicitly approved upstream dependency set.
-- Run `make check` for Rust changes. When a change affects device code or its
-  build, run the relevant host tests and ARM builds from the
-  [device CI matrix](.github/workflows/check.yml).
-  Shared device crates, chips and boards use `devices/Cargo.toml`. Each bring-up
-  firmware has its own manifest under `devices/firmware/`. For shared changes,
-  build each affected firmware and its applicable bare-metal and FreeRTOS profiles.
-- Run `make supply-chain` for dependency changes. It audits the root, device
-  workspace and each independent firmware manifest using their locked graphs.
-  Fetch their dependencies and the advisory database before working offline.
-  Run `make hooks` before an explicitly authorized commit.
-- Never stage, commit, push, publish, create a release, or operate hardware
-  without explicit user authorization. Repository creation alone is not push
-  authorization. Never run `cargo clean` or overwrite unrelated changes.
-- Test behavior, errors and boundaries; carry the existing regressions with
-  extracted implementations. New behavior needs a failing test first.
-- Public APIs need documentation, explicit errors and `Debug` implementations.
-  Byte/event containers redact payloads, routing identities and backend internals from Debug.
-  No `todo!`, `unimplemented!`, production `unwrap`/`expect`, or hidden failures.
-- Apply Conventional Commits. Keep secrets and private paths out of source,
-  documentation, examples, logs intended for distribution, and commit messages.
+## Scope and ownership
+
+Use the repository, branch, board and environment named by the user. If the
+session points elsewhere, explicitly select the requested checkout. For Git
+work check the directory, branch and status. Preserve existing modifications,
+staged files, untracked work and ignored evidence.
+
+- `crates/` owns portable interfaces and implementations, including storage
+  views and optional configuration writes. Keep portable runtime crates
+  `no_std`, allocation-free and `#![forbid(unsafe_code)]`. Isolate host tools
+  and test dependencies. Keep device dependencies out of the portable core.
+- `devices/crates/` owns reusable peripheral drivers, BLE components,
+  wearable protocols and OTA reception. Keep runtime dependencies free of
+  `std`. Hardware examples use adapters outside portable crates.
+- `devices/chips/<vendor>/` owns registers, clocks, radio and Flash drivers.
+  Share family code where documented behavior agrees. Board wiring, pins
+  and jumpers belong in `devices/boards/<board>/`. Firmware selects services,
+  partitions, timing, interrupts and runtime. Share the FreeRTOS bridge in
+  `devices/runtimes/freertos/`. See [hardware support](docs/architecture/hardware-support.md).
+- Downstream products own their installation policy and acceptance records.
+  Pin the upstream revision and preserve license and attribution when
+  distributing examples. Keep private product code, vendor materials,
+  original assets and device dumps outside this repository. Exclude secrets
+  and private paths from public sources, logs and commit messages.
+
+## Find the relevant embedded guide
+
+Use the guide matching the task. For a narrow lookup, consult the owning
+manifest or implementation directly. Examples run from a MoteFrame checkout
+unless specified. Downstream builds use the product lockfile and release bin.
+
+| Task | Guide |
+| --- | --- |
+| Portable runtime dependencies and allocation | [no_std](.agents/skills/embedded-no-std/SKILL.md) |
+| I²C or SPI device transactions | [Peripheral drivers](.agents/skills/embedded-peripheral-drivers/SKILL.md) |
+| Chip, board, startup and runtime integration | [Board bring-up](.agents/skills/embedded-board-bringup/SKILL.md) |
+| Image budgets and measurement evidence | [Verification](.agents/skills/embedded-verification/SKILL.md) |
+| GATT, sessions and roles | [BLE protocol](.agents/skills/embedded-ble-protocol/SKILL.md) |
+| Deferred configuration and durable recovery | [Flash storage](.agents/skills/embedded-flash-storage/SKILL.md) |
+| Update reception, trial boot and rollback | [OTA recovery](.agents/skills/embedded-ota-recovery/SKILL.md) |
+| Rendering, transfer and touch mapping | [Display and input](.agents/skills/embedded-display-input/SKILL.md) |
+
+## Implementation contracts
+
+- Reuse `embedded-hal` and `embedded-graphics` where applicable. Give each
+  crate one responsibility. Use workspace or approved upstream dependencies.
+- Preserve synchronous completion, bounded I/O, first-error reporting and
+  poisoned-bus behavior. Never silently retry uncertain writes. Distinguish
+  active RAM values from committed values verified by readback.
+- Establish a failing test for new behavior first. Cover failures and
+  boundaries. Keep regressions with extracted code. Document public APIs,
+  provide explicit errors and implement `Debug`. Redact payloads, routing
+  identities and backend internals in byte and event container diagnostics.
+  No production `unwrap` or `expect`, `todo!`, `unimplemented!` or hidden failures.
+
+## Verification
+
+- Run `make check` at the root for Rust changes. For device or build
+  changes also run the relevant host and target jobs from the
+  [CI matrix](.github/workflows/check.yml). Shared devices use
+  `devices/Cargo.toml`. Each bring-up firmware has its own manifest.
+  Cover each affected consumer and applicable bare-metal and FreeRTOS
+  profiles. Check peripheral and dual builds for role changes, short and
+  long packets for buffer or scheduling changes, and OTA-enabled images
+  for upgrade claims. Resolve feature names per manifest.
+- For dependency changes run `make supply-chain` across the locked root,
+  device and independent firmware graphs. Prepare dependency and advisory
+  data before offline work. Report missing inputs and skipped checks.
+- For documentation check references, commands and claims within scope.
+  Distinguish host tests, fault replay, cross-compilation, ELF linking, CI
+  and hardware measurements. Report Flash load, static RAM and reserved
+  stack from the matching ELF. Runtime headroom needs the measured stack,
+  workload, method and profile-specific threshold. Reuse evidence only
+  when the candidate, configuration and measured claim still match.
+
+## Authorization and Git
+
+- Require explicit user authorization for staging, commits, merges, pushes,
+  publishing, releases, cleanup and hardware access. This includes debugger
+  connections, device reads, resets, flashing and OTA. Respect the approved
+  scope and continue independent checks when one step is blocked.
+- Use Conventional Commits. Run `make hooks` before an authorized commit.
+  It includes non-ignored untracked files and can rewrite them. Inspect the
+  inputs, isolate the candidate if needed and recheck the final diff. Keep
+  hooks enabled. Never run `cargo clean` or overwrite unrelated work.
+- Reuse a checkout for sequential work when appropriate. Inspect registered
+  worktrees before switching or creating one. Follow the host's worktree
+  location and attachment requirements. For ordinary CLI use, verify the
+  ignore rule and use `.worktree/<task>/` under the primary checkout.
+  The boundary skips registered project worktrees during its disk scan and
+  checks the parent index.
 
 ## Debug logs and firmware evidence
 
@@ -85,11 +135,6 @@
 
 ## Acceptance records on main
 
-- Reuse the project checkout for sequential branches. Use a separate worktree
-  when tasks run concurrently or two versions need a side-by-side comparison.
-  Place linked checkouts in `.worktree/<task>/` and keep standalone logs in
-  the build directory or private archive. The source boundary skips registered
-  project worktrees during its disk scan and checks the parent Git index.
 - For a firmware change, record acceptance in its README. For a host-only
   framework or tool change, use the relevant module README or existing
   verification document. For documentation-only changes, record the checks

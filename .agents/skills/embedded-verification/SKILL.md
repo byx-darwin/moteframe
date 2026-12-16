@@ -1,0 +1,40 @@
+---
+name: embedded-verification
+description: Compare embedded image budgets or assess evidence for stack headroom, timing, power and firmware acceptance.
+---
+
+# Compare matched firmware
+
+Pair each candidate with its revision, local changes, board, toolchain,
+target, profile, enabled features, linker layout and workload. Check the
+actual feature graph before attaching a result. Separate a host assertion,
+an offline fault replay, a target build and a board observation.
+
+For the [four FR8029D builds](../embedded-board-bringup/SKILL.md) run this
+host analysis from the MoteFrame root using the printed directory as out.
+These are GATT XIP links. OTA FINISH requires a separate OTA-enabled build.
+
+```sh
+set -eu
+test -d "${out:?set out to the four-ELF directory}"
+for packet in short long; do
+  shasum -a 256 "$out/bare-$packet.elf" "$out/rtos-$packet.elf"
+  python3 -B devices/firmware/fr8029d-bringup/tools/gatt_notify_memory.py compare "$out/bare-$packet.elf" "$out/rtos-$packet.elf"
+done
+```
+
+Report loadable Flash bytes including initialized data, static RAM including
+alignment and BSS, reserved regions and stack reservations separately.
+Use the downstream product ELF and its own linker limits for product claims.
+If a budget fails, compare maps and section deltas with one change at a time.
+
+A reserved stack says nothing about its low-water mark. Measure the minimum
+free bytes per task and interrupt stack under the named worst case, converting
+words using the port's unit. The [SRAM trial](../../../devices/firmware/fr8029d-bringup/tools/gatt_notify_sram_trial.tcl)
+defaults to 512 B for its FreeRTOS BLE task. Check the invoked threshold.
+Other profiles need their own criteria. Mark unavailable measurements pending.
+
+With hardware authorization, record synchronized timestamp or edge traces
+for timing, and rail, voltage, sample rate, workload and integration interval
+for power. Bind observations to a run ID and flashed image digest as well
+as the ELF digest. Follow the [archive rules](../../../AGENTS.md).

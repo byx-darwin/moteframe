@@ -38,6 +38,15 @@ RUST_FILES = {
 }
 PACKAGE_DOCS = {"moteframe-storage": {"storage-config-snapshot.md"}}
 ROOT_FILES = {
+    "docs/plans/2026-12-08-embedded-rust-skills.md",
+    ".agents/skills/embedded-no-std/SKILL.md",
+    ".agents/skills/embedded-peripheral-drivers/SKILL.md",
+    ".agents/skills/embedded-board-bringup/SKILL.md",
+    ".agents/skills/embedded-verification/SKILL.md",
+    ".agents/skills/embedded-ble-protocol/SKILL.md",
+    ".agents/skills/embedded-flash-storage/SKILL.md",
+    ".agents/skills/embedded-ota-recovery/SKILL.md",
+    ".agents/skills/embedded-display-input/SKILL.md",
     ".gitignore", ".pre-commit-config.yaml", ".typos.toml", ".gitleaks.toml", "AGENTS.md", "Cargo.toml",
     "Cargo.lock", "Makefile", "rust-toolchain.toml", "deny.toml", "README.md",
     "CONTRIBUTING.md", "LICENSE", "NOTICE", "NOTICE.md",

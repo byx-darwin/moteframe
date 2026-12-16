@@ -65,6 +65,38 @@ class BoundaryTests(unittest.TestCase):
                 with self.subTest(test_class=node.name):
                     self.assertEqual(duplicates, [])
 
+    def test_only_reviewed_embedded_guides_and_plan_can_ship(self):
+        skills = (
+            "no-std", "peripheral-drivers", "board-bringup", "verification",
+            "ble-protocol", "flash-storage", "ota-recovery", "display-input",
+        )
+        approved = [f".agents/skills/embedded-{name}/SKILL.md" for name in skills]
+        approved.append("docs/plans/2026-12-08-embedded-rust-skills.md")
+        for path in approved:
+            self.write(path, "guide")
+        self.assertEqual(BOUNDARY.validate_files(self.root), [])
+        self.assertEqual(BOUNDARY.validate_tracked(approved), [])
+
+        rejected = [
+            ".agents/skills/embedded-no-std/dump.bin",
+            ".agents/skills/embedded-no-std/private.md",
+            ".agents/skills/embedded-unreviewed/SKILL.md",
+            "docs/plans/2026-12-08-private.md",
+        ]
+        for path in rejected:
+            self.write(path, "private")
+        self.assertCountEqual(
+            [error.split(": ", 1)[1] for error in BOUNDARY.validate_files(self.root)], rejected
+        )
+        self.assertCountEqual(BOUNDARY.validate_tracked(approved + rejected),
+                              ["unreviewed tracked file: " + path for path in rejected])
+
+    def test_approved_skill_cannot_link_to_another_file(self):
+        path = self.root / ".agents/skills/embedded-ble-protocol/SKILL.md"
+        path.parent.mkdir(parents=True)
+        path.symlink_to(self.root / "README.md")
+        self.assertEqual(BOUNDARY.validate_files(self.root), ["symlink: " + path.relative_to(self.root).as_posix()])
+
     def test_should_scan_nested_artifact_directories(self):
         for directory in ["target", ".superpowers", ".git"]:
             with self.subTest(directory=directory):
