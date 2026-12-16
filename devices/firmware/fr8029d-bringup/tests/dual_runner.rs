@@ -563,6 +563,15 @@ fn a_fresh_receiver_requires_idle_nor_and_the_durable_boot_record() {
 
 #[test]
 fn echo_client_rediscovers_handles_after_an_ota_role_handoff() {
+    replay_echo_handoff(b"FR29READ");
+}
+
+#[test]
+fn wrong_read_after_ota_handoff_counts_only_as_a_failed_round() {
+    replay_echo_handoff(b"FR29REAE");
+}
+
+fn replay_echo_handoff(second_read: &[u8]) {
     use fr8029d_bringup::ota_roles::echo::{EchoCentral, SERVICE};
 
     let _guard = HOST.lock().unwrap();
@@ -636,8 +645,19 @@ fn echo_client_rediscovers_handles_after_an_ota_role_handoff() {
         assert_eq!(target, address);
         assert_eq!(parameters, ConnectionParameters::new(25, 0, 72).unwrap());
         peer.send(LinkEvent::CentralConnected(target, parameters));
-        reply_to_echo_peer(&peer, &mut pump, group, stale_handle);
-        pump_until(&mut pump, || central.completed() == round);
+        let response = if round == 1 { b"FR29READ" } else { second_read };
+        reply_to_echo_peer(&peer, &mut pump, group, stale_handle, response);
+        pump_until(&mut pump, || {
+            central.completed() + central.failed() == round
+        });
+        if response != b"FR29READ" {
+            assert_eq!((central.completed(), central.failed()), (1, 1));
+            assert!(
+                peer.replies.borrow().is_empty(),
+                "unexpected CCCD or data write"
+            );
+            return;
+        }
         control.request(RequestedRole::Maintenance);
         pump_until(&mut pump, || advertising.get());
         assert_eq!(control.phase(), Phase::Maintenance);
@@ -657,11 +677,13 @@ fn reply_to_echo_peer(
     pump: &mut impl FnMut(),
     group: u8,
     stale_handle: Option<u8>,
+    response: &[u8],
 ) {
     use fr8029d_bringup::ota_roles::echo::{SERVICE, VALUE};
 
     let value_handle = group + 2;
     let cccd_handle = group + 3;
+    let mut read = false;
     let mut subscribed = false;
     loop {
         let (token, request) = peer.reply(pump);
@@ -672,7 +694,7 @@ fn reply_to_echo_peer(
                 peer.att(&[7, group, 0, cccd_handle, 0]);
             }
             [0x08, start, 0, end, 0, 3, 0x28] if *start == group && *end == cccd_handle => {
-                let mut declaration = vec![9, 21, group + 1, 0, 0x18, value_handle, 0];
+                let mut declaration = vec![9, 21, group + 1, 0, 0x1a, value_handle, 0];
                 declaration.extend(VALUE);
                 peer.att(&declaration);
             }
@@ -680,7 +702,16 @@ fn reply_to_echo_peer(
             [0x04, start, 0, end, 0] if *start == cccd_handle && *end == cccd_handle => {
                 peer.att(&[5, 1, cccd_handle, 0, 2, 0x29]);
             }
+            [0x0a, handle, 0] if *handle == value_handle => {
+                assert!(!read && !subscribed);
+                read = true;
+                peer.att(&[&[0x0b], response].concat());
+                if response != b"FR29READ" {
+                    return;
+                }
+            }
             [0x12, handle, 0, 1, 0] if *handle == cccd_handle => {
+                assert!(read, "CCCD written before reading this connection's value");
                 subscribed = true;
                 peer.att(&[0x13]);
             }

@@ -39,11 +39,13 @@ def reply_to_att(request):
     if request == bytes.fromhex("060100ffff0028") + SERVICE:
         return [bytes([7, FIRST_HANDLE, 0, CCCD_HANDLE, 0])]
     if request == bytes([8, FIRST_HANDLE, 0, CCCD_HANDLE, 0, 3, 0x28]):
-        return [bytes([9, 21, FIRST_HANDLE + 1, 0, 0x18, VALUE_HANDLE, 0]) + VALUE]
+        return [bytes([9, 21, FIRST_HANDLE + 1, 0, 0x1a, VALUE_HANDLE, 0]) + VALUE]
     if request[0] in (6, 8):
         return [bytes([1, request[0], request[1], request[2], 10])]
     if request == bytes([4, CCCD_HANDLE, 0, CCCD_HANDLE, 0]):
         return [bytes([5, 1, CCCD_HANDLE, 0, 2, 0x29])]
+    if request == bytes([0x0a, VALUE_HANDLE, 0]):
+        return [b"\x0bFR29READ"]
     if request == bytes([0x12, CCCD_HANDLE, 0, 1, 0]):
         return [b"\x13"]
     if request[:3] == bytes([0x12, VALUE_HANDLE, 0]):
@@ -283,7 +285,8 @@ class ClientStackCheck:
         self.cpu.emu_start(self.symbols["Reset_Handler"] | 1, 0, timeout=15_000_000, count=5_000_000)
         phase = self.read(self.symbols["fr29dp_gatt_phase"])
         assert self.statuses == [0, 1, 6] and phase == 4, (self.statuses, phase)
-        assert self.att_requests[-2:] == [
+        assert self.att_requests[-4:] == [
+            bytes([0x0a, VALUE_HANDLE, 0]), bytes([0x12, CCCD_HANDLE, 0, 1, 0]),
             bytes([0x12, VALUE_HANDLE, 0]) + PATTERN[:20], bytes([0x12, VALUE_HANDLE, 0, 0xa1, 1]),
         ]
         assert self.transmitted[-1] == b"\x02\x13"

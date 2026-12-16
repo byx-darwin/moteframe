@@ -22,7 +22,7 @@ use embassy_time::{Duration, Timer, with_timeout};
 
 /// UUID of the test peer's echo service, in ATT byte order.
 pub const SERVICE: [u8; 16] = 0x2f80_29d2_7ff7_48b0_a64e_d6eb_c735_b251_u128.to_le_bytes();
-/// UUID of its write and notify characteristic, in ATT byte order.
+/// UUID of its read, write and notify characteristic, in ATT byte order.
 pub const VALUE: [u8; 16] = 0x2f80_29d3_7ff7_48b0_a64e_d6eb_c735_b251_u128.to_le_bytes();
 
 const ECHO: GattEchoProfile = GattEchoProfile::new(SERVICE, VALUE);
@@ -65,7 +65,7 @@ impl EchoCentral {
         }
     }
 
-    /// Successful rounds, each including 20 B echo and 20 + 7 B notification.
+    /// Successful rounds, each including the fixture read, 20 B echo and split reply.
     #[must_use]
     pub fn completed(&self) -> u32 {
         self.completed.get()

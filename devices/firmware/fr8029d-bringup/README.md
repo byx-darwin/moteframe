@@ -458,6 +458,31 @@ cargo test --locked --offline --features ble-central-board,ble-gatt-event-driven
 
 合入时从主线单独重建了两种 release 镜像。槽 A 裸机 payload 为 116,416 B，FreeRTOS 为 119,464 B；工作树归档的对应常规镜像分别为 116,424 B 和 119,464 B。两组 payload 的摘要分别有差异。上表的空口结果对应表中两份带读取断言的验收 ELF。
 
+#### 主机逐轮读取校验（2026-12-16）
+
+[回显客户端](../../crates/ble-host-trouble/src/central_probe.rs)每轮重新发现服务、特征和 CCCD。特征必须可读、支持带响应写入和 Notify。先读取当前句柄，恰好返回 8 B 的 `FR29READ` 才能订阅。TrouBLE 报告实际复制的长度，缓冲多留 1 B，避免把前八字节相同的长值误判为通过。此约束只适用于回显验收服务。
+
+在仓库根运行 [Mac 测试外设](../../scripts/ble_peripheral.swift)：
+
+```sh
+swift devices/scripts/ble_peripheral.swift --timeout 120 --rounds 12
+```
+
+`--rounds` 逐轮检查同一主机从偏移 0 读取、订阅、带响应写入 20 B、提交回显、再写入 2 B 触发 20 + 7 B 通知、取消订阅。省略 `--rounds` 仅用于交互调试。Mac 提交通知后，还要核对板端 `FR29_ROLE_STATUS` 的完成数和失败数。板端收到写响应并逐字节匹配所有通知才计成功。
+
+离线回归覆盖漏读、读错一字节、短值、正确前缀带尾字节、ATT 拒读、换连接或换对端借用读取结果。[主从切换回放](tests/dual_runner.rs)第一轮成功，切回主机后更换句柄并返回错值，计数保持一次成功、增加一次失败，未写入 CCCD 或业务数据。
+
+FR8029D DEV0.2 板测，源码基线 `0fe1dc6` 加本次读取校验改动，私有记录 `fr29-read-0fe1dc6-lmJiIEPv`。两版均使用 `build-radio.sh --role dual --offline --features boot-slot-a` 的 release 镜像，FreeRTOS 追加 `ble-gatt-freertos`。固定 LE 1M、短包，同一台 Mac，每版从启动后的首次尝试开始计数，交换期间不轮询 SWD。
+
+| 槽 A 主机 | 发现并读取 | 20 B 写响应和回显 | 20 + 7 B 通知 | 板端成功 / 失败 | 应用载荷 | ELF SHA-256 |
+|---|---:|---:|---:|---:|---:|---|
+| 裸机 | 12/12 | 12/12 | 12/12 | 12 / 0 | 117,824 B | `d853b33ef70377069e2d2440ea71278be1f5e6e0030550d0759dc48008dc458e` |
+| FreeRTOS | 12/12 | 12/12 | 12/12 | 12 / 0 | 120,880 B | `f97d7a42d60acee6699b0b1afd92b95ef8a7ded8955fa552e9cdcf21e41adc11` |
+
+每版 Mac 记录 12 次读取、24 次写响应（20 B 和 2 B 各 12 次）、36 次通知入队及 12 次取消订阅。两版序号均连续为 1 至 12。J-Link 读到的槽 A 向量表地址均为 `0x10006000`，故障寄存器 CFSR 和 HFSR 均为 0。
+
+两版分别恢复 SDK v0.3.6 并复位。测试前与两次恢复后，Flash 空闲时 SR1/SR2 均为 `0x7C/0x02`（掩码均为 `0xFF`）。两次独立物理回读均为 1,048,576 B，与测试前全片备份逐字节一致，SHA-256 为 `072524958e690a560a70e50ef64ac6d3992aaa8c908ff240d7042cc0d577b5ed`。本次 `make check`、主机及角色回归、16 项板级射频回放与 Swift 自测均通过。漏读和错值在离线回归中注入。
+
 #### 被动扫描窗口超时与 OTA 维护切换（2026-12-08）
 
 在 FR8029D DEV0.2 上，从 `3c67d07` 构建裸机和 FreeRTOS 两份主从版 Flash 槽 A release 验收镜像。通过 J-Link 置位一次性开关，等基带实际报告一个扫描窗口完成，再对驱动屏蔽该窗口的完成通知，直到固件自身的超时处理触发。两条故障路径分别复位后测试，每版每条路径只注入一次。Mac 在扫描恢复测试中广播测试服务，在维护测试中扫描并连接开发板。

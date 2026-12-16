@@ -28,6 +28,7 @@ struct Options {
 
 struct ReconnectCheck {
     private enum Stage {
+        case read
         case subscription
         case echoWrite
         case echoNotify(UInt8)
@@ -38,7 +39,7 @@ struct ReconnectCheck {
     }
 
     let rounds: Int
-    private var stage = Stage.subscription
+    private var stage = Stage.read
     private var device: UUID?
     private var previous: UInt8?
     private(set) var completed = 0
@@ -50,9 +51,24 @@ struct ReconnectCheck {
         self.rounds = rounds
     }
 
+    mutating func read(_ peer: UUID, offset: Int, response: Data) -> Bool {
+        guard !finished else { return false }
+        guard case .read = stage, device == nil || device == peer else {
+            failure = "unexpected_reader_or_stage"
+            return false
+        }
+        guard offset == 0, response == Data("FR29READ".utf8) else {
+            failure = "incorrect_read_response"
+            return false
+        }
+        device = peer
+        stage = .subscription
+        return true
+    }
+
     mutating func subscribe(_ peer: UUID, maxValueBytes: Int) -> Bool {
         guard !finished else { return false }
-        guard case .subscription = stage, device == nil || device == peer else {
+        guard case .subscription = stage, device == peer else {
             failure = "unexpected_subscriber"
             return false
         }
@@ -60,7 +76,6 @@ struct ReconnectCheck {
             failure = "notification_value_too_short"
             return false
         }
-        device = peer
         stage = .echoWrite
         return true
     }
@@ -118,7 +133,7 @@ struct ReconnectCheck {
         }
         completed += 1
         previous = sequence
-        stage = .subscription
+        stage = .read
         return sequence
     }
 
@@ -227,6 +242,7 @@ precondition(Options(["--timeout", "180", "--rounds"]) == nil)
 func completeRound(_ check: inout ReconnectCheck, peer: UUID, sequence: UInt8) {
     let frame = Data((0..<27).map { sequence &+ UInt8($0) })
     let echo = Data(frame.prefix(20))
+    precondition(check.read(peer, offset: 0, response: Data("FR29READ".utf8)))
     precondition(check.subscribe(peer, maxValueBytes: 20))
     precondition(check.write(echo))
     check.submitted(echo)
@@ -236,6 +252,26 @@ func completeRound(_ check: inout ReconnectCheck, peer: UUID, sequence: UInt8) {
     precondition(check.unsubscribe(peer) == sequence)
 }
 
+var missingRead = ReconnectCheck(rounds: 1)
+precondition(!missingRead.subscribe(first, maxValueBytes: 20), "subscription without a read")
+precondition(missingRead.failure != nil && !missingRead.passed)
+
+let readFixture = Data("FR29READ".utf8)
+for badValue in ["FR29REAE", "FR29REA", "FR29READ!"] {
+    var wrongRead = ReconnectCheck(rounds: 1)
+    precondition(!wrongRead.read(first, offset: 0, response: Data(badValue.utf8)))
+    precondition(!wrongRead.subscribe(first, maxValueBytes: 20) && !wrongRead.passed)
+}
+var offsetRead = ReconnectCheck(rounds: 1)
+precondition(!offsetRead.read(first, offset: 1, response: readFixture))
+var otherReader = ReconnectCheck(rounds: 1)
+precondition(otherReader.read(first, offset: 0, response: readFixture))
+precondition(!otherReader.subscribe(second, maxValueBytes: 20))
+var staleRead = ReconnectCheck(rounds: 2)
+completeRound(&staleRead, peer: first, sequence: 1)
+precondition(!staleRead.subscribe(first, maxValueBytes: 20))
+precondition(staleRead.completed == 1 && !staleRead.passed)
+
 var qualified = ReconnectCheck(rounds: 10)
 for round in 0..<10 {
     completeRound(&qualified, peer: first, sequence: UInt8(250) &+ UInt8(round))
@@ -244,6 +280,7 @@ for round in 0..<10 {
 }
 
 var incomplete = ReconnectCheck(rounds: 1)
+precondition(incomplete.read(first, offset: 0, response: readFixture))
 precondition(incomplete.subscribe(first, maxValueBytes: 20) && incomplete.write(value))
 incomplete.submitted(value)
 precondition(incomplete.write(Data([0xa1, 0])))
@@ -252,23 +289,27 @@ precondition(incomplete.unsubscribe(first) == nil)
 precondition(incomplete.failure != nil && !incomplete.passed)
 
 var unsubmitted = ReconnectCheck(rounds: 1)
+precondition(unsubmitted.read(first, offset: 0, response: readFixture))
 precondition(unsubmitted.subscribe(first, maxValueBytes: 20) && unsubmitted.write(value))
 precondition(!unsubmitted.write(Data([0xa1, 0])))
 precondition(!unsubmitted.passed)
 
 var duplicate = ReconnectCheck(rounds: 2)
 completeRound(&duplicate, peer: first, sequence: 0)
+precondition(duplicate.read(first, offset: 0, response: readFixture))
 precondition(duplicate.subscribe(first, maxValueBytes: 20))
 precondition(!duplicate.write(value) && !duplicate.passed)
 
 var unexpected = ReconnectCheck(rounds: 2)
 completeRound(&unexpected, peer: first, sequence: 0)
-precondition(!unexpected.subscribe(second, maxValueBytes: 20) && !unexpected.passed)
+precondition(!unexpected.read(second, offset: 0, response: readFixture) && !unexpected.passed)
 
 var shortValue = ReconnectCheck(rounds: 1)
+precondition(shortValue.read(first, offset: 0, response: readFixture))
 precondition(!shortValue.subscribe(first, maxValueBytes: 19) && shortValue.failure != nil)
 
 var broken = ReconnectCheck(rounds: 1)
+precondition(broken.read(first, offset: 0, response: readFixture))
 precondition(broken.subscribe(first, maxValueBytes: 20) && broken.write(value))
 broken.submitted(Data(1...20))
 precondition(broken.failure != nil && broken.completed == 0)
@@ -348,9 +389,14 @@ final class EchoPeripheral: NSObject, CBPeripheralManagerDelegate {
             peripheral.respond(to: request, withResult: .invalidOffset)
             return
         }
-        request.value = fixture.dropFirst(request.offset)
+        let response = fixture.dropFirst(request.offset)
+        guard qualification?.read(request.central.identifier, offset: request.offset, response: response) != false else {
+            peripheral.respond(to: request, withResult: .unlikelyError)
+            return
+        }
+        request.value = response
         peripheral.respond(to: request, withResult: .success)
-        report("read_response_bytes=\(fixture.count) offset=\(request.offset)")
+        report("read_response_bytes=\(response.count) offset=\(request.offset)")
     }
 
     func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: Error?) {

@@ -5,7 +5,7 @@ use crate::{
     central_client::GattEndpoint,
     host::{
         Controller,
-        prelude::{BleHostError, Connection, Error, GattClient, Stack, Uuid},
+        prelude::{BleHostError, CharacteristicProp, Connection, Error, GattClient, Stack, Uuid},
     },
 };
 use core::{
@@ -15,6 +15,8 @@ use core::{
     task::Poll,
 };
 
+const FIXTURE: &[u8; 8] = b"FR29READ";
+
 /// Test peer service and characteristic UUIDs, in ATT byte order.
 #[derive(Clone, Copy)]
 pub struct GattEchoProfile {
@@ -22,7 +24,7 @@ pub struct GattEchoProfile {
     value: [u8; 16],
 }
 
-/// Test exchange to perform on one freshly subscribed connection.
+/// Test exchange after a fresh discovery, read and subscription.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EchoCheck {
     /// Verify a 20-byte echo and both notifications of a 27-byte response.
@@ -40,7 +42,7 @@ impl fmt::Debug for GattEchoProfile {
 }
 
 impl GattEchoProfile {
-    /// Select the advertised service and its writable, notifiable value.
+    /// Select the advertised service and its readable, writable, notifiable value.
     #[must_use]
     pub const fn new(service: [u8; 16], value: [u8; 16]) -> Self {
         Self { service, value }
@@ -70,7 +72,7 @@ impl GattEchoProfile {
         false
     }
 
-    /// On a fresh link, discover the service, subscribe and verify test replies.
+    /// On a fresh link, discover the service, read `FR29READ`, subscribe and verify replies.
     ///
     /// Sends one 20-byte write and checks its echo. Then sends the two-byte
     /// request `[0xa1, sequence]` and checks the resulting 20- and 7-byte
@@ -91,7 +93,7 @@ impl GattEchoProfile {
             .await
     }
 
-    /// Discover and subscribe, then run the selected check on this link.
+    /// Discover, verify exactly eight bytes (`FR29READ`) and subscribe on this link.
     ///
     /// `FirstFragment` sends `[0xa2, sequence]` and verifies the 20-byte
     /// notification. The caller can then disconnect and use a new sequence
@@ -115,6 +117,16 @@ impl GattEchoProfile {
                 .discover(&client)
                 .await
                 .map_err(crate::central_client::DiscoveryError::into_host_error)?;
+            if !value.props.any(&[CharacteristicProp::Read]) {
+                return Err(Error::InvalidValue.into());
+            }
+            // TrouBLE returns the copied length. Leave one extra byte to
+            // distinguish the exact fixture from a longer value with this prefix.
+            let mut readback = [0; FIXTURE.len() + 1];
+            let len = client.read_characteristic(&value, &mut readback).await?;
+            if readback.get(..len) != Some(FIXTURE.as_slice()) {
+                return Err(Error::InvalidValue.into());
+            }
             let mut notifications = client.subscribe(&value, false).await?;
             let expected: [u8; 27] =
                 core::array::from_fn(|offset| sequence.wrapping_add(offset.to_le_bytes()[0]));

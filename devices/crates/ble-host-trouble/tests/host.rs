@@ -676,6 +676,24 @@ fn upstream_role_handoff_releases_a_late_peripheral_before_central_can_connect_a
 #[cfg(feature = "central")]
 #[test]
 fn upstream_central_scans_reconnects_and_receives_notifications_from_the_current_handles() {
+    replay_echo_read(b"\x0bFR29READ", true);
+}
+
+#[cfg(feature = "central")]
+#[test]
+fn upstream_central_rejects_invalid_reads_before_enabling_notifications() {
+    for response in [
+        &b"\x0bFR29REAE"[..],
+        b"\x0bFR29REA",
+        b"\x0bFR29READ!",
+        b"\x01\x0a\x16\x00\x02", // Read Not Permitted on the new handle
+    ] {
+        replay_echo_read(response, false);
+    }
+}
+
+#[cfg(feature = "central")]
+fn replay_echo_read(second_response: &[u8], success: bool) {
     let echo = GattEchoProfile::new(FIXTURE_SERVICE, FIXTURE_VALUE);
     let backend = Backend::default();
     let hci = HciController::new(Controller::new(backend.clone(), Version::new(8, 0xffff, 1)));
@@ -714,9 +732,17 @@ fn upstream_central_scans_reconnects_and_receives_notifications_from_the_current
             let link = central.connect(&config).await.unwrap();
             assert_eq!(link.role(), Role::Central);
             assert_eq!(link.peer_address(), peers[0]);
-            echo.exchange_with(&stack, &link, sequence, check)
-                .await
-                .unwrap();
+            let result = echo.exchange_with(&stack, &link, sequence, check).await;
+            if check == EchoCheck::FirstFragment || success {
+                result.unwrap();
+            } else if second_response[0] == 1 {
+                assert!(matches!(result, Err(BleHostError::BleHost(Error::Att(_)))));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(BleHostError::BleHost(Error::InvalidValue))
+                ));
+            }
             assert_eq!(link.att_mtu(), 23);
             link.disconnect();
             assert!(matches!(
@@ -725,18 +751,37 @@ fn upstream_central_scans_reconnects_and_receives_notifications_from_the_current
             ));
         }
     });
+    drive_echo_peer(&backend, second_response, success, |cx| {
+        assert!(run.as_mut().poll(cx).is_pending());
+        trial.as_mut().poll(cx).is_ready()
+    });
+}
+
+#[cfg(feature = "central")]
+fn drive_echo_peer(
+    backend: &Backend,
+    second_response: &[u8],
+    success: bool,
+    mut complete: impl FnMut(&mut Context<'_>) -> bool,
+) {
     let mut advertised = false;
     let mut attempts = 0;
     let mut sent = 0;
+    let mut reads = Vec::new();
     let mut subscribed = false;
     let mut deferred_notification: Option<Vec<u8>> = None;
     for _ in 0..256 {
         let mut cx = Context::from_waker(Waker::noop());
-        assert!(run.as_mut().poll(&mut cx).is_pending());
-        if trial.as_mut().poll(&mut cx).is_ready() {
+        if complete(&mut cx) {
             assert_eq!(attempts, 2);
-            let writes = fixture_fragment_writes(&backend);
-            assert_eq!(writes, [(12, 0xa2, 11), (22, 0xa1, 71)]);
+            let writes = fixture_fragment_writes(backend);
+            assert_eq!(reads, [12, 22]);
+            assert_eq!(subscribed, success);
+            if success {
+                assert_eq!(writes, [(12, 0xa2, 11), (22, 0xa1, 71)]);
+            } else {
+                assert_eq!(writes, [(12, 0xa2, 11)]);
+            }
             return;
         }
         let mut radio = backend.0.borrow_mut();
@@ -759,12 +804,26 @@ fn upstream_central_scans_reconnects_and_receives_notifications_from_the_current
         sent = radio.sent.len();
         drop(radio);
         if let Some(notification) = deferred_notification.take() {
-            inject(&backend, &notification);
+            inject(backend, &notification);
         }
         for frame in new_frames {
             if frame.kind() == FrameKind::Start {
+                if let [0x0a, handle, 0] = &frame.payload()[4..] {
+                    assert!(!subscribed);
+                    assert_eq!(*handle, attempts * 10 + 2);
+                    reads.push(*handle);
+                    inject(
+                        backend,
+                        if attempts == 1 {
+                            b"\x0bFR29READ"
+                        } else {
+                            second_response
+                        },
+                    );
+                    continue;
+                }
                 deferred_notification = fixture_att_response(
-                    &backend,
+                    backend,
                     attempts * 10,
                     &frame.payload()[4..],
                     &mut subscribed,
@@ -774,7 +833,7 @@ fn upstream_central_scans_reconnects_and_receives_notifications_from_the_current
     }
     panic!(
         "the central trial did not complete after {attempts} attempts; opcodes {:02x?}",
-        fixture_opcodes(&backend)
+        fixture_opcodes(backend)
     );
 }
 
@@ -826,7 +885,7 @@ fn fixture_att_response(
         }
         [0x08, start, 0, last, 0, 3, 0x28] if *start == base && *last == end => {
             let mut declaration = [0; 23];
-            declaration[..7].copy_from_slice(&[9, 21, base + 1, 0, 0x18, value, 0]);
+            declaration[..7].copy_from_slice(&[9, 21, base + 1, 0, 0x1a, value, 0]);
             declaration[7..].copy_from_slice(&FIXTURE_VALUE);
             inject(backend, &declaration);
         }

@@ -103,7 +103,7 @@ cargo build --locked --offline --profile gatt --target thumbv8m.main-none-eabi \
 
 复位入口按参考手册 V1.5 §2.3、§3.4.17 使能 SRAM1 和 SRAM2，并回读确认。SDK v0.3.6 头文件的时钟位域顺序与该手册有差异。首块 DP 板须由调试器在装载前独立确认两块 SRAM 的时钟和地址读写，用 `0x20008000`、`0x20010000` 的独立测试字核对两块区域。模型使用手册位图。
 
-使用主动建链一节的五字请求、工厂 RF 记录和板级时间戳校正，最后把 `0x31435447` 写入 `fr29dp_scan_command`。探针只连接指定对端。测试外设可用 [Mac BLE 外设](../../scripts/ble_peripheral.swift)。控制器通过 HCI 把连接、ACL 和发送确认交给 TrouBLE，依次发现测试服务及特征、写 CCCD 订阅、验证 20 B 带响应写入回显和再一次写入触发的 20＋7 B 两条连续通知。最后等待断开完成。同一启动中下轮命令须重新提供五字请求和新种子。
+使用主动建链一节的五字请求、工厂 RF 记录和板级时间戳校正，最后把 `0x31435447` 写入 `fr29dp_scan_command`。探针只连接指定对端。测试外设可用 [Mac BLE 外设](../../scripts/ble_peripheral.swift)。控制器通过 HCI 把连接、ACL 和发送确认交给 TrouBLE，依次发现测试服务及特征、读取并逐字节核对 8 B 的 `FR29READ`、写 CCCD 订阅、验证 20 B 带响应写入回显和再一次写入触发的 20＋7 B 两条连续通知。最后等待断开完成。同一启动中下轮命令须重新提供五字请求和新种子。
 
 同一次启动内，每次进入 GATT 回显都取下一个 8 位序号，20 B 写入值和 `A1` 请求使用同一个序号。序号从 1 开始，按 256 回绕，来自上一轮的回显会在当前字节比对时触发 GATT 错误。主从版的验收回显跨角色切换使用同一计数器。
 
@@ -124,7 +124,7 @@ cargo build --locked --offline --profile gatt --target thumbv8m.main-none-eabi \
 
 完整设备矩阵复测 `fr29dp-device-workflow.iPk34t9B` 重现了三种 GATT Client 加 PSRAM 的 SRAM 链接超限。改用共用的精简内存例程，并在 GATT 驱动内部直接构造射频状态后，最重的 FreeRTOS、PSRAM 与 BLE 计时组合从 78,656 B 降为 74,284 B，符合原 74 KiB 装载区。FreeRTOS GATT Client 任务栈增加 512 B 至 10 KiB，最重组合的静态 RAM 为 12,216 B，计入对齐后在原数据区剩余 68 B。5 份镜像各通过 18 项 GATT 指令模型，最低余量为裸机 2,824 B、FreeRTOS 760 B。另通过 21 项 PSRAM 容量、留存及故障回归和 2,250 项精简内存例程对照。高速空口时序和实际栈水位待板测。
 
-设备 CI 为最重的 GATT Client 构建运行 [任务栈回归](tools/check_gatt_client_stack.py)。模型执行 ELF 中的启动和 GATT 任务，模拟 FreeRTOS 首次调度与 ATT 对端。服务发现、订阅、20 B 回显、连续 20＋7 B 通知及主动断开全部完成后，取实时 PSP 和填充值水位估算中较小的余量，门槛为 512 B。用 CI 相同版本的 `pyelftools==0.32` 和 `unicorn==2.1.4` 可复跑。
+设备 CI 为最重的 GATT Client 构建运行 [任务栈回归](tools/check_gatt_client_stack.py)。模型执行 ELF 中的启动和 GATT 任务，模拟 FreeRTOS 首次调度与 ATT 对端。服务发现、读取 `FR29READ`、订阅、20 B 回显、连续 20＋7 B 通知及主动断开全部完成后，取实时 PSP 和填充值水位估算中较小的余量，门槛为 512 B。用 CI 相同版本的 `pyelftools==0.32` 和 `unicorn==2.1.4` 可复跑。
 
 ```sh
 cargo build --locked --offline --profile gatt --target thumbv8m.main-none-eabi \
@@ -132,7 +132,9 @@ cargo build --locked --offline --profile gatt --target thumbv8m.main-none-eabi \
 python3 tools/check_gatt_client_stack.py target/thumbv8m.main-none-eabi/gatt/fr8029dp-heartbeat
 ```
 
-复测记录 `fr29dp-ci-stack-check.HubR47AA` 用同一个检查入口核对两个已链接的 ELF。当前 10 KiB 任务栈的两种估算均为 760 B。原先 9.5 KiB 的对照镜像完成 GATT 交换后测得 248 B，脚本按门槛返回失败。最终产品镜像的 FreeRTOS 调度、空口时序和栈水位仍需在板上采集。
+复测记录 `fr29dp-ci-stack-check.HubR47AA` 用同一个检查入口核对两个已链接的 ELF。当时 10 KiB 任务栈的两种估算均为 760 B。原先 9.5 KiB 的对照镜像完成 GATT 交换后测得 248 B，脚本按门槛返回失败。最终产品镜像的 FreeRTOS 调度、空口时序和栈水位仍需在板上采集。
+
+2026-12-16 在 `0fe1dc6` 加逐轮读取校验的工作树上，按上述命令复跑，10 KiB 任务栈的填充值和实时 PSP 估算余量均为 752 B，通过 512 B 门槛。ELF SHA-256 为 `2d1a000b3b6acedf5db6cc44bb621d4b45abbaa84c15cf5c4d542c53762066a3`。此结果仅来自 FR8029DP 离线模型。
 
 ### Mac 主机重连验收
 
@@ -142,7 +144,7 @@ python3 tools/check_gatt_client_stack.py target/thumbv8m.main-none-eabi/gatt/fr8
 swift devices/scripts/ble_peripheral.swift --timeout 180 --rounds 10 > mac-central.log
 ```
 
-Mac 对同一个 Central 逐轮核对新订阅、20 B 写入及回显、`A1` 写入及 20＋7 B 通知提交、取消订阅事件。各轮从当前序号继续递增，允许 255 回绕到 0。对端可接收的通知值不足 20 B 时提前拒绝。Mac 完成十轮后输出 `central_rounds=10/10 result=passed`，未完成或序号错误时返回失败。板端还须逐轮读到 `fr29dp_central_status=6`、`fr29dp_gatt_phase=4`，确认收到了完整回显和本地主动断开确认。首次联调同时核对 macOS 在本地主动断开后的取消订阅事件。
+Mac 对同一个 Central 逐轮核对偏移为 0 的 8 B 读取响应、新订阅、20 B 写入及回显、`A1` 写入及 20＋7 B 通知提交、取消订阅事件。各轮从当前序号继续递增，允许 255 回绕到 0。对端可接收的通知值不足 20 B 时提前拒绝。Mac 完成十轮后输出 `central_rounds=10/10 result=passed`，未完成或序号错误时返回失败。板端还须逐轮读到 `fr29dp_central_status=6`、`fr29dp_gatt_phase=4`，确认收到了完整回显和本地主动断开确认。首次联调同时核对 macOS 在本地主动断开后的取消订阅事件。
 
 离线记录 `fr29dp-central-mac-rounds.upKrF4y6` 从四份当前 Cortex-M33 镜像提取十轮实际 ATT 写入，并通过同一 Swift 队列和逐轮判定回放。四组均通过。每组的旧序号、最后一段未提交和最后一轮缺少取消订阅事件均未通过。另在四份板端模型中丢弃主动断开确认，结果均为状态 35、阶段 3。Mac CoreBluetooth 和射频实测待产品板验收。
 
@@ -154,8 +156,8 @@ Mac 对同一个 Central 逐轮核对新订阅、20 B 写入及回显、`A1` 写
 
 | 顺序 | 写入 `fr29dp_scan_command` | 板端校验 |
 | --- | --- | --- |
-| 1 | `0x32435447`（`GTC2`） | 发现并订阅后发送 `A2` 和一字节序号，校验返回的 20 B 首段，主动断开并等链路确认。 |
-| 2 | `0x31435447`（`GTC1`） | 重连并重新发现、订阅，用新序号做 20 B 回显，再发送 `A1` 校验新的 20＋7 B 通知。 |
+| 1 | `0x32435447`（`GTC2`） | 发现、核对 `FR29READ` 并订阅后发送 `A2` 和一字节序号，校验返回的 20 B 首段，主动断开并等链路确认。 |
+| 2 | `0x31435447`（`GTC1`） | 重连并重新发现、核对 `FR29READ`、订阅，用新序号做 20 B 回显，再发送 `A1` 校验新的 20＋7 B 通知。 |
 
 两轮均须读到 `fr29dp_central_status=6` 和 `fr29dp_gatt_phase=4`。第一轮的成功表示首段与主动断开确认通过。两次成功合起来才确认断线前的残片没有参与新一轮校验。第一轮首段缺失或字节错误报告 34，断开帧未获确认报告 35。
 
