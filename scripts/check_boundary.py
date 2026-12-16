@@ -39,6 +39,7 @@ RUST_FILES = {
 PACKAGE_DOCS = {"moteframe-storage": {"storage-config-snapshot.md"}}
 ROOT_FILES = {
     "docs/plans/2026-12-08-embedded-rust-skills.md",
+    "docs/plans/2026-12-16-moteframe-test-matrix.md",
     ".agents/skills/embedded-no-std/SKILL.md",
     ".agents/skills/embedded-peripheral-drivers/SKILL.md",
     ".agents/skills/embedded-board-bringup/SKILL.md",
