@@ -51,6 +51,11 @@ struct DpEchoRun {
     private var maxExchangeUs: UInt64 = 0
     private var maxWriteGapNs: UInt64 = 0
 
+    init(runID: UInt64, writesPerRound: Int) {
+        self.runID = runID
+        self.writesPerRound = writesPerRound
+    }
+
     var isVerified: Bool { exchange?.isVerified == true }
     var roundComplete: Bool { verified - firstInRound + 1 == writesPerRound }
 
