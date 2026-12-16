@@ -1,6 +1,6 @@
 # FR8029D DEV0.2 整机测试矩阵
 
-整表核对至 `1f154fd`，主机读写行更新至 `0fe1dc6` 加本次读取校验改动。板测结论只对应记录中的源码、功能开关和镜像摘要。P1、P2 表示回归优先级，完成状态看“已有板测”列。只完成构建或离线回放的场景仍标为待板测。
+整表核对至 `1f154fd`，主机读写和维护切换行更新至 `1be7e6b`。板测结论只对应记录中的源码、功能开关和镜像摘要。P1、P2 表示回归优先级，完成状态看“已有板测”列。只完成构建或离线回放的场景仍标为待板测。
 
 裸机和 FreeRTOS 共用射频与角色离线回归。涉及抢占、射频窗口、断电或栈水位的结论，分别记录两版的运行时、功能开关、源码修订、镜像 SHA-256、验收轮数和失败位置。
 
@@ -17,7 +17,7 @@
 | **P2 · 错过首个连接事件 E0**（两版 dual） | [首事件与监督超时模型](../../chips/freqchip/fr802x/common/tests/direct_initiation.rs) · [板级 HCI 入口](tests/board_radio.rs) | FreeRTOS 抑制 E0 的 12 轮中，11 轮在 E1 收到首包，1 轮在 E2 收到。[板测记录](README.md#hci-主机射频后端) | 补板级 HCI 回归：后续收到有效包时，Host 只收到一次建链成功；所有早期事件均失败时，Host 只收到一次建链失败，下一次仍可建链。 |
 | **P2 · 20 B 写入在 ACK 前断链**（两版 dual） | 现有用例覆盖收到基带 ACK 后完成发送和正常断开。[板级射频夹具](tests/board_radio.rs) | 两版均已上板验证。旧发送描述符未完成，Host 各收到一次断开，旧写成功数为 0。重连后收到新 20 B 值的 Notify。[故障注入与回读](README.md#20-b-带响应写入在链路层-ack-前断开2026-12-08) | 已覆盖描述符提交后、首次发射前断链。对端已执行写入后 ACK 丢失的情形另计。 |
 | **P2 · 主机读写验收漏读或读错**（两版 dual 槽 A） | [回显客户端](../../crates/ble-host-trouble/src/central_probe.rs)与 [Mac 外设工具](../../scripts/ble_peripheral.swift)均要求先读后订阅。[主机回放](../../crates/ble-host-trouble/tests/host.rs)覆盖错值、截短、超长和拒读。[角色切换回归](tests/dual_runner.rs)确认错值只增加失败数。 | **两版各连续 12/12 轮通过，失败均为 0。** 每轮重新发现，读到 8 B 的 `FR29READ`，核对 20 B 带响应写入、Notify 回显和 20 + 7 B 通知。[镜像及计数](README.md#主机逐轮读取校验2026-12-16) | 漏读和读错已做离线反例，实机走正常路径。复测用 `--rounds 12`，核对 Mac 逐轮记录与板端完成、失败计数。 |
-| 主机让出连接给 OTA，从维护返回后重连；两版 dual | [角色门控](tests/ota_roles.rs)；[同一 Host 切换、续传、换句柄](tests/dual_runner.rs) | 两版 dual 已从主机重连、写入和回显切至 OTA 维护并完成上传。[串测范围](#历史镜像与实测范围) · [角色与维护入口](README.md#裸机和-freertos-的两种-ab-ota-镜像) | 待实测下载未完成时禁止切回主机，以及安全退出维护后重新扫描、发现并读写新句柄。 |
+| 主机让出连接给 OTA，从维护返回后重连（两版 dual 槽 A） | [角色门控](tests/ota_roles.rs)与[同一 Host 切换、续传、换句柄](tests/dual_runner.rs) | **两版各通过一次切换。** 下载中和断连挂起时均不能退出，重连续传成功。显式取消后重新扫描，Mac 调整服务表后各 2/2 轮通过发现、读取、写入和 Notify 回显。[切换记录](README.md#下载中退出维护与主动取消2026-12-16) · [历史完整上传](#历史镜像与实测范围) | 复测时分开记录普通退出与显式取消，核对板端成功与失败计数。实际 ATT 句柄数值未采集，换句柄断言由离线回放覆盖。 |
 | 从机广播、断开重连、20 B 回显、SDK FFF0/FFF3；GATT 镜像 | [GATT 回归](tests/gatt.rs)；[Mac 兼容工具](../../scripts/ble_sdk_compat.swift) | 两版有重连与回显记录；FFF0 连续 8 轮对应裸机长包 Flash，FFF3 按 SDK 返回固定值。[记录](README.md#sdk-v036-外设服务) | 对需要 SDK 兼容的 FreeRTOS 候选镜像补同口径 FFF0 复测，分别核对 FFF3 固定回复与自定义特征原样回显。 |
 | 从机固定 1M、协商 2M、可选 251 B 链路包；GATT 镜像 | [速率与连接模型](tests/connection.rs)；[控制器](../../crates/ble-controller/tests/controller.rs) | 两版 SRAM 在固定 1M 和双向 2M 都验证过重连；专用长包特征验证 244 B 数据。普通回显特征上限 20 B。[PHY](README.md#蓝牙连接速率) · [长包](README.md#可选的-251-字节长包) | 对端同意降到 1M 再恢复 2M 的路径有模型覆盖，待可配合切换的对端做实测。 |
 | 配对、App 认证、读电量、授权升级；两版 wearable-secure-probe | [协议库](../../crates/moteframe-wearable-protocol)；[固件策略](tests/wearable_policy.rs)；[Mac 工具](../../scripts/ble_wearable_secure.swift) | 12 月 2 日两版 Flash 验证未认证拒绝、普通凭据读到台架电量 80% 且升级被拒、有权限凭据升级通过。12 月 3 日四份安全镜像完成离线链接。[版本与记录](README.md#穿戴协议的加密连接验收) | 12 月 3 日对应镜像的配对、加密 OTA、栈水位待板测；实物电池采样另需电量来源。 |
