@@ -561,3 +561,36 @@ fn recovery_poll_budget_releases_gpio_mid_pulse_and_retains_the_nack_error() {
     i2c.recover().unwrap();
     assert_eq!(i2c.nack_release_error(), None);
 }
+
+#[test]
+fn stop_timeout_after_payload_never_replays_during_recovery() {
+    let mut i2c = Engine::from_bus(Model {
+        fault: Fault::StallStop,
+        ..Model::default()
+    });
+    assert_eq!(
+        i2c.write(address(), &[0x10, 0xaa]),
+        Err(ControllerError::Timeout)
+    );
+    assert_eq!(i2c.bus.writes, [0x10, 0xaa]);
+    let other = NormalAddress7::new(0x77).unwrap();
+    i2c.bus.scl_stuck = true;
+    assert_eq!(i2c.recover(), Err(ControllerError::BusStuck));
+    assert!(i2c.needs_recovery());
+    assert_eq!(
+        i2c.write(address(), &[0x10, 0xaa]),
+        Err(ControllerError::RecoveryRequired)
+    );
+    assert_eq!(
+        i2c.read(other, &mut [0]),
+        Err(ControllerError::RecoveryRequired)
+    );
+    assert_eq!(i2c.bus.phases.len(), 1);
+    i2c.bus.scl_stuck = false;
+    i2c.bus.fault = Fault::None;
+    i2c.recover().unwrap();
+    assert!(!i2c.needs_recovery());
+    i2c.write(other, &[0xbb]).unwrap();
+    assert_eq!(i2c.bus.phases.len(), 2);
+    assert_eq!(i2c.bus.writes, [0x10, 0xaa, 0xbb]);
+}

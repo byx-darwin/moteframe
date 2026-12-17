@@ -167,3 +167,24 @@ fn equal_generation_requires_identical_payload_and_short_output_is_untouched() {
     assert!(ConfigStore::open(&mut first, 512, 1..=3).is_err());
     assert_eq!((first.erases, first.programs), (1, 2));
 }
+
+#[test]
+fn exhausted_generation_preserves_last_snapshot_without_erasing() {
+    let mut nor = Nor::blank();
+    assert_eq!(store(&mut nor).commit(1, b"a"), Ok(()));
+    // Independent IEEE CRC32 vector for header[0..24] followed by b"a".
+    nor.slots[0][12..20].copy_from_slice(&(u64::MAX - 1).to_le_bytes());
+    nor.slots[0][24..28].copy_from_slice(&0xa567_bdfc_u32.to_le_bytes());
+    assert_eq!(store(&mut nor).commit(1, b"b"), Ok(()));
+    assert_eq!(&nor.slots[1][12..20], &u64::MAX.to_le_bytes());
+    let counts = (nor.erases, nor.programs);
+    assert_eq!(store(&mut nor).commit(1, b"b"), Ok(()));
+    assert_eq!(
+        store(&mut nor).commit(1, b"c"),
+        Err(moteframe_storage::snapshot::StoreError::Exhausted)
+    );
+    assert_eq!((nor.erases, nor.programs), counts);
+    let mut value = [0];
+    assert_eq!(store(&mut nor).load(&mut value), Ok(Some((1, 1))));
+    assert_eq!(&value, b"b");
+}

@@ -391,3 +391,201 @@ fn current_att_limit_clamps_batch_request_and_allows_negotiated_large_single() {
         .unwrap();
     assert_eq!(sink.ids, [1]);
 }
+
+#[test]
+fn impossible_batch_ack_preserves_the_pending_request_and_cursor() {
+    for (limit, count, last) in [(24, 0, 0), (24, 1, 1), (25, 2, 1)] {
+        let mut c = HistoryClient::start(DEV, ALL, TWO).unwrap();
+        c.request(Some(limit)).unwrap();
+        let before = c.checkpoint();
+        assert_eq!(
+            c.reply(1, reply(4, &[0, count, last, 0, 0, 0]).as_bytes()),
+            Err(Status::Format)
+        );
+        assert_eq!(c.progress(), Progress::Active);
+        assert_eq!(c.checkpoint(), before);
+        // A real Unsupported response can still select from the same cursor.
+        let fallback = c.reply(2, reply(4, &[5]).as_bytes()).unwrap().unwrap();
+        assert_eq!(fallback, reply(2, &[0, 0, 0, 0, 3, 0, 0, 0]));
+    }
+    let mut c = HistoryClient::start(DEV, ALL, TWO).unwrap();
+    c.request(Some(25)).unwrap();
+    c.reply(1, reply(4, &[0; 6]).as_bytes()).unwrap();
+    assert_eq!(c.progress(), Progress::Partial);
+}
+
+#[test]
+fn reordered_fragments_and_late_duplicates_commit_only_once() {
+    let mut c = HistoryClient::start(DEV, ALL, TWO).unwrap();
+    let mut sink = Sink {
+        ids: Vec::new(),
+        fail: false,
+    };
+    c.request(None).unwrap();
+    c.reply(0, reply(2, &[0, 1, 0, 0, 0, 6, 0]).as_bytes())
+        .unwrap();
+    c.reply(1, reply(3, &[0]).as_bytes()).unwrap();
+    let tail = fragment(1, 4, &[72, 0]);
+    let head = fragment(1, 0, &[1, 0, 0, 0]);
+    for ms in 2..4 {
+        c.data(ms, &tail, &mut sink).unwrap();
+        assert_eq!(c.checkpoint().cursor, 0);
+        assert_eq!(sink.ids.len(), 0);
+    }
+    c.data(4, &head, &mut sink).unwrap();
+    assert_eq!(c.checkpoint().cursor, 1);
+    let saved = c.checkpoint();
+    c.data(5, &tail, &mut sink).unwrap();
+    c.data(6, &head, &mut sink).unwrap();
+    assert_eq!(c.checkpoint(), saved);
+    assert_eq!(sink.ids, [1]);
+}
+
+#[test]
+fn clock_wrap_retries_the_batch_without_advancing_or_resetting_the_budget() {
+    let mut c = HistoryClient::start(DEV, ALL, TWO).unwrap();
+    let checkpoint = c.checkpoint();
+    let first = c.request(Some(25)).unwrap();
+    let ack = reply(4, &[0, 2, 3, 0, 0, 0]);
+    c.reply(u64::MAX - 4999, ack.as_bytes()).unwrap();
+    assert!(c.timeout(u64::MAX).unwrap().is_none());
+    assert_eq!(c.timeout(0).unwrap().unwrap().as_bytes(), first.as_bytes());
+    assert!(c.timeout(0).unwrap().is_none());
+    c.reply(1, ack.as_bytes()).unwrap();
+    assert!(c.timeout(5000).unwrap().is_none());
+    assert_eq!(
+        c.timeout(5001).unwrap().unwrap().as_bytes(),
+        first.as_bytes()
+    );
+    c.reply(5002, ack.as_bytes()).unwrap();
+    assert!(c.timeout(10002).unwrap().is_none());
+    assert_eq!(c.progress(), Progress::Partial);
+    assert_eq!(c.checkpoint(), checkpoint);
+}
+
+#[test]
+fn clock_wrap_retries_only_the_missing_fragment() {
+    let mut c = HistoryClient::start(DEV, ALL, TWO).unwrap();
+    let mut sink = Sink {
+        ids: Vec::new(),
+        fail: false,
+    };
+    c.request(None).unwrap();
+    c.reply(0, reply(2, &[0, 1, 0, 0, 0, 6, 0]).as_bytes())
+        .unwrap();
+    let ack = reply(3, &[0]);
+    c.reply(1, ack.as_bytes()).unwrap();
+    c.data(u64::MAX - 1, &fragment(1, 0, &[1, 0]), &mut sink)
+        .unwrap();
+    let retry = c.timeout(0).unwrap().unwrap();
+    assert_eq!(&retry.as_bytes()[2..8], [1, 0, 0, 0, 2, 0]);
+    assert_eq!(c.checkpoint().stored, 0);
+    c.reply(1, ack.as_bytes()).unwrap();
+    c.data(2, &fragment(1, 2, &[0, 0, 72, 0]), &mut sink)
+        .unwrap();
+    assert_eq!(sink.ids, [1]);
+    assert_eq!(c.checkpoint().stored, 1);
+}
+
+#[test]
+fn seeded_batch_replay_preserves_the_durable_cursor() {
+    use std::{sync::mpsc, thread, time::Duration};
+    const STEPS: usize = 256;
+    for seed in [1_u32, 0x8029_d00d, 0xdead_beef, u32::MAX] {
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || replay_batches(seed, STEPS, &tx));
+        for prefix in 1..=STEPS {
+            if let Err(error) = rx.recv_timeout(Duration::from_secs(5)) {
+                panic!("history seed={seed:#010x} prefix={prefix} error={error:?}");
+            }
+        }
+        assert!(worker.join().is_ok());
+    }
+}
+
+fn replay_batches(seed: u32, steps: usize, receipt: &std::sync::mpsc::Sender<()>) {
+    let ack = reply(4, &[0, 2, 3, 0, 0, 0]);
+    let mut corrupt = BATCH_DATA;
+    corrupt[12] ^= 1;
+    let mut x = seed;
+    let mut c = HistoryClient::start(DEV, ALL, TWO).unwrap();
+    let mut sink = Sink {
+        ids: Vec::new(),
+        fail: false,
+    };
+    let mut retries = 0;
+    let mut now = 0;
+    let mut deadline = 5000;
+    let request = c.request(Some(25)).unwrap();
+    c.reply(now, ack.as_bytes()).unwrap();
+    for _ in 0..steps {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        let event = x % 8;
+
+        let mut restart = false;
+        match event {
+            0 | 1 => {
+                now = deadline - 1;
+                c.data(now, &corrupt, &mut sink).unwrap();
+                assert!(c.timeout(now).unwrap().is_none());
+            }
+            2 | 3 => {
+                now = deadline;
+                let retry = c.timeout(now).unwrap();
+                retries += 1;
+                if retries == 3 {
+                    assert!(retry.is_none());
+                    assert_eq!(c.progress(), Progress::Partial);
+                    restart = true;
+                } else {
+                    assert_eq!(
+                        retry.as_ref().map(Frame::as_bytes),
+                        Some(request.as_bytes())
+                    );
+                    c.reply(now, ack.as_bytes()).unwrap();
+                    deadline = now + 5000;
+                }
+            }
+            4 => {
+                sink.fail = true;
+                assert!(matches!(
+                    c.data(now, &BATCH_DATA, &mut sink),
+                    Err(Status::SaveFailed)
+                ));
+                sink.fail = false;
+                restart = true;
+            }
+            5 => restart = true,
+            _ => {
+                c.data(now, &BATCH_DATA, &mut sink).unwrap();
+                c.data(now, &BATCH_DATA, &mut sink).unwrap();
+                assert_eq!(sink.ids, [1, 3]);
+                c = HistoryClient::resume(c.checkpoint(), DEV, ALL, TWO).unwrap();
+                let eof = c.request(Some(25)).unwrap();
+                assert_eq!(&eof.as_bytes()[2..6], &3_u32.to_le_bytes());
+                c.reply(now, reply(4, &[0; 6]).as_bytes()).unwrap();
+                assert_eq!(c.progress(), Progress::Complete);
+                c = HistoryClient::start(DEV, ALL, TWO).unwrap();
+                sink.ids.clear();
+                restart = true;
+            }
+        }
+        assert_eq!(
+            (c.checkpoint().cursor, c.checkpoint().stored, sink.ids.len()),
+            (0, 0, 0)
+        );
+        if restart {
+            c = HistoryClient::resume(c.checkpoint(), DEV, ALL, TWO).unwrap();
+            retries = 0;
+            assert_eq!(c.request(Some(25)).unwrap().as_bytes(), request.as_bytes());
+            c.reply(now, ack.as_bytes()).unwrap();
+            deadline = now + 5000;
+        }
+
+        if receipt.send(()).is_err() {
+            return;
+        }
+    }
+}

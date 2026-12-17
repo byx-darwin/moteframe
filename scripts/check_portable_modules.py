@@ -3,6 +3,8 @@
 import json
 import os
 from pathlib import Path
+import subprocess
+import tempfile
 
 from cargo_artifacts import CHECK_OUTPUT, target_libraries
 
@@ -93,6 +95,41 @@ def measure(mode, host, host_libs, arm_libs):
             'sections': linked_sections(elf.read_bytes()), 'local_frames': frames}
 
 
+def check_runtime_graph():
+    """Link every portable library together without a global allocator."""
+    common = ['--workspace', '--all-features', '--target', TARGET, '--locked', '--offline']
+    graph = run(['cargo', 'tree', *common, '-e', 'normal,features'])
+    if any(f'feature "{name}"' in graph for name in ('alloc', 'std')):
+        raise ValueError('portable runtime enabled an alloc/std feature')
+    messages = run(['cargo', 'build', *common, '--lib', '--release', '--message-format=json',
+                    '--target-dir', str(OUT / 'arm-build')])
+    libs = target_libraries(messages, TARGET)
+    roots = sorted((ROOT / 'crates').glob('*/src/lib.rs'))
+    imports = []
+    for root in roots:
+        name = root.parents[1].name.replace('-', '_')
+        lines = root.read_text().splitlines()
+        if name not in libs or '#![no_std]' not in lines or '#![forbid(unsafe_code)]' not in lines:
+            raise ValueError(f'missing portable crate or safety attribute: {name}')
+        imports.append(f'extern crate {name};')
+    if not imports:
+        raise ValueError('no portable libraries found')
+    # A graph-only link. No firmware entry point, board startup or runtime claims.
+    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+        entry = Path(tmp) / 'graph.rs'
+        source = '#![no_std]\n#![no_main]\n#[panic_handler] fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }\n'
+        source += '\n'.join(imports) + '\n'
+        entry.write_text(source)
+        args = ['rustc', str(entry), *options(TARGET, libs, []), '-Clto=fat',
+                '-Clink-arg=--entry=0', '-o', str(Path(tmp) / 'graph.elf')]
+        run(args)
+        entry.write_text(source + 'extern crate alloc;\n')
+        result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True)
+        if not result.returncode or 'no global memory allocator' not in result.stderr:
+            raise ValueError('allocator negative control failed: ' + result.stderr)
+    print(f'{len(imports)} portable libraries linked without allocator; alloc control rejected')
+
+
 def main():
     fixed_environment()
     run(['rustfmt', '--edition', '2024', '--check', str(PROBE)])
@@ -100,6 +137,7 @@ def main():
     hlibs, alibs = build(host, OUT / 'host-build'), build(TARGET, OUT / 'arm-build')
     cases = {name: measure(name, host, hlibs, alibs) for name in MODES}
     validate_evidence(cases)
+    check_runtime_graph()
     import hashlib
     environment = context()
     environment['probe_sha256'] = hashlib.sha256(PROBE.read_bytes()).hexdigest()

@@ -303,6 +303,18 @@ mod tests {
         };
         assert_eq!(append(&mut flash, Some(latest), wrapped.state), Ok(wrapped));
         assert_eq!(load(&mut flash), Ok(Some(wrapped)));
+        let original = flash.bytes;
+        assert_eq!(
+            append(&mut flash, Some(latest), next.state),
+            Err(Error::Stale)
+        );
+        assert_eq!(flash.bytes, original);
+        let successor = Record {
+            generation: 1,
+            ..next
+        };
+        assert_eq!(append(&mut flash, Some(wrapped), next.state), Ok(successor));
+        assert_eq!(load(&mut flash), Ok(Some(successor)));
     }
 
     #[test]

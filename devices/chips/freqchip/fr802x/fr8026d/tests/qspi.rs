@@ -46,3 +46,30 @@ fn mapped_reads_never_escape_the_borrowed_nor_partition() {
     assert_eq!(p.mapped_range(0x4fff, 2), Err(Error::Bounds));
     assert_eq!(p.mapped_range(u32::MAX, usize::MAX), Err(Error::Bounds));
 }
+
+#[test]
+fn first_and_last_pages_reject_one_extra_byte_at_every_alignment() {
+    for range in [0..0x100000, 0x3000..0x5000] {
+        let area = Partition::new(range.clone(), &[]).unwrap();
+        for page in [range.start, range.end - 256] {
+            for index in 0..256 {
+                let offset = page + index;
+                let remaining = (256 - index) as usize;
+                assert_eq!(area.check_program(offset, 1), Ok(()));
+                assert_eq!(area.check_program(offset, remaining), Ok(()));
+                for len in [0, remaining + 1, usize::MAX] {
+                    assert_eq!(area.check_program(offset, len), Err(Error::Bounds));
+                }
+            }
+        }
+        for sector in [range.start, range.end - 4096] {
+            assert_eq!(area.check_erase(sector), Ok(()));
+            assert_eq!(area.check_erase(sector + 1), Err(Error::Bounds));
+        }
+        for offset in [range.start.wrapping_sub(1), range.end, u32::MAX] {
+            assert_eq!(area.check_program(offset, 1), Err(Error::Bounds));
+            assert_eq!(area.check_read(offset, 1), Err(Error::Bounds));
+            assert_eq!(area.check_erase(offset), Err(Error::Bounds));
+        }
+    }
+}

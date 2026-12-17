@@ -260,3 +260,29 @@ fn ordinary_draw_remains_feature_additive_and_cannot_bypass_a_required_clock()
     );
     Ok(())
 }
+
+#[test]
+fn deadline_at_clock_maximum_and_wrap_keep_the_pending_frame() -> Result<(), ConfigError> {
+    let mut ui = UiState::new(settings(), Dimensions::new(1, 1), empty())?;
+    let mut scratch = [BinaryColor::Off];
+    let mut s = RefreshSession::new(&mut ui, &mut scratch, interval(10)?)?;
+    let mut d = Screen {
+        fail: false,
+        writes: 0,
+    };
+    assert_eq!(draw!(s, &mut d, u64::MAX - 10), Ok(DrawOutcome::Drawn));
+    s.invalidate_all();
+    assert_eq!(
+        draw!(s, &mut d, u64::MAX - 1),
+        Ok(DrawOutcome::Deferred { remaining_us: 1 })
+    );
+    assert_eq!(draw!(s, &mut d, u64::MAX), Ok(DrawOutcome::Drawn));
+    s.invalidate_all();
+    assert_eq!(draw!(s, &mut d, 0), Err(SessionError::ClockRegressed));
+    assert_eq!(d.writes, 2);
+    assert_eq!(s.pacing().last_start(), None);
+    assert!(s.pending().is_some());
+    assert_eq!(draw!(s, &mut d, 1), Ok(DrawOutcome::Drawn));
+    assert_eq!(d.writes, 3);
+    Ok(())
+}

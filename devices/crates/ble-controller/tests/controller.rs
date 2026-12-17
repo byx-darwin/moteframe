@@ -117,15 +117,7 @@ fn connected() -> Controller<Backend> {
     let mut core = Controller::new(Backend::default(), Version::new(0xff, 0xffff, 1));
     core.reset().unwrap();
     core.advertise(advertisement()).unwrap();
-    core.backend_mut().events.push_back(LinkEvent::Connected(
-        Peer::new([1; 6], false),
-        ConnectionParameters::new(24, 0, 72).unwrap(),
-    ));
-    core.service().unwrap();
-    assert!(matches!(
-        core.next_event(),
-        Some(ControllerEvent::Connected { .. })
-    ));
+    reconnect(&mut core);
     core
 }
 fn frame(n: u8) -> LinkFrame {
@@ -688,6 +680,20 @@ fn length_deadline_disconnects_with_full_host_queues_in_fifo_order() {
         );
         assert!(core.next_event().is_none());
         core.advertise(advertisement()).unwrap();
+        let fresh = reconnect(&mut core);
+        assert_ne!(fresh, id);
+        core.backend_mut()
+            .events
+            .push_back(LinkEvent::Received(frame(42)));
+        core.service().unwrap();
+        assert_eq!(
+            core.next_event(),
+            Some(ControllerEvent::Acl {
+                id: fresh,
+                frame: frame(42)
+            })
+        );
+        assert!(core.next_event().is_none());
     }
 }
 
@@ -842,4 +848,71 @@ fn length_deadline_propagates_backend_rx_fault() {
     core.backend_mut().fail = true;
     assert!(matches!(core.service(), Err(ControllerError::Backend(()))));
     assert_eq!(core.next_event(), None);
+}
+
+fn reconnect(core: &mut Controller<Backend>) -> ConnectionId {
+    core.backend_mut().events.push_back(LinkEvent::Connected(
+        Peer::new([1; 6], false),
+        ConnectionParameters::new(24, 0, 72).unwrap(),
+    ));
+    core.service().unwrap();
+    assert!(matches!(
+        core.next_event(),
+        Some(ControllerEvent::Connected { .. })
+    ));
+    core.connection().unwrap()
+}
+
+#[test]
+fn full_tx_queue_disconnect_and_late_ack_cannot_complete_a_new_write() {
+    let mut core = connected();
+    let old = core.connection().unwrap();
+    let mut bytes = [0x5a; 27];
+    // L2CAP length, ATT CID, Write Request, handle and 20 value bytes.
+    bytes[..7].copy_from_slice(&[23, 0, 4, 0, 0x12, 9, 0]);
+    let write = LinkFrame::new(FrameKind::Start, &bytes).unwrap();
+    let fill = |core: &mut Controller<Backend>, id| {
+        for _ in 0..4 {
+            core.send_acl(id, write).unwrap();
+        }
+        assert!(core.send_acl(id, write).is_err());
+        core.service().unwrap();
+        core.backend_mut().sent.last().unwrap().0
+    };
+    let stale = fill(&mut core, old);
+    core.backend_mut()
+        .events
+        .push_back(LinkEvent::Disconnected(8));
+    core.service().unwrap();
+    assert_eq!(core.pending_acl(), 0);
+    assert_eq!(
+        core.next_event(),
+        Some(ControllerEvent::Disconnected { id: old, reason: 8 })
+    );
+    assert!(core.next_event().is_none());
+
+    core.advertise(advertisement()).unwrap();
+    let id = reconnect(&mut core);
+    assert_ne!(old, id);
+    assert!(core.send_acl(old, write).is_err());
+    let token = fill(&mut core, id);
+    assert_ne!(token, stale);
+    core.backend_mut()
+        .events
+        .push_back(LinkEvent::Acknowledged(stale));
+    core.service().unwrap();
+    assert_eq!(core.pending_acl(), 4);
+    assert!(core.next_event().is_none());
+    for _ in 0..2 {
+        core.backend_mut()
+            .events
+            .push_back(LinkEvent::Acknowledged(token));
+        core.service().unwrap();
+    }
+    assert_eq!(core.pending_acl(), 3);
+    assert_eq!(
+        core.next_event(),
+        Some(ControllerEvent::Completed { id, packets: 1 })
+    );
+    assert!(core.next_event().is_none());
 }

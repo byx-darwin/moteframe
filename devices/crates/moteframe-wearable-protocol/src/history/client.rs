@@ -373,16 +373,21 @@ impl HistoryClient {
             _ => {
                 let (&count, last) = payload.split_first().ok_or(Status::Format)?;
                 let last = u32::from_le_bytes(last.try_into().map_err(|_| Status::Format)?);
+                let stride = 4 + self.checkpoint.query.kind.record_len();
+                let capacity = usize::from(self.batch.cap);
+                // The device must return Unsupported below the two-record
+                // threshold, even at EOF. Keep waiting for a valid reply.
+                if 5 + 2 * stride > capacity {
+                    return Err(Status::Format);
+                }
                 if count == 0 && last == 0 {
                     self.eof();
                     return Ok(None);
                 }
-                let stride = 4 + self.checkpoint.query.kind.record_len();
-                let capacity = usize::from(self.batch.cap);
                 if count == 0
                     || last <= self.checkpoint.cursor
                     || last > self.checkpoint.original.high
-                    || 5 + 2 * stride > capacity
+                    || u32::from(count) > last - self.checkpoint.cursor
                     || 5 + usize::from(count) * stride > capacity
                 {
                     return Err(Status::Format);
@@ -555,12 +560,16 @@ impl HistoryClient {
 
     /// Poll against a monotonic millisecond clock after a successful data request
     /// reply. Five seconds without new valid bytes retries the same gap or cursor.
+    /// Clock regression expires the current wait, just like a control request.
     /// A third timeout ends the pass as partial.
     ///
     /// # Errors
     /// Returns Format if a retry request cannot be represented.
     pub fn timeout(&mut self, now_ms: u64) -> Result<Option<Frame>, Status> {
-        if now_ms.saturating_sub(self.since) < 5000 {
+        if now_ms
+            .checked_sub(self.since)
+            .is_some_and(|elapsed| elapsed < 5000)
+        {
             return Ok(None);
         }
         match self.stage {

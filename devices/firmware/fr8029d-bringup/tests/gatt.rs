@@ -1201,3 +1201,24 @@ fn event_entry_points_fit_the_shared_runner_future() {
         assert!(ota <= budget, "OTA future {ota} B exceeds {budget} B");
     }
 }
+
+#[test]
+fn packet_budgets_match_the_link_and_host_features() {
+    use ble_host_trouble::{HostPacketPool, host::PacketPool};
+
+    let acl = if cfg!(feature = "ble-gatt-dle") {
+        251
+    } else {
+        27
+    };
+    let smp = cfg!(any(
+        feature = "wearable-secure-probe",
+        feature = "fr8026d-maintenance"
+    ));
+    assert_eq!(HostPacketPool::capacity(), 4);
+    assert_eq!(HostPacketPool::MTU, if smp { acl.max(69) } else { acl });
+    let payload = [0; 252];
+    assert!(LinkFrame::new(FrameKind::Continuation, &payload[..acl]).is_ok());
+    assert!(LinkFrame::new(FrameKind::Continuation, &payload[..=acl]).is_err());
+    assert!(LinkFrame::new(FrameKind::Control, &payload[..28]).is_err());
+}

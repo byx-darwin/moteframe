@@ -5,7 +5,7 @@
 //! Select, operation, flush and release error precedence.
 use embedded_hal::{
     delay::DelayNs,
-    spi::{ErrorKind, ErrorType, SpiBus},
+    spi::{ErrorKind, ErrorType, Operation, SpiBus, SpiDevice},
 };
 use moteframe_core::{
     OutputPin,
@@ -25,8 +25,10 @@ impl SpiBus for Bus {
     fn read(&mut self, _: &mut [u8]) -> Result<(), ErrorKind> {
         panic!("unused")
     }
-    fn write(&mut self, _: &[u8]) -> Result<(), ErrorKind> {
-        panic!("unused")
+    fn write(&mut self, bytes: &[u8]) -> Result<(), ErrorKind> {
+        assert_eq!(bytes, &[0xa5]);
+        self.log.borrow_mut().push("write");
+        Err(ErrorKind::ModeFault)
     }
     fn transfer(&mut self, _: &mut [u8], _: &[u8]) -> Result<(), ErrorKind> {
         panic!("unused")
@@ -143,4 +145,36 @@ fn selected_operation_flush_release_fault_matrix() {
     println!(
         "16 select/op/flush/release fault combinations passed; first-error, unconditional flush+release and no-I/O fault latch"
     );
+}
+
+#[test]
+fn uncertain_write_blocks_the_next_operation_and_other_chip_selects() {
+    let log = Log::default();
+    let shared = SharedBus::new(
+        Bus {
+            log: log.clone(),
+            fail: true,
+        },
+        Delay,
+    );
+    let device = || {
+        shared
+            .try_device(Pin {
+                log: log.clone(),
+                select: false,
+                release: true,
+                first: true,
+            })
+            .unwrap_or_else(|error| panic!("{error:?}"))
+    };
+    let mut first = device();
+    let mut other = device();
+    log.borrow_mut().clear();
+    assert_eq!(
+        first.transaction(&mut [Operation::Write(&[0xa5]), Operation::Write(&[0xbb])]),
+        Err(Error::Spi(ErrorKind::ModeFault)),
+    );
+    assert_eq!(first.write(&[0xa5]), Err(Error::Faulted));
+    assert_eq!(other.write(&[0xcc]), Err(Error::Faulted));
+    assert_eq!(*log.borrow(), ["low", "write", "flush", "high"]);
 }

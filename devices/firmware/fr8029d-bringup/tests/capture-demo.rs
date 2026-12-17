@@ -184,3 +184,122 @@ fn acknowledgements_consume_only_the_still_retained_part_of_the_offer() {
     assert_eq!(status[3..], overwritten[3..]);
     assert_eq!(count(&command(&capture, 2), 4), 48);
 }
+
+#[test]
+fn clock_exhaustion_stops_sampling_without_discarding_the_last_batch() {
+    let capture = DemoCapture::new();
+    command(&capture, 1);
+    capture.poll(u64::MAX - 10_000);
+    assert_eq!(capture.delay_us(u64::MAX - 1), Some(1));
+    capture.poll(u64::MAX);
+    assert_eq!(capture.delay_us(0), None);
+    capture.poll(0);
+    let frame = command(&capture, 2);
+    assert_eq!(&frame[2..4], &[0, 1]);
+    assert_eq!(acknowledge(&capture, 0, 1)[3], 0);
+    command(&capture, 1);
+    capture.poll(0);
+    capture.poll(10_000);
+    assert_eq!(command(&capture, 2)[3], 1);
+}
+
+// Model the retained interval [head, produced) instead of mirroring the ring
+// indices or the firmware's outstanding-offer counter.
+#[derive(Default)]
+struct CaptureModel {
+    capture: DemoCapture,
+    head: u32,
+    produced: u32,
+    dropped: u32,
+    offer: Option<(u32, u8)>,
+    last_ack: Option<(u32, u8)>,
+}
+
+impl CaptureModel {
+    fn step(&mut self, event: u32) {
+        match event % 8 {
+            0..=2 => {
+                // A slow reader can miss more than a full ring between requests.
+                for _ in 0..=((event >> 8) % 40) {
+                    self.produced += 1;
+                    self.capture.poll(u64::from(self.produced) * 10_000);
+                    if self.produced - self.head > 32 {
+                        self.head += 1;
+                        self.dropped += 1;
+                    }
+                }
+            }
+            3 | 4 => {
+                let frame = command(&self.capture, 2);
+                let n = u8::try_from((self.produced - self.head).min(5))
+                    .unwrap_or_else(|_| unreachable!());
+                assert_eq!((count(&frame, 4), frame[3]), (self.head, n));
+                for (i, bytes) in (self.head..)
+                    .zip(frame[10..].as_chunks::<2>().0)
+                    .take(usize::from(n))
+                {
+                    assert_eq!(bytes, &i.to_le_bytes()[..2]);
+                }
+                self.offer = (n > 0).then_some((self.head, n));
+            }
+            5 => {
+                if let Some((start, n)) = self.offer.take() {
+                    assert_eq!(acknowledge(&self.capture, start, n)[2], 1);
+                    self.head = self.head.max(start + u32::from(n));
+                    self.last_ack = Some((start, n));
+                }
+            }
+            6 => {
+                if let Some((start, n)) = self.last_ack {
+                    assert_eq!(acknowledge(&self.capture, start, n)[2], 1);
+                } else {
+                    assert_eq!(acknowledge(&self.capture, 0, 0)[2], 3);
+                }
+            }
+            _ => {
+                // A reconnect can repeat Start, then send a mismatched ACK.
+                command(&self.capture, 1);
+                assert_eq!(acknowledge(&self.capture, self.produced, 1)[2], 3);
+            }
+        }
+        let status = command(&self.capture, 5);
+        assert_eq!(status[2], 1);
+        assert_eq!(u32::from(status[3]), self.produced - self.head);
+        assert_eq!(count(&status, 4), self.produced);
+        assert_eq!(count(&status, 8), self.produced);
+        assert_eq!(count(&status, 12), self.dropped);
+        assert_eq!(count(&status, 16), 0);
+    }
+}
+
+#[test]
+fn seeded_capture_replay() {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    for seed in [1_u32, 0x8029_d00d, 0xdead_beef, u32::MAX] {
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut model = CaptureModel::default();
+            command(&model.capture, 1);
+            model.capture.poll(0);
+            let mut x = seed;
+            for _ in 0..512 {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                model.step(x);
+                if tx.send(()).is_err() {
+                    return;
+                }
+            }
+        });
+        // Only complete steps send a receipt. A panic or a stall reports the
+        // first failing prefix, even when the producer ran ahead of this loop.
+        for prefix in 1..=512 {
+            if let Err(error) = rx.recv_timeout(Duration::from_secs(5)) {
+                panic!("capture seed={seed:#010x} prefix={prefix} error={error:?}");
+            }
+        }
+        assert!(worker.join().is_ok());
+    }
+}

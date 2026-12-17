@@ -4,7 +4,7 @@
 
 方案按五层、六个维度组织测试，明确每次改动要验证的行为、所需证据和责任方。共 86 个框架场景组和 14 个产品示例。一个场景组可以展开为多种配置和多个故障点，数量不代表独立用例数或通过率。
 
-**适用范围。** V1.0 固定场景编号、责任边界和判定方法。定稿时采用基线已有记录。轮数和时长作为参考负载，产品团队在执行前确定适用范围及门槛，已有项目要求继续适用。[T3 签名与回退](#13-t3-签名与回退)记录 ARM 夹具、离线结果及仅从机 A→B 板测。
+**适用范围。** V1.0 固定场景编号、责任边界和判定方法。定稿时采用基线已有记录。[T1 证据核对](#10-t1-证据核对)按 `ff19a13` 重跑部分离线用例并复查历史归档，未操作硬件。轮数和时长作为参考负载，产品团队在执行前确定适用范围及门槛，已有项目要求继续适用。[T2 离线回归](#11-t2-离线回归)记录五类 P1，[T2 边界与资源](#12-t2-边界与资源)记录三项 P2。[T3 签名与回退](#13-t3-签名与回退)记录 ARM 夹具、离线结果及仅从机 A→B 板测。第 10 节保留核对时的统计和排期。
 
 ## 1. 责任和测试维度
 
@@ -43,19 +43,19 @@
 | 编号 | 维度 | 优先级 | 场景与判据 | 证据与缺口 |
 |---|---|---|---|---|
 | L1-01 | D1 | P2 | 核心类型转换、错误映射与公共调用契约一致 | 已验 · [Core](../../crates/moteframe-core/tests) |
-| L1-02 | D1 | P1 | BLE 字段编码、解码与固定例包逐字节一致 | 部分 · [BLE 值](../../crates/moteframe-ble/tests)、[穿戴通道](../../devices/crates/moteframe-wearable-protocol/tests)，需逐命令绑定例包 |
+| L1-02 | D1 | P1 | BLE 字段编码、解码与固定例包逐字节一致 | 已验 · [基础协议 33 组固定请求和成功回复](../../devices/crates/moteframe-wearable-protocol/tests/session.rs)、认证及 [BLE 值](../../crates/moteframe-ble/tests)，不含产品扩展 |
 | L1-03 | D1 | P1 | 保存后重建存储，读到最后成功提交的版本与内容 | 已验 · [快照](../../crates/moteframe-storage/tests/snapshot.rs) |
 | L1-04 | D1 | P2 | 坐标映射、资源解析、渲染像素与参考值一致 | 已验 · [输入](../../crates/moteframe-input/tests)、[资源](../../crates/moteframe-assets/tests)、[低内存示例](../../examples/ui-low-memory/tests/render.rs) |
-| L1-05 | D2 | P1 | 总线首错可见，失败后释放片选，结果不明的写入不自动重放 | 部分 · [共享 SPI](../../crates/moteframe-core/tests/shared_spi.rs)、[I²C](../../crates/moteframe-i2c/tests)，按后端补齐 |
-| L1-06 | D2 | P1 | 非法长度、非法字段或错误校验值被拒，业务状态不前移 | 部分 · [协议测试](../../devices/crates/moteframe-wearable-protocol/tests)，只对定义校验字段的帧翻转校验位 |
+| L1-05 | D2 | P1 | 总线首错可见，失败后释放片选，结果不明的写入不自动重放 | 已验 · [共享 SPI](../../crates/moteframe-core/tests/faults.rs)、[I²C](../../crates/moteframe-i2c/tests) 和 FR802x SPI、I²C0 故障模型，见第 11 节 |
+| L1-06 | D2 | P1 | 非法长度、非法字段或错误校验值被拒，业务状态不前移 | 已验 · [控制通道](../../devices/crates/moteframe-wearable-protocol/tests/session.rs)和[历史批次](../../devices/crates/moteframe-wearable-protocol/src/history/client_tests.rs)拒绝坏帧后仍接受有效回复 |
 | L1-07 | D2 | P1 | 错签名、错误身份、未授权载荷不能发布试启动记录 | 已验 · [发布授权](../../devices/crates/moteframe-ota/tests/release.rs)与[槽位模型](../../devices/firmware/fr8029d-bringup/tests/ota_ab.rs) |
 | L1-08 | D3 | P1 | 512 B 可提交，513 B 必须拒绝且不擦写 | 已验 · [存储边界](../../crates/moteframe-storage/tests/snapshot.rs) |
-| L1-09 | D3 | P1 | 按通道分别校验协商长度、超长和分片重组 | 部分 · [控制器](../../devices/crates/ble-controller/tests)，不能把 251 B 链路载荷当成应用容量 |
-| L1-10 | D3 | P2 | 时钟、序号和代次到边界时保持各自排序与过期语义 | 部分 · [刷新节流](../../crates/moteframe-ui/tests/pacing.rs)、[快照](../../crates/moteframe-storage/tests/snapshot.rs) |
-| L1-11 | D4 | P1 | 重复、迟到、乱序事件不污染下一会话，不重复消费 | 部分 · [会话](../../devices/crates/moteframe-wearable-protocol/tests/session.rs)、[接收器](../../devices/crates/moteframe-ota/tests/receiver.rs) |
-| L1-12 | D5 | P2 | 固定种子生成事件序列，限定步数，保存首个卡死或状态不一致的最短复现 | 待验 · 需建立跨模块随机回放集 |
-| L1-13 | D6 | P1 | 可移植运行库保持 no_std、无堆及禁止 unsafe，核对依赖图和目标构建 | 部分 · [检查入口](../../Makefile)，目标编译不能单独证明无分配 |
-| L1-14 | D6 | P2 | 只改变一个功能开关，比较代码、静态数据和缓冲容量增量 | 部分 · [UI 预算](../ui-memory-profiles.md)，各固件另测 |
+| L1-09 | D3 | P1 | 按通道分别校验协商长度、超长和分片重组 | 已验 · [控制、原始数据、OTA](../../devices/crates/moteframe-wearable-protocol/tests/channels.rs)、历史分片及[控制器分段](../../devices/crates/ble-controller/tests/controller.rs)，分别核对 GATT 值与链路长度 |
+| L1-10 | D3 | P2 | 时钟、序号和代次到边界时保持各自排序与过期语义 | 已验 · [时钟、序号与代次](#12-t2-边界与资源)覆盖超时、批内回绕、旧代次拒绝和配置代次耗尽 |
+| L1-11 | D4 | P1 | 重复、迟到、乱序事件不污染下一会话，不重复消费 | 已验 · [会话](../../devices/crates/moteframe-wearable-protocol/tests/session.rs)、历史乱序分片、断链后旧 ACK 与[升级接收器](../../devices/crates/moteframe-ota/tests/receiver.rs)回放，限第 11 节的隔离条件 |
+| L1-12 | D5 | P2 | 固定种子生成事件序列，限定步数，保存首个卡死或状态不一致的最短复现 | 已验 · [历史同步](../../devices/crates/moteframe-wearable-protocol/src/history/client_tests.rs)和[采集队列](../../devices/firmware/fr8029d-bringup/tests/capture-demo.rs)逐步断言，首错前缀和超时反例见第 12 节 |
+| L1-13 | D6 | P1 | 可移植运行库保持 no_std、无堆及禁止 unsafe，核对依赖图和目标构建 | 已验 · [8 个根运行库](../../scripts/check_portable_modules.py)的属性、运行依赖与 ARM 无分配器链接，含引入 alloc 的反例 |
+| L1-14 | D6 | P2 | 只改变一个功能开关，比较代码、静态数据和缓冲容量增量 | 已验 · [UI 预算](../ui-memory-profiles.md)与 [FR8029D 单开关对照](../../devices/firmware/fr8029d-bringup/tools/check_feature_cost.py)，限第 12 节列出的组合 |
 
 ## 3. L2 型号与驱动（17 组）
 
@@ -63,7 +63,7 @@
 
 | 编号 | 维度 | 优先级 | 验收动作 | FR8029D | FR8026D | FR8029DP |
 |---|---|---|---|---|---|---|
-| L2-01 | D1 | P1 | 冷启动，核对向量、初始化数据、时钟和心跳 | 部分 · 断电启动、向量和广播已验，非空段初始化、时钟及持续心跳待验 | 离线 | 离线 |
+| L2-01 | D1 | P1 | 冷启动，核对向量、初始化数据、时钟和心跳 | 部分 · 断电启动与向量有摘要，原日志待核。广播另测，非空段初始化、时钟及持续心跳待验 | 离线 | 离线 |
 | L2-02 | D1 | P2 | GPIO 配置与输出回读，输入时无意外驱动 | 部分 · PA5 | 离线 | 部分 · 输出模型已验，输入安全与实板待验 |
 | L2-03 | D1 | P1 | TIMER 定时、中断及事件唤醒不漏报 | 部分 · MIC1 | 构建 | 构建 |
 | L2-04 | D1 | P1 | 校准、收发、连接事件时序和断开后调度 | 部分 · 单连接 | 构建 | 离线 |
@@ -76,7 +76,7 @@
 | L2-11 | D2 | P1 | I²C 超时锁存，恢复前拒绝新事务，显式恢复成功后原实例可再读 | 离线 · 缺模块 | 待验 | 部分 · 离线恢复模型，待实板 |
 | L2-12 | D2 | P1 | 分开注入控制器不空闲、控制器空闲但 NOR 忙，核对恢复与下一次保存 | 部分 | 待验 | 待验 |
 | L2-13 | D2 | P1 | 丢失扫描完成事件后恢复扫描并能进入维护 | 已验 · dual | 待核角色 | 待验 |
-| L2-14 | D3 | P1 | 首末地址、页尾、跨页和越界 1 B，核对未授权区域无变化 | 部分 | 部分 · 跨页拒绝等离线已验，其余边界及实板待验 | 待验 |
+| L2-14 | D3 | P1 | 首末地址、页尾、跨页和越界 1 B，核对未授权区域无变化 | 部分 | 离线 · 首末边界、跨页拒绝、映射和邻区通过，实板待验 | 待验 |
 | L2-15 | D4 | P1 | 引脚互斥、IRQ 同源与嵌套时只清自有事件 | 部分 | 部分 · 模型 | 部分 · 已验资源冲突构建，IRQ 嵌套待验 |
 | L2-16 | D5 | P2 | 反复初始化、停止和恢复后，无残留中断或占用 | 待验 | 待验 | 待验 |
 | L2-17 | D6 | P2 | 指定时钟及中断负载，记录最坏延迟、吞吐和供电轨能耗 | 部分 | 待验 | 待验 |
@@ -88,7 +88,7 @@
 | 型号与场景 | 已有证据 | 仍需验证 |
 |---|---|---|
 | FR8029DP GPIO 输出 | [寄存器模型](../../devices/firmware/fr8029dp-bringup/README.md#可选-spi-显示传输)在 A、B、C 各覆盖 18 个正常与故障场景，核对相邻位、安全电平预装及输出回读。另测 CS 拉高失败后阻断后续访问 | 输入态不误驱动，实板测引脚电平和切换时序 |
-| FR8026D QSPI 边界 | [ARM 寄存器模型](../../devices/firmware/fr8026d-bringup/README.md#外设适配主机与-arm-回归)拒绝未对齐擦除、跨页编程和非 SRAM 源，介质修改命令为零，原 XIP 映射仍可读 | 补首末合法地址、恰到页尾和越界 1 B，实板回读目标区及邻区，拒绝路径核对零擦写 |
+| FR8026D QSPI 边界 | [主机边界](../../devices/chips/freqchip/fr802x/fr8026d/tests/qspi.rs)和 [M33 重放](../../devices/firmware/fr8026d-bringup/check_qspi.py)覆盖分区首末、页尾、越界 1 B、禁写路径与映射。T2 重跑结果见第 11 节 | 用实装 NOR 核物理地址、授权分区、写保护及邻区回读，拒绝路径观测零擦写 |
 
 **器件判据。** L2-06、08、11 按器件展开，另验供电、地址、接线和数据就绪。BME280 等有 ID 寄存器的器件按规定时序读 ID，恢复后核对同一器件。对 [GX112](../../devices/crates/moteframe-gx112/src/lib.rs)，上电或复位后等首次转换完成，写温度寄存器指针 `0x00`，发 STOP，再读 2 B。两次传输间保持该器件独占。按[温度回归](../../devices/crates/moteframe-gx112/tests/temperature.rs)核对符号、格式和 1/16 °C 单位，恢复后用已知温度输入复核，不要求读 ID。GH3026 的 FIFO 解码可离线回放，实物仍需独立验收。L2-14 仅用于有相应地址或页边界的器件。
 
@@ -114,7 +114,7 @@
 | L3-02 | D1 | P1 | 主机连续 12 轮重新发现，读到 8 B FR29READ 后才订阅并完成写入和回显 | 已验 | 已验 |
 | L3-03 | D1 | P1 | 普通特征 20 B 回显，专用长包特征 244 B 数据逐字节匹配 | 已验 | 已验 |
 | L3-04 | D1/D2/D4 | P1 | 下载中和挂起时普通退出均被阻止，显式取消后恢复扫描与两轮读写 | 已验 | 已验 |
-| L3-05 | D1 | P2 | FFF0/FFF3 固定回复与自定义原样回显分别核对，连续 8 轮 | 已验 · 长包 Flash | 待验 |
+| L3-05 | D1 | P2 | FFF0/FFF3 固定回复与自定义原样回显分别核对，连续 8 轮 | 部分 · 长包 Flash 固定回复 8 轮、自定义回显 2 轮 | 待验 |
 | L3-06 | D2 | P1 | 扫描窗口超时后恢复发现，另一轮通过维护特征发现 | 已验 | 已验 |
 | L3-07 | D2 | P2 | 抑制 E0 后有效首包只报一次成功，早期事件全失只报一次失败，下轮仍可连接 | 待验 | 部分 · E1/E2 恢复 |
 | L3-08 | D2 | P1 | 写请求进入描述符但首发前断链，旧写成功数为 0，重连收到新值 | 已验 | 已验 |
@@ -132,7 +132,7 @@
 | 编号 | 维度 | 优先级 | 场景与判据 | 裸机 | FreeRTOS |
 |---|---|---|---|---|---|
 | L3-15 | D1 | P1 | v1 完整下载、ROM 搬运、启动及应用回读 | 已验 | 已验 |
-| L3-16 | D1 | P1 | 预置摘要 v2，分别经 BLE 完成 A→B、B→A，启动后核对目标槽、镜像身份与确认记录 | 部分 · 双向离线，实机双向证据待补 | 已验 · 实机 A→B→A |
+| L3-16 | D1 | P1 | 预置摘要 v2，分别经 BLE 完成 A→B、B→A，启动后核对目标槽、镜像身份与确认记录 | 部分 · B→A 已验，A→B 分两次运行，待连续复测 | 已验 · 实机 A→B→A |
 | L3-17 | D1/D2 | P1 | v2 正常确认后再次复位仍启动新槽，故意不确认由看门狗退回旧槽 | 已验 · 签名仅从机 A→B | 已验 · 签名仅从机 A→B |
 | L3-18 | D1 | P1 | v2 正确签名，同角色升级并读到新确认序号 | 部分 · 仅从机 A→B，确认发布序号 2 | 部分 · 仅从机 A→B，确认发布序号 2 |
 | L3-19 | D2/D3 | P1 | 错签名、旧序号、类别或运行时不匹配，未授权时首次擦写前拒绝 | 离线 | 离线 |
@@ -148,7 +148,7 @@
 | L3-29 | D4 | P1 | 配置提交时申请维护，Flash 写者互斥，已确认配置和升级分区相互隔离 | 待组合入口 | 待组合入口 |
 | L3-30 | D6 | P1 | 测授权分片结束到可复连、验签、FINISH 与首次确认各段耗时和最低栈余量 | 已验 · 短包单样本，长包未单测验签 | 已验 · 短包单样本，长包未单测验签 |
 
-**L3-16 的证据范围。** [双向模型与 FreeRTOS 实测](../../devices/firmware/fr8029d-bringup/README.md#通过-ble-更新-v2-备用槽)覆盖两版的双向模型和 FreeRTOS 两次 82,152 B 升级。裸机有[槽 A 第 4 代确认记录](../../devices/firmware/fr8029d-bringup/README.md#ota-续传与-ab-回退实测2026-11-28)，单次确认不足以证明双向升级。裸机按方向补齐同一轮的源槽、载荷摘要、目标槽回读、启动身份和确认代次，两个方向均通过后才标为已验。签名升级另列在 L3-18 至 20、27。
+**L3-16 的证据范围。** [双向模型与 FreeRTOS 实测](../../devices/firmware/fr8029d-bringup/README.md#通过-ble-更新-v2-备用槽)覆盖两版的双向模型和 FreeRTOS 两次 82,152 B 升级。T1 找到另一组裸机记录，B→A 同轮完成。A→B 上传后的回读与再次装入的镜像完全相同，但中途恢复过 SDK，仍需连续完成上传、启动和确认。见[双向回读对照](#双向回读对照)。[另一轮槽 A 第 4 代确认](../../devices/firmware/fr8029d-bringup/README.md#ota-续传与-ab-回退实测2026-11-28)不并入本组。签名升级另列在 L3-18 至 20、27。
 
 **L3-17 确认与再启动。** [两版实测](../../devices/firmware/fr8029d-bringup/README.md#ota-续传与-ab-回退实测2026-11-28)均覆盖首次确认和故意不确认后的看门狗回退。确认后重新选择新槽有[离线模型断言](../../devices/firmware/fr8029d-bringup/tests/ota_ab.rs)。[T3 签名实机](#仅从机签名实机)补到确认后的独立系统复位。该结论限两版签名仅从机 A→B，不替代预置摘要版、反向或冷启动。
 
@@ -194,10 +194,10 @@
 | L4-06 | D2 | P1 | 记录注入种子和复位位置，在下载、发布、试启动、首次确认前后恢复到允许的状态 | 部分 · 已有选定点复位 |
 | L4-07 | D2 | P1 | v2 首次确认期间按下表分阶段断电，复电后核对有效记录、实际启动槽和保留区 | 待条件 · 两版各验四个阶段，需同步触发和 NOR 电压记录 |
 | L4-08 | D2/D3 | P1 | 旧值有效，300/512 B 跨页写入中断两次，复电均读旧值，再保存另一载荷，复位后读回新值 | 离线 · 300 B QSPI 模型、512 B 存储模型。实板需多页夹具 |
-| L4-09 | D3 | P1 | 耗尽缓冲池和收发队列，资源释放后可重连，未确认写入不误报 | 部分 · 模型与个别台架场景 |
+| L4-09 | D3 | P1 | 耗尽缓冲池和收发队列，资源释放后可重连，未确认写入不误报 | 部分 · 第 11 节收发队列、回复池和通知池离线恢复通过，实机各故障点待补 |
 | L4-10 | D4 | P1 | BLE 活跃时采集并多次改配置，核对延期规则、保存后代次、样本和下一次连接 | 部分 · 已验 MIC1 参数保存和既有负载上报，分段速率与完整组合待验 |
 | L4-11 | D4 | P1 | 定时采样和无线中断叠加，检查任务进展、排队时长和看门狗 | 待验 · 先定中断负载和服务期限 |
-| L4-12 | D6 | P1 | 目标 ELF 逐段对照该配置的 Flash、RAM、栈和保留区预算，越界链接失败 | 部分 · 已有目标链接检查，产品 ELF 单独验 |
+| L4-12 | D6 | P1 | 目标 ELF 逐段对照该配置的 Flash、RAM、栈和保留区预算，越界链接失败 | 部分 · 第 11 节 4 份事件驱动 XIP 和链接超限反例通过，其他配置及产品 ELF 另验 |
 | L4-13 | D6 | P1 | 裸机从启动到最坏负载测 MSP 最低余量，标明与启动管理器共用的区域 | 部分 · 历史主从版 720 B，当前切换镜像待测 |
 | L4-14 | D6 | P1 | FreeRTOS 分开测 MSP、BLE、Idle 和其他任务，逐一比较各自门槛 | 部分 · 历史主从版 1,648 / 5,864 / 944 B，当前切换镜像待测 |
 | L4-15 | D6 | P2 | 固定电压和采样率，分睡眠、广播、连接及采集积分，记录平均和峰值电流 | 待条件 · 供电轨定义及功耗仪器 |
@@ -308,6 +308,220 @@ V1.0 在本文件集中维护场景与判据。[FR8029D 整机矩阵](../../devi
 | T7 | 下游按最终硬件和选用能力裁剪 L5，产品负责人确认不适用项、阈值与验收证据 | 产品项目独立安排 |
 
 执行前由产品负责人确定各项 P1 的发布适用范围和 L4 负载、门槛。缺少组合入口时，参考固件的通用验证由框架团队补齐，产品专用组合由下游实现。方案定稿不改变 CI 范围，也不授予硬件操作权限。
+
+## 10. T1 证据核对
+
+2026-12-17，核对 `ff19a13` 中 31 个含“已验”字样的场景组。其中 22 组至少有一格以“已验”开头（合计 33 格），另 9 组仅子项已验。按行核对所有适用列后，86 个框架组中 18 组在表列范围内已有完整依据，**47 组 P1、21 组 P2 仍有缺口**。例如 L2-05 在 FR8029D 通过，另外两款仍需板测。L5 的 14 个示例由产品团队裁定，未计入以上统计。
+
+- 18 组为 L1-01、03、04、07、08 和 L3-01、02、03、04、06、08、15、21、23、24、28、32、33。L2 按三个型号分别判定，L4 按整项负载判定。具体缺口见[待补测顺序](#待补测顺序)。
+- **复跑** 表示本次执行主机断言。**回查** 表示核对历史文件，只支持原板型和镜像。**摘要** 表示有文字结论但尚未匹配原始输出。无实物操作，无新增板测通过项。
+- 回查 9 份 FR8029D 运行清单，按清单重算 SHA-256，1,138 个引用全部相符，其中 83 个指向 SDK 基线内容。FR8029DP 的 GPIO、资源预检两份清单另核对 27 和 34 项。文件相符只证明归档内容一致，清单也包含失败轮和复用文件。
+- 下面的运行编号用于定位私有归档。方括号链接指向公开的断言、工具或记录。除明确说明外，旧工具与当前源码是否逐字相同未核准，不能直接沿用为新镜像验收结果。
+
+### 离线复跑
+
+从仓库根目录运行 `cargo test --offline --locked`，非根清单追加 `--manifest-path <清单>`，再追加表内参数。使用独立临时目标目录、`CARGO_INCREMENTAL=0` 和 `CARGO_PROFILE_TEST_DEBUG=0`。D 代表 `devices/Cargo.toml`，F 代表 `devices/firmware/fr8029d-bringup/Cargo.toml`，U 代表 `examples/ui-low-memory/Cargo.toml`。
+
+| 清单 | 参数 | 通过次数 |
+|---|---|---:|
+| 根 | `-p moteframe-core -p moteframe-input -p moteframe-assets -p moteframe-storage --all-features --tests` | 77 |
+| U | `--test render`，再加 `--features ui-low-memory` 复跑 | 14 + 14 |
+| D | `-p moteframe-ota --all-features --test release` | 4 |
+| D | `-p ble-host-trouble --no-default-features --features dual-role --test host` | 6 |
+| D | `-p fr802x-common --features i2c --lib` | 20 |
+| D | `-p fr8026d-chip --all-features --test qspi` | 2 |
+| D | `-p fr8029dp-chip --all-features --test board_resources` | 9 |
+| F | `--features ota-release-auth --test ota_ab --test ota` | 18 |
+| F | `--features ble-dual-role-runner,ota-release-auth --test dual_runner` | 6 |
+| F | `--features ble-central-board,ble-gatt-event-driven --test board_radio` | 16 |
+| F | `--features ble-gatt-event-driven,ble-gatt-dle --test gatt` | 9 |
+| F | `--features mic1-acquisition --test mic-session --test capture-demo` | 7 |
+
+Rust 合计 202 次通过、0 失败。不同配置重复执行分别计数。[OTA A/B](../../devices/firmware/fr8029d-bringup/tests/ota_ab.rs) 默认忽略 4 个依赖构建产物的用例，分别涉及双向镜像、角色回退、发布包布局和签名续传。本次未提供配套 ARM 产物，未计通过。另运行 `tclsh devices/firmware/fr8029d-bringup/tools/test_flash_trial.tcl`，主机 NOR 恢复模型通过。
+
+### 通用库与驱动
+
+| 场景 | 用例与判据 | 核对结果与限制 |
+|---|---|---|
+| `L1-01` | [HAL 适配](../../crates/moteframe-core/tests/hal.rs)的 `delay_forwards_zero_and_maximal_milliseconds_without_multiplication`、`pin_preserves_levels_errors_and_owned_identity`、`spi_finishes_once_and_keeps_first_error` | 复跑。毫秒边界转换、引脚电平及错误传递、SPI 收尾与首错均符合断言 |
+| `L1-03` | [快照](../../crates/moteframe-storage/tests/snapshot.rs)的 `reboot_selects_a_until_b_is_committed` | 复跑。每次重新打开，B 提交前选 A，提交后读到新版本和内容 |
+| `L1-04` | [矩形四角旋转](../../crates/moteframe-input/tests/coordinate_map.rs)、[字节序与分段解码](../../crates/moteframe-assets/tests/raster.rs)、[像素和写入上限](../../examples/ui-low-memory/tests/render.rs) | 复跑。两档渲染均通过，面板电气时序另验 |
+| `L1-07` | [发布拒绝用例](../../devices/crates/moteframe-ota/tests/release.rs)及 `signed_ab_release_binds_the_inactive_slot_and_requires_readback_digest` | 复跑。区分授权前拒绝与载荷写入后摘要不符，后者不得发布试启动。签名实物见 L3-18 至 20 |
+| `L1-08` | 快照的 `interrupted_updates_can_retry_with_different_bytes` 和 `matches_v1_golden_and_refuses_oversize_without_erasing` | 复跑。512 B 连续中断后换载荷成功，513 B 拒绝时擦除和编程均为 0 |
+| `L2-01` | 第 3 节的清标记、断电、读 VTOR 和独立供电广播试验 | 摘要。未定位早期 `cold-power-on.log` 原件。两个试验不能拼成一次完整启动 |
+| `L2-02` | [GPIO 输出](../../devices/chips/freqchip/fr802x/fr8029dp/src/gpio_output.rs)的寄存器故障注入 | 回查 `fr29dp-gpio-output.wScGG6oi` 的 `register-model.log`。仅 DP 三组端口输出，缺输入态和实物 |
+| `L2-05` | [恢复模型](../../devices/firmware/fr8029d-bringup/tools/test_flash_trial.tcl)与[三次中断](../../devices/firmware/fr8029d-bringup/README.md#待写数据校验与安装中断恢复实测2026-11-27) | 复跑并回查 `integrity-board-EqEkcv`。WREN、应用页、启动头三轮最终全片与 SDK 一致，保护均为 `7C/02`。运行中保留区另见 L3-24 |
+| `L2-13` | [射频回归](../../devices/firmware/fr8029d-bringup/tests/board_radio.rs)的两条 `passive_scan_timeout_` 用例 | 复跑并回查 L3-06 同一批注入，只计一次。其他型号未继承 |
+| `L2-14` | [FR8026D 分区和映射边界](../../devices/chips/freqchip/fr802x/fr8026d/tests/qspi.rs) | 复跑 2 项。第 3 节的跨页拒绝、零修改命令只有 ARM 模型摘要，需找回原输出或重放 |
+| `L2-15` | [资源冲突断言](../../devices/chips/freqchip/fr802x/fr8029dp/tests/board_resources.rs)与编译期冲突注入 | 复跑 9 项。回查 `fr29dp-board-resources.oXFbFOfC`，四配置各四种冲突，均在编译期被拒。嵌套 IRQ 仍待验 |
+
+另回查第 3 节两个 DP 模型。L2-11 对应 `fr29dp-i2c-recovery-window.su47bmBG` 的 8 份恢复日志，L3-36 对应 `fr29dp-touch-digit.IvQG34s2` 的 4 份本地联测日志。前者只验证模型恢复，后者只验证模拟显示与 BLE 的协同。实物总线、面板和刷新时限均未核验。
+
+### 集成与整机
+
+| 场景 | 用例与公开记录 | 私有运行编号与核对结果 |
+|---|---|---|
+| `L3-01` | [GATT 断开清订阅](../../devices/firmware/fr8029d-bringup/tests/gatt.rs)与[连接工具](../../devices/scripts/ble_connect.swift) | `fr29-m2-nSroaB` 的 `bare-1`、`rtos-1`。两版各两轮重新订阅，两轮写值不同，各自收到当轮值 |
+| `L3-02` | [Host 重连与读值断言](../../devices/crates/ble-host-trouble/tests/host.rs)、[Mac 外设](../../devices/scripts/ble_peripheral.swift)与[逐轮结果](../../devices/firmware/fr8029d-bringup/README.md#主机逐轮读取校验2026-12-16) | `fr29-read-0fe1dc6-lmJiIEPv`。两版各 12/12，读 `FR29READ`、订阅、写 20 B、回显。错值等四类仅主机回放 |
+| `L3-03` | 连接工具的写入和通知逐字节对照及[长包记录](../../devices/firmware/fr8029d-bringup/README.md#可选的-251-字节长包) | 普通 20 B 见 L3-01。`resources-vwb2v3qo` 的两版 `candidate-full-event` 日志各两轮 244 B 一致。长包该组两轮数据相同，只证明长度与内容 |
+| `L3-04` | [交接断言](../../devices/firmware/fr8029d-bringup/tests/dual_runner.rs)与[取消记录](../../devices/firmware/fr8029d-bringup/README.md#下载中退出维护与主动取消2026-12-16) | `fr29-handoff-1be7e6b-Jh7DfLBx`，按第 8 节核对两次拒绝退出和取消后两轮读写。与 L3-02 对应运行时镜像摘要一致 |
+| `L3-05` | [兼容工具](../../devices/scripts/ble_sdk_compat.swift)和[固定回复定义](../../devices/firmware/fr8029d-bringup/README.md#sdk-v036-外设服务) | `fff3-fix-C2oDzd/fixed`。裸机 `fff0-1.log` 至 `fff0-8.log` 全通过，`echo.log` 仅两轮。原“已验”改为“部分”，两工具未形成连续八组对照 |
+| `L3-06` | L2-13 两条断言与[两次独立注入](../../devices/firmware/fr8029d-bringup/README.md#被动扫描超时恢复复测2026-12-08) | `fr29-scan-recovery-3c67d07-DQQnHYxK` 两版分别恢复发现并读写、进入维护并发现可写特征。未执行 L3-13 |
+| `L3-08` | 射频回归的 `central_acl_waits_for_baseband_ack_and_disconnect_releases_the_radio` 与[断链注入](../../devices/firmware/fr8029d-bringup/README.md#20-b-带响应写入在链路层-ack-前断开2026-12-08) | `fr29-ack-loss-8ed57f6-zHPINQxZ`。两版首发前抑制 23 个时隙，旧写 0 成功、新写 1 成功。对端已执行的情形见 L3-09 |
+| `L3-15` | [ROM 搬运模型](../../devices/firmware/fr8029d-bringup/tests/ota.rs)与[断电记录](../../devices/firmware/fr8029d-bringup/README.md#ota-搬运断电实测2026-11-27) | `fr29-ota-power-cut.HY47By`、`fr29-ota-rtos-mid-block.TazHGw`。启动后 `0x2000` 起分别匹配 65,824 / 68,856 B 载荷。两轮保留区及恢复后全片均匹配试前备份 |
+| `L3-16` | `both_directions_can_resume_and_confirm_or_fall_back` 与下表 | 裸机正向分段，反向同轮。FreeRTOS 两向同轮。仅限预置摘要 |
+| `L3-17` | [确认及回退记录](../../devices/firmware/fr8029d-bringup/README.md#ota-续传与-ab-回退实测2026-11-28)及下表 | 两版另有故意不确认的回退记录，缺正常确认后独立复位再选槽 |
+| `L3-21` | `old_begin_restarts_and_a_reboot_has_no_resume_checkpoint` 与[复位对照](../../devices/firmware/fr8029d-bringup/test-matrix.md#历史镜像与实测范围) | `fr29-matrix-879920f-Zaweynaz` 的 `v1/bare`、`fr29-rtos-v1-reset-3c67d07-OgdURd3b`。4,302 B 后复位，旧偏移 4,096 被拒，擦写断点未命中，前 8 KiB 一致。从零重传的 65,448 / 68,104 B 与应用回读一致。裸机未证具体 ATT 错误码，前一批 FreeRTOS 失败记录保留 |
+| `L3-23` | [工具](../../devices/scripts/ble_ota.swift)与[满槽重试](../../devices/firmware/fr8029d-bringup/README.md#ota-v2-满槽上传与-finish-重试实测2026-11-30-至-12-01) | `fr29-mr2-board.KvH62h` 的 `bare`、`bare-short`、`rtos-fixed2`、`rtos-short`。四份日志均从 65,536 续传，应答 221,184 后丢弃成功回调，仅重发 FINISH 并成功。未覆盖反向满槽 |
+| `L3-24` | [入口与运行时对照](../../devices/firmware/fr8029d-bringup/README.md#ota-后自动恢复写保护实测2026-11-27) | `fr29-ota-protection-9XyGbR/retry` 两版 `entry.log` 到 `postboot.log` 均为 `00/02 → 7C/02`。搬运前后保留区一致，恢复后全片一致 |
+| `L3-28` | [延后保存回放](../../devices/firmware/fr8029d-bringup/tests/mic-session.rs)、[客户端](../../devices/scripts/ble_mic1.swift)与[长测](../../devices/firmware/fr8029d-bringup/README.md#m3-flash-版长时间采集与重连) | `fr29-m3-deadline-7YuFnU` 两版依次激活 6、12、8 并待保存。`slots.log` 记录 A 第 1 代为 8，B 空白。`reload.log` 复位后 8 且无待保存。仅 2 B |
+| `L3-31`、`L3-34`、`L4-03`、`L4-10` | 同批 `600s.log` 与 L3-28 的配置回读，按第 4.3 节区分硬件与软件 | 裸机 15,006、FreeRTOS 15,010 项生成与接收相等。仅证明约 600 秒软件交付及参数回读。分段速率、硬件漏采、24 小时及组合压力均未确认 |
+| `L3-32` | 同批采集工具按轮重连并恢复采集 | 两版各 `round-1` 至 `round-10` 均有 `MIC1_PASS`，不把长测另算一次重连 |
+| `L3-33` | [批次重放](../../devices/firmware/fr8029d-bringup/tests/capture-demo.rs)、[慢客户端](../../devices/scripts/ble_m4.swift)与[采集计数](../../devices/firmware/fr8029d-bringup/test-matrix.md#历史镜像与实测范围) | `fr29-matrix-879920f-Zaweynaz` 的 `m4` 两版 SRAM 均通过，取回末 32 项，尾序号分别为 265、244。仅应用层丢弃 |
+
+### 双向回读对照
+
+按[启动策略](../../devices/firmware/fr8029d-bringup/src/boot_policy.rs)和[提交标记](../../devices/crates/moteframe-ota/src/journal.rs)核对两份日志扇区。逐份检查标记、正文 CRC、有效代次、槽号、长度和 SHA-256，再按长度将目标槽与该轮载荷逐字节比较。下表仅展示摘要前 12 位。各确认记录均无待试启动项，`0x3C000..0x42000` 与各自试前备份一致。
+
+| 运行编号与方向 | 源槽 → 待启动 → 已确认 | 载荷与 SHA-256 前缀 | 判定 |
+|---|---|---|---|
+| `fr29-ota-v2-board.QdSM7k` 裸机 A→B | A 第 1 代 → 第 2 代 → B 第 4 代 | 78,600 B · `e4bddd4d810f` | `bare/fault-pending.bin` 与 `bare-replay/candidate.bin` 整片相等。中间恢复 SDK 并重装，两段可对照，连续升级待测 |
+| 同组 `bare-replay` 裸机 B→A | B 第 4 代 → 第 5 代 → A 第 7 代 | 73,080 B · `0b4923f94502` | BLE 从 4,096 B 续传，同轮确认及两轮回显 |
+| `fr29-ota-v2-fix.jCG6GO/rtos-fixed2` FreeRTOS A→B | A 第 1 代 → 第 2 代 → B 第 4 代 | 82,152 B · `273d5c590906` | 同轮确认及两轮回显 |
+| 同组 FreeRTOS B→A | B 第 4 代 → 第 5 代 → A 第 7 代 | 82,152 B · `95e9d9d0d623` | 同轮确认及两轮回显 |
+
+另核对裸机 `bare-fault/fallback.bin` 第 3 代和 FreeRTOS `watchdog-fallback.bin` 第 9 代。两者已确认槽均为 A，B 保留已尝试状态。故意不确认后的回退和正常确认后独立复位使用不同判据。
+
+### 待补测顺序
+
+以下为 T1 快照，T2 之后的缺口见[第 11 节](#11-t2-离线回归)和[第 12 节](#12-t2-边界与资源)。按 P1、P2 分组，组内先做不依赖硬件的准备。每个未完整覆盖的框架组只列一次。型号和运行时沿用原表，已验列仅在相关输入变化时重测。需要器材的 P1 保持原优先级，可与其他场景并行准备。
+
+| 优先级与阶段 | 场景 | 最先补的证据 |
+|---|---|---|
+| P1 · T2 离线 | L1-02、L1-06、L1-09、L1-11 | 逐命令固定例包、非法帧前后状态、分片上限、迟到或重复跨会话回放 |
+| P1 · T2 离线 | L1-05、L1-13、L2-14、L4-09、L4-12 | 总线首错和不确定写入、依赖及分配检查、找回或重放 FR8026D 跨页拒绝、队列耗尽后恢复、逐个 ELF 核预算并注入超限。实板项保留 |
+| P1 · T3 可用参考板 | L3-16、L3-17、L3-22、L3-25、L3-26 | 先补裸机不中途重装的 A→B，再给两版各做确认后独立复位。反向补复位、满槽和损坏包，分别核对确认代次与原槽可启动性 |
+| P1 · T3 需签名夹具 | L3-18、L3-19、L3-20、L3-27、L3-30 | 准备配套 ARM 产物，先复跑 4 项忽略用例。签名正反例、重连撤权、跨角色升降与回退按第 4.2 节实测，分段计时和测栈 |
+| P1 · T4 参考板与故障注入 | L2-01、L2-03、L2-04、L2-12、L3-13、L3-14、L4-13、L4-14 | 冷启补非空段和时钟，补定时唤醒、连接时序及 QSPI 两类忙。先做扫描超时后真升级，穿戴另测重认证。两版用匹配镜像测最小余栈 |
+| P1 · T4 先补组合入口 | L3-29、L3-34、L3-35、L4-10、L4-11 | 约定停采与 Flash 写者互斥，记录分段速率、保存代次、维护取消后恢复和 IRQ 叠加下的排队时间 |
+| P1 · T5 长测 | L4-03、L4-04、L4-05、L4-06、L4-16 | 先做短轮故障点复现和磨损预算，再做 24 小时采集、100 次切换和 20 轮升级。按相同空闲点检查资源趋势 |
+| P1 · T6 外部条件 | L2-05、L2-06、L2-10、L2-11、L2-13、L2-15、L3-09、L3-38 | 其他型号补 QSPI、角色能力、PSRAM 和 IRQ。外接器件核真实总线恢复和读数归属。用可控对端区分已执行写入后丢 ACK 和首发前断开 |
+| P1 · T6 供电与夹具 | L4-07、L4-08 | 首次确认按四阶段同步测 NOR 电压，另用 300 / 512 B 夹具连续中断后换载荷。不用软件复位替代失电 |
+| P2 · T2 离线 | L1-10、L1-12、L1-14 | 边界回绕、可复现随机序列、单开关资源增量 |
+| P2 · T4 参考板 | L3-05、L3-07、L3-10、L3-11 | 两版逐轮配对跑固定回复与自定义回显各 8 次，再测 E0、四种错误读取、协商边界与重组 |
+| P2 · T5 稳定性 | L2-16、L4-01、L4-02 | 驱动反复启动停止、100 轮主机读写、8 小时连接，各记首错和总尝试数 |
+| P2 · T6 人员、器件及仪器 | L2-02、L2-07、L2-08、L2-09、L2-17、L3-12、L3-31、L3-36、L3-37、L3-39、L4-15 | 按条件分开验证引脚与显示、已知输入和转换计数、触摸与短鸣、对端配合切速、时延和功耗 |
+
+T7 由下游按第 6 节的优先级独立登记。框架交付回放入口、边界声明和参考板数据，产品团队补实际硬件、业务行为与最终镜像的验收记录。
+
+## 11. T2 离线回归
+
+2026-12-17 · `ff19a13` 加本轮工作区修复 · Rust 1.100.1 · 主机 `aarch64-apple-darwin`。共 5 类、9 个 P1 场景组。L1 的 6 组满足本节范围内的单元验收，L2-14、L4-09、L4-12 仍有型号、负载或镜像缺口。本地证据编号 `t2-offline-ff19a13-PgxhosL2`，含本轮变更文件摘要、修复前反例、复跑输出和 ELF 引用。本轮没有连接开发板，也没有新增实测水位。
+
+| 类别 | 场景 | 新增证据与结论 |
+|---|---|---|
+| 协议 | L1-02、06、09、11 | [双向固定帧](../../devices/crates/moteframe-wearable-protocol/tests/session.rs)覆盖认证和 01–05 类 33 对控制请求与成功回复。业务数据由夹具提供，设备编码回复，客户端校验。逐对破坏请求和回复 CRC，核对零分派或保留等待，再收有效回复。另测超长请求、错误电量字段、超时重连后的旧回复、[乱序和重复历史分片](../../devices/crates/moteframe-wearable-protocol/src/history/client_tests.rs)。隔离依赖断链时清状态，不保证能辨别在新连接上人为重发的同内容同命令 |
+| 总线 | L1-05 | [SPI 首错](../../crates/moteframe-core/tests/faults.rs)覆盖 16 组组合及写入、排空、释放同时失败。只执行首写，仍尝试释放片选，同总线第二设备也被锁止。[FR802x SPI](../../devices/chips/freqchip/fr802x/common/src/spi/tests.rs)忙尾超时不重发。[I²C0](../../devices/chips/freqchip/fr802x/common/src/i2c/tests.rs)发完两字节后 STOP 超时，首次恢复失败时连另一地址也拒绝，显式恢复成功后只发新数据 |
+| NOR | L2-14 | [分区检查](../../devices/chips/freqchip/fr802x/fr8026d/tests/qspi.rs)遍历全片和子分区首末页各 256 个偏移。[ARM 入口](../../devices/firmware/fr8026d-bringup/qspi_replay.rs)在 [M33 模型](../../devices/firmware/fr8026d-bringup/check_qspi.py)中对未对齐擦除、跨页、非 SRAM 源、上下界越界和区外擦除返回 Bounds。6 次仅有读命令，映射仍可读。正例在分区两端各写 2 B、擦末扇区。每例核对 1 MiB 模型内容和保护状态，授权区为模拟的半开区间 `[0x3000, 0x5000)` |
+| 缓冲与队列 | L4-09 | [控制器](../../devices/crates/ble-controller/tests/controller.rs)填满 4 个发送额度，第五次被拒。20 B 写请求未获 ACK 就断开，旧连接无完成事件。重连后再次填满，旧令牌不释放额度，新令牌重复 ACK 只完成一次。接收池和事件队列分别耗尽并超时，按序排空后重连能收新帧。[GATT](../../devices/firmware/fr8029d-bringup/tests/gatt.rs)短包、长包均覆盖回复和 Notify 池耗尽后接入新客户端。控制器完成事件只证明链路层处理 |
+| 依赖与资源 | L1-13、L4-12 | [可移植库检查](../../scripts/check_portable_modules.py)核对 8 个根库的 no_std、禁止 unsafe 声明、ARM 运行依赖与 feature，全部同时链接时不提供全局分配器，主动引入 alloc 的对照必须因缺分配器而失败。范围不含下游、主机工具及 FreeRTOS 内核。[XIP 预算](../../devices/firmware/fr8029d-bringup/tools/check_gatt_budget.py)见下表 |
+
+**发现并修复。** [历史客户端](../../devices/crates/moteframe-wearable-protocol/src/history/client.rs)曾把容量不足时的空批次成功回复当作结束，提前退出同步。04/04 的成功回复要求容量至少为 `5 + 2 × (4 + 记录长度)`。心率记录为 6 B，24 B 时必须拒绝错误成功回复，25 B 才能接受空批次。另拒绝记录数超过末号与游标之差的回复。修前反例返回 `Ok(None)`，修后返回 `Format`，检查点和等待状态保持，收到合法的 `Unsupported` 后可从原游标转为单条读取。合法空批次仍按已存条数判断完整或部分完成。
+
+**通道边界。** [容量回归](../../devices/crates/moteframe-wearable-protocol/tests/channels.rs)核对控制帧总长 20 B，21 B 拒绝。原始数据和 OTA 分别以 20、21、100、243、244、512 B 输入上限，实际 GATT 值最多 244 B。原始数据每包 6 B 开销、每样本 5 B，超限不推进序号。OTA Data 扣除 5 B 后最多 239 B，另验偏移加长度溢出。251 B 为链路层上限。
+
+### 离线复跑入口与计数
+
+沿用第 10 节的根、D、F 和离线测试参数。下表共 560 次 Rust 测试通过，包含同一用例在不同配置和不同测试入口的重复运行，未累加整仓检查、模型和链接次数。
+
+| 清单 | 追加参数 | 通过次数 |
+|---|---|---:|
+| 根 | `-p moteframe-core -p moteframe-i2c -p moteframe-ble --all-features` | 62 |
+| D | `-p moteframe-wearable-protocol` 默认、另加 `--all-features` | 44、57 |
+| D | `-p moteframe-ota --all-features`、`-p moteframe-gx112 --test temperature` 分开跑 | 13、4 |
+| D | `-p fr802x-common --features i2c,spi-master --lib`、`-p fr8026d-chip --features qspi --test qspi`、`-p fr8026d-chip -p fr802x-common --all-features` 分开跑 | 31、3、122 |
+| D | `-p ble-controller` 默认、另加 `--all-features` | 26、84 |
+| D | `-p ble-controller -p ble-host-trouble --no-default-features --features ble-host-trouble/central`，再将 central 换为 dual-role | 46、50 |
+| F | `--test gatt --features ble-gatt-event-driven`，再追加同一 feature 列表中的 `ble-gatt-dle` | 9、9 |
+
+根目录 `make check build` 通过。D 的控制器及穿戴协议全功能主机和 ARM Clippy 通过。穿戴协议和 OTA（`moteframe-ota/sha256`）按 CI 的 release 配置交叉构建到 `thumbv8m.main-none-eabi` 与 `riscv32imac-unknown-none-elf`，FR8026D 芯片库全功能 ARM 构建通过。芯片清单仍有 lints 继承、部分配置未使用依赖的警告。寄存器模型从根目录执行 `uv --offline run --no-project --with unicorn==2.1.4 --with pyelftools==0.32 python -B devices/firmware/fr8026d-bringup/check_qspi.py`，依赖需已缓存。
+
+### FR8029D 事件驱动 GATT XIP
+
+[构建入口](../../devices/firmware/fr8029d-bringup/build-radio.sh)使用 release、`thumbv8m.main-none-eabi`、`ble-gatt-xip,ble-gatt-event-driven`。长包加 `ble-gatt-dle`，FreeRTOS 加 `ble-gatt-freertos` 和本地锁定的 V11.2.0 内核。从根目录执行 `sh devices/firmware/fr8029d-bringup/build-radio.sh --offline --features "$features"`。每次将目标目录下的 `thumbv8m.main-none-eabi/release/fr8029d-ble-adv` 复制为下表文件名，四份放在同一个独立目录，再执行 `python3 -B devices/firmware/fr8029d-bringup/tools/check_gatt_budget.py "$images"`。
+
+| ELF | Flash 载荷 / 上限 B | .text B | .data + .bss + RAM 对齐 B | 静态 RAM / 上限 B | 栈预留合计 B | ELF SHA-256 |
+|---|---:|---:|---|---:|---:|---|
+| bare-short.elf | 68,024 / 69,632 | 67,139 | 548 + 52 + 4 | 604 / 4,096 | 22,272 | `38a8c7012e2d71e2fa6e83d5d89fe56ed1b9655f99275518eb9ed8d0c819b3b1` |
+| bare-long.elf | 74,136 / 77,824 | 73,367 | 432 + 1,108 + 0 | 1,540 / 5,632 | 22,272 | `a28b6be660f3a04c6c3d48c65a71e0ec0f80b6d87feb2b50ebafe6ed0d95e736` |
+| rtos-short.elf | 71,296 / 73,728 | 70,408 | 552 + 396 + 0 | 948 / 1,024 | 19,200 | `3905c916bccf348f53a46e071cccb0a19bb00225b0c4b5cee99871f6542051f2` |
+| rtos-long.elf | 77,384 / 81,920 | 76,612 | 436 + 1,452 + 4 | 1,892 / 2,560 | 19,200 | `6859ed148f5011af5005c7df724bfb8593c7d88dc35a59c0fbcaa384a0fe4675` |
+
+- 两次构建输出的四份 ELF 摘要分别一致。Flash 载荷含向量 320 B、代码与只读数据、异常索引 16 B、对齐及 .data 初值。XIP 从 `0x10002000` 开始，结束不得越过 `0x1003C000`。每版另留诊断区 256 B。裸机栈全为 MSP，FreeRTOS 预留 MSP 1,792 B、BLE 16,384 B、空闲任务 1,024 B。
+- 用 Clang 生成测试对象，rust-lld 按固件的[链接脚本](../../devices/firmware/fr8029d-bringup/link.x)执行链接。4 个预算恰满样例通过，Flash 或静态 RAM 各多输入 1 B 的 8 例均按对应区域拒绝，另有 2 例任务栈预留少 4 B 被拒。固定运行时仅开启长包，裸机 Flash 增 6,112 B、静态 RAM 增 936 B，FreeRTOS 分别增 6,088 B 和 944 B。FreeRTOS 短包静态区仅余 76 B，不能据此推算栈余量。
+
+**后续顺序。** P1 先按 T3 准备签名夹具。T4 验证实机收发资源耗尽后恢复、最坏负载栈水位，T6 在对应板型验证 NOR 及真实总线，产品和其他固件配置各自核对 ELF。
+
+## 12. T2 边界与资源
+
+2026-12-17 · `ff19a13` 加本轮工作区改动 · Rust 1.100.1 · 本地证据 `t2-p2-ff19a13-S9caZ8qF`。3 个 P2 均满足 L1 离线判据。沿用第 10 节整组口径，两轮 T2 共补齐 9 组，86 个框架组中 27 组有完整依据，41 组 P1、18 组 P2 仍有缺口。未增加实机通过项。
+
+### L1-10 时钟、序号与代次
+
+**修复历史同步超时。** [历史客户端](../../devices/crates/moteframe-wearable-protocol/src/history/client.rs)原先用饱和减法计算等待时间。时钟退回 0 后，若起点在 `u64::MAX` 前不足 5,000 ms，本次等待永远达不到阈值。修前批量与分片回归均未拿到重试帧。现在单调时钟倒退即判本次等待到期，批量沿原游标重试，分片只补缺口。未提交的数据不推进检查点。正常计时 4,999 ms 仍等待，5,000 ms 到期，最多重试两次，第三次到期标为部分完成。
+
+| 入口 | 边界与结果 |
+|---|---|
+| [控制与认证](../../devices/crates/moteframe-wearable-protocol/tests/session.rs) | 时钟回绕令未完成的控制请求失效，断开复位后可重新发起。挑战 9,999 ms 有效，10,000 ms 或回绕后拒绝 |
+| [刷新](../../crates/moteframe-ui/tests/pacing.rs)和[采集](../../devices/firmware/fr8029d-bringup/tests/capture-demo.rs) | 截止点恰好为最大值可执行。刷新回绕报错且保留待绘帧，下一拍可画。采集无法表示下一周期时停止，末批仍可确认，再次启动可采样 |
+| [原始样本](../../devices/crates/moteframe-wearable-protocol/tests/channels.rs)和[采集缓冲](../../devices/firmware/fr8029d-bringup/src/capture_buffer.rs) | 16 位序号 65,535 处入队失败不前移，重发两样本后下一号为 1。32 位批次从最大值减一开始，跨零取 5 个样本，余下样本首号为 3 |
+| [配置快照](../../crates/moteframe-storage/tests/snapshot.rs) | 64 位代次从最大值减一提交到最大值。同内容不重复写，新内容报 Exhausted，擦除和编程计数均不变，重开读回最后成功值 |
+| [A/B 启动日志](../../devices/firmware/fr8029d-bringup/src/boot_journal.rs) | 32 位代次按环序比较，最大值后 0 生效。持旧记录写入报 Stale，介质逐字节不变。以新记录再提交到 1。半圈歧义和同代冲突均拒绝 |
+
+### L1-12 固定种子回放
+
+两组均使用 xorshift32，移位顺序为左 13、右 17、左 5。种子为 `0x00000001`、`0x8029D00D`、`0xDEADBEEF`、`0xFFFFFFFF`。每个种子从新实例开始，每步完成断言后才发回执。共 3,072 步，按独立序列计一次。
+
+- [历史协议与存储回执](../../devices/crates/moteframe-wearable-protocol/src/history/client_tests.rs)每种子 256 步。混合坏校验、到期、保存失败、重连和重复批次，核对重试请求、已存记录、游标及完成状态。四个种子合计走到第三次超时 14 次。
+- [定时采集与 BLE 命令](../../devices/firmware/fr8029d-bringup/tests/capture-demo.rs)每种子 512 步。用独立的样本序号区间核对环形缓冲，混合连续生产 1～40 个样本、重复读、覆盖、有效及重复 ACK、重复启动与错号 ACK。逐步核对队首数据、队深、生成量、覆盖量及漏采计数。
+- 失败时测试输出保留用例、种子和从 1 开始的首错步数。按原种子运行至该步就是同一序列的最短失败前缀。单步 5 秒无回执报 Timeout，属于主机测试保护。用临时副本在采集第 7 步分别注入断言失败和 7 秒停顿，两次均定位到种子 1、前缀 7，缩到前 6 步均通过。故障注入未写进固件。
+
+### L1-14 单开关增量
+
+根目录执行 `python3 -B devices/firmware/fr8029d-bringup/tools/check_feature_cost.py "$images"`。指定尚不存在的输出目录、独立的绝对路径 `CARGO_TARGET_DIR` 和已缓存的 `FREERTOS_KERNEL_DIR`。工具复用第 11 节的构建入口，逐个保留 ELF，标准输出每行 JSON 包含请求开关、展开后的固件 feature、绝对值、增量和 SHA-256。每版用自己的 compact 载荷作为 OTA v1 目标。裸机与 FreeRTOS 各 11 份 ELF 与独立命令构建的同名文件逐字节一致。另将短包 ELF 错配为长包、另一运行时、M4、MIC1 和 OTA，5 例均被拒绝。
+
+**读表方法。** 每格按 Flash 载荷 / .text / 静态 RAM / 栈预留列出相对左侧父配置的变化，单位 B。short 为第 11 节各自短包基线。每次只增加一个显式开关，计入其依赖和链接布局的变化。不同父配置的增量不能直接相加。
+
+| 父配置 → 子配置 | 新增开关 | 裸机 Δ B | FreeRTOS Δ B |
+|---|---|---:|---:|
+| short → long | `ble-gatt-dle` | +6112 / +6228 / +936 / 0 | +6088 / +6204 / +944 / 0 |
+| short → one | `ble-gatt-1m-only` | -980 / -980 / 0 / 0 | -980 / -980 / 0 / 0 |
+| short → compact | `ble-gatt-xip-compact` | -2944 / -2944 / 0 / 0 | -3192 / -3192 / 0 / 0 |
+| compact → touch | `touchkey-feedback` | +1232 / +1232 / 0 / 0 | +1248 / +1248 / 0 / 0 |
+| touch → m4 | `m4-peripherals` | +2352 / +2352 / 0 / 0 | +2352 / +2352 / 0 / 0 |
+| compact → mic | `mic1-acquisition` | +1788 / +1784 / +100 / 0 | +2004 / +2000 / +108 / 0 |
+| mic → config | `mic1-config-layout-v1` | +3820 / +3812 / +8 / 0 | +3820 / +3812 / +8 / 0 |
+| compact → i2c | `i2c0-probe` | +1808 / +1808 / 0 / 0 | +1816 / +1816 / 0 / 0 |
+| compact → ota | `ble-gatt-ota` | +4944 / +4936 / +8 / 0 | +4960 / +4952 / +8 / +3072 |
+| ota → otalong | `ble-gatt-dle` | +5940 / +6056 / +936 / 0 | +7220 / +7336 / +944 / 0 |
+
+- [GATT 缓冲断言](../../devices/firmware/fr8029d-bringup/tests/gatt.rs)验证本表短包和长包的 Host 池分别为 4 × 27 B、4 × 251 B，载荷容量多 896 B。链路数据上限从 27 B 变为 251 B，各自再加 1 B 被拒，控制包上限仍为 27 B。池容量已含在镜像的资源统计中。M4 模拟采集与 MIC1 分别使用 32 × 2 B 样本环，每批最多 5 个样本，M4 由前台实例持有，[MIC1](../../devices/firmware/fr8029d-bringup/src/mic_session.rs)由前台轮询填入静态 CAPTURE。静态 RAM 增量为 0 不代表运行时无需缓冲。
+- 22 份 ELF 均在各自链接预算内。Flash 最紧的是裸机 m4，68,664 / 69,632 B，余 968 B。静态 RAM 最紧的是 FreeRTOS ota，956 / 1,024 B，余 68 B。该版 BLE 栈从 16,384 增到 19,456 B，总栈预留 22,272 B。未测运行水位、时序或功耗。此表不涵盖签名、双角色或产品组合。
+
+### 本轮复核
+
+根目录 `make check build` 通过，含启用功能后的 pacing 5 项、snapshot 7 项。以下沿用第 10 节的 D、F 清单和离线参数。共 243 次通过，含配置间重复，不重复计入第 11 节或整仓检查。
+
+| 清单 | 参数 | 通过次数 |
+|---|---|---:|
+| D | `-p moteframe-wearable-protocol` 默认、另加 `--all-features` | 49、62 |
+| F | `--features boot-supervisor --lib --test capture-demo --test mic-session` | 19 + 9 + 2 |
+| F | `--features wearable-product-ota --test ota`、`--features wearable-guest-probe,ble-gatt-event-driven --test gatt` | 9、10 |
+| F | `--features ota-ab,qspi-config,ble-gatt-event-driven --lib --test gatt --test ota_ab` | 19 + 13 + 9 |
+| F | `--features ota-ab,ble-gatt-event-driven,ble-gatt-dle --test gatt --test ota_ab` | 13 + 9 |
+| F | `--features ble-gatt-event-driven --test gatt`，再追加 `ble-gatt-dle` | 10、10 |
+
+两次 ota_ab 各跳过相同的 2 项 ARM 槽位及角色镜像夹具测试，未计入通过，已在 [T3](#13-t3-签名与回退) 显式补跑。穿戴协议与 OTA 的 ARM、RISC-V 交叉构建通过。控制器和穿戴协议主机及 ARM、采集与长包 GATT 主机 Clippy 通过。第 11 节的 4 份基础 ELF、4 个恰满和 10 个预期链接拒绝均复核通过。
 
 ## 13. T3 签名与回退
 

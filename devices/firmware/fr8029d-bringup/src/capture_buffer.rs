@@ -81,3 +81,25 @@ impl CaptureBuffer {
         out[12..16].copy_from_slice(&self.dropped.to_le_bytes());
     }
 }
+
+#[cfg(test)]
+#[test]
+fn batch_spans_sequence_wrap_and_preserves_the_next_head() {
+    let mut buffer = CaptureBuffer::new();
+    buffer.produced = u32::MAX - 1;
+    buffer.raw = u32::MAX - 1;
+    for sample in 1..=6 {
+        assert!(!buffer.push(sample, 1));
+    }
+    let mut frame = [0; 20];
+    assert_eq!(buffer.peek_batch(&mut frame), (u32::MAX - 1, 5));
+    assert_eq!(&frame[4..8], &(u32::MAX - 1).to_le_bytes());
+    assert_eq!(&frame[10..], &[1, 0, 2, 0, 3, 0, 4, 0, 5, 0]);
+    buffer.consume(5);
+    assert_eq!(buffer.peek_batch(&mut frame), (3, 1));
+    assert_eq!(&frame[10..12], &[6, 0]);
+    assert_eq!(
+        (buffer.raw, buffer.next_sequence(), buffer.dropped),
+        (4, 4, 0)
+    );
+}
