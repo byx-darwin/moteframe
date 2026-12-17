@@ -75,6 +75,20 @@ fn record_limits(limits: DataLength) {
 #[cfg(feature = "ble-gatt-dle")]
 #[derive(Debug)]
 enum BoardEvent {
+    #[cfg(feature = "ble-central-board")]
+    AdvertisingReport(ble_controller::ScanReport),
+    #[cfg(feature = "ble-central-board")]
+    CentralConnected(Peer, ConnectionParameters),
+    #[cfg(feature = "ble-central-board")]
+    InitiationFailed(bt_hci::param::Error),
+    // Central copies legacy frames immediately. Never allocate a 251-byte
+    // LinkFrame in every entry of the shared queue.
+    #[cfg(feature = "ble-central-board")]
+    CentralRx {
+        kind: FrameKind,
+        len: u8,
+        bytes: [u8; 27],
+    },
     Connected(Peer, ConnectionParameters),
     Received {
         kind: FrameKind,
@@ -1534,6 +1548,16 @@ impl Radio {
             return Ok(false);
         };
         *out = match event {
+            #[cfg(feature = "ble-central-board")]
+            BoardEvent::AdvertisingReport(report) => LinkEvent::AdvertisingReport(report),
+            #[cfg(feature = "ble-central-board")]
+            BoardEvent::CentralConnected(peer, params) => LinkEvent::CentralConnected(peer, params),
+            #[cfg(feature = "ble-central-board")]
+            BoardEvent::InitiationFailed(reason) => LinkEvent::InitiationFailed(reason),
+            #[cfg(feature = "ble-central-board")]
+            BoardEvent::CentralRx { kind, len, bytes } => LinkEvent::Received(
+                LinkFrame::new(kind, &bytes[..usize::from(len)]).map_err(|_| 20_u32)?,
+            ),
             BoardEvent::Connected(peer, params) => LinkEvent::Connected(peer, params),
             BoardEvent::Received {
                 kind,
@@ -2082,7 +2106,7 @@ impl LinkBackend for Radio {
     fn transmit(&mut self, token: u32, frame: LinkFrame) -> Result<TxAdmission, u32> {
         #[cfg(feature = "ble-central-board")]
         if self.central.active() {
-            return self.transmit_central(token, &frame);
+            return self.transmit_central(token, frame.as_pdu()[0], frame.payload());
         }
         let pdu = frame.as_pdu();
         self.commit_payload(token, frame.kind(), [pdu[0], pdu[1]], frame.payload())
@@ -2102,12 +2126,12 @@ impl LinkBackend for Radio {
         {
             return Err(20);
         }
-        self.commit_payload(
-            token,
-            kind,
-            [kind as u8 | u8::from(more_data) << 4, len],
-            payload,
-        )
+        let header = kind as u8 | u8::from(more_data) << 4;
+        #[cfg(feature = "ble-central-board")]
+        if self.central.active() {
+            return self.transmit_central(token, header, payload);
+        }
+        self.commit_payload(token, kind, [header, len], payload)
     }
 
     fn connection_update(&mut self, indication: &[u8]) -> Result<(), u32> {

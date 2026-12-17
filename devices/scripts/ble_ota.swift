@@ -122,6 +122,9 @@ private struct ProofUpload {
         return interruptions <= 3
     }
 
+    #if BLE_OTA_FAULTS
+    mutating func startReplay() { pass = .replay; offset = 0 }
+    #endif
     mutating func resetConnection() { offset = 0 }
 }
 
@@ -182,6 +185,71 @@ private struct DpTargetInfo: Equatable {
     }
 }
 
+#if BLE_OTA_FAULTS
+// Bench-only transcripts. No FINISH, automatic recovery, or fallback to an upload.
+private struct ProbeStep {
+    enum Result { case ack, drain, deny, stop }
+    let value: Data
+    let result: Result
+}
+
+private enum Probe: String {
+    case badSignature, rejectProof, checkpoint, skipReplay, changedReplay, unaligned, resume
+
+    func steps(_ proof: ProofUpload, image: Data, chunk: Int) -> [ProbeStep] {
+        var steps = [ProbeStep]()
+        func append(_ value: Data, _ result: ProbeStep.Result = .ack) {
+            steps.append(ProbeStep(value: value, result: result))
+        }
+        func data(from start: Int, to end: Int) {
+            for offset in stride(from: start, to: end, by: chunk) {
+                let limit = min(offset + chunk, end)
+                append(Data([2]) + le(UInt32(offset)) + image[offset..<limit], limit == end ? .stop : .ack)
+            }
+        }
+        let manifest = proof.envelope[32..<40]
+        let resume = Data([4]) + manifest
+        if self == .skipReplay {
+            append(resume + le(UInt32(sectorSize)), .deny)
+            return steps
+        }
+
+        var signed = proof
+        let offer = self == .checkpoint || self == .badSignature || self == .rejectProof
+        if offer {
+            while var frame = signed.nextFragment() {
+                if signed.offerSent && self == .badSignature { frame[frame.count - 1] ^= 1 }
+                append(frame, signed.offerSent ? .drain : .ack)
+            }
+        }
+        signed.startReplay()
+        let denyReplay = self == .badSignature || self == .rejectProof || self == .changedReplay
+        while var frame = signed.nextFragment() {
+            let last = signed.offset == signed.envelope.count
+            if last && (self == .badSignature || self == .changedReplay) { frame[frame.count - 1] ^= 1 }
+            append(frame, last && denyReplay ? .deny : .ack)
+        }
+        switch self {
+        case .checkpoint:
+            append(Data([1]) + manifest)
+            data(from: 0, to: 4500)
+        case .unaligned:
+            append(resume + le(UInt32(sectorSize + 1)), .deny)
+        case .resume:
+            append(resume + le(UInt32(sectorSize)))
+            data(from: sectorSize, to: sectorSize + 256)
+        default: break
+        }
+        return steps
+    }
+}
+
+private func isDenial(_ error: Error?) -> Bool {
+    guard let error = error as NSError? else { return false }
+    return error.domain == CBATTErrorDomain && error.code == 0x13
+}
+#endif
+
 private struct Options {
     enum Mode {
         case upload
@@ -197,6 +265,9 @@ private struct Options {
     var disconnectAfter: Int?
     var holdAfterUpload = 0
     var uploadOnly = false
+    #if BLE_OTA_FAULTS
+    var probe: Probe?
+    #endif
     var signedProof: ProofUpload?
 
     var readsTargetOnly: Bool {
@@ -243,6 +314,13 @@ private struct Options {
                 requestedDevice = id
                 continue
             }
+            #if BLE_OTA_FAULTS
+            if flag == "--probe" {
+                guard probe == nil, let value = Probe(rawValue: arg) else { return nil }
+                probe = value
+                continue
+            }
+            #endif
             if flag == "--signed-proof" {
                 guard signedProof == nil, let envelope = try? Data(contentsOf: URL(fileURLWithPath: arg)),
                       let proof = ProofUpload(envelope: envelope, image: image) else { return nil }
@@ -258,6 +336,12 @@ private struct Options {
             }
         }
         guard let requestedDevice else { return nil }
+        #if BLE_OTA_FAULTS
+        if case .upload = mode {
+            guard ["FR29-XN01", "FR29-RTOS"].contains(name), probe != nil, signedProof != nil,
+                  image.count >= 4500, disconnectAfter == nil, !uploadOnly, holdAfterUpload == 0 else { return nil }
+        }
+        #endif
         deviceID = requestedDevice
     }
 }
@@ -479,6 +563,19 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     func centralManager(_ manager: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral,
                         error: Error?) {
         guard peer === peripheral else { return }
+        #if BLE_OTA_FAULTS
+        if options.probe != nil {
+            if waitingForDrain {
+                waitingForDrain = false
+                log("PROBE_OFFER_DRAINED")
+                rescan()
+                return
+            }
+            guard steps.isEmpty, probeStopping else { fail("unexpected probe disconnect") }
+            log("PROBE_DISCONNECTED")
+            exit(0)
+        }
+        #endif
         reconnect("disconnected in \(transfer.phase) \(String(describing: error))")
     }
 
@@ -494,6 +591,9 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     }
 
     private func reconnect(_ reason: String) {
+        #if BLE_OTA_FAULTS
+        if options.probe != nil { fail(reason) }
+        #endif
         if let start = segmentStart { activeUploadTime += now - start }
         segmentStart = nil
         if case .opening = transfer.phase, var signed = proof {
@@ -591,12 +691,60 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
         beginConnection(peripheral, first: first)
     }
 
+    #if BLE_OTA_FAULTS
+    private var steps = ArraySlice<ProbeStep>()
+    private var waitingForDrain = false
+    private var probeStopping = false
+
+    private func sendStep() {
+        guard let peer, let channel, let step = steps.first, step.value.count <= chunk + dataHeaderSize,
+              !waitingForDrain else { fail("invalid probe step or smaller negotiated write limit") }
+        lastActivity = now
+        log("PROBE_TX op=\(step.value[0]) bytes=\(step.value.count) expect=\(step.result)")
+        peer.writeValue(step.value, for: channel, type: .withResponse)
+    }
+
+    private func probeReply(_ error: Error?) {
+        guard !waitingForDrain, let step = steps.popFirst() else { fail("unexpected callback") }
+        if step.result == .deny {
+            guard steps.isEmpty, let error else { fail("expected rejection, got success") }
+            if isDenial(error) {
+                log("PROBE_DENIED ATT=0x13")
+                exit(0)
+            }
+            let ns = error as NSError
+            log("PROBE_INCONCLUSIVE domain=\(ns.domain) code=\(ns.code)")
+            exit(3)
+        }
+        if let error { fail("unexpected probe write error \(error)") }
+        switch step.result {
+        case .drain:
+            waitingForDrain = true
+            lastActivity = now
+        case .ack: sendStep()
+        case .stop:
+            guard steps.isEmpty, let peer else { fail("unexpected probe stop") }
+            probeStopping = true
+            log("PROBE_DATA_ACK end=\(options.probe == .checkpoint ? 4500 : sectorSize + 256)")
+            central.cancelPeripheralConnection(peer)
+        case .deny: fail("unexpected probe result")
+        }
+    }
+    #endif
+
     private func beginConnection(_ peripheral: CBPeripheral, first: Request) {
         let withResponse = peripheral.maximumWriteValueLength(for: .withResponse)
         let withoutResponse = peripheral.maximumWriteValueLength(for: .withoutResponse)
         chunk = payloadSize(withResponse: withResponse, withoutResponse: withoutResponse, cap: options.cap)
         guard chunk > 0, withResponse >= 13 else { fail("ATT MTU is too small") }
         log("WRITE_LIMIT withResponse=\(withResponse) withoutResponse=\(withoutResponse) data=\(chunk)")
+        #if BLE_OTA_FAULTS
+        if let probe = options.probe, let signed = proof {
+            if steps.isEmpty { steps = probe.steps(signed, image: options.image, chunk: chunk)[...] }
+            sendStep()
+            return
+        }
+        #endif
         if sendProofFragment() { return }
         sendFirst(first)
     }
@@ -636,6 +784,9 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor value: CBCharacteristic, error: Error?) {
         guard peer === peripheral, channel === value else { return }
+        #if BLE_OTA_FAULTS
+        if options.probe != nil { probeReply(error); return }
+        #endif
         if case .opening(let first) = transfer.phase, let signed = proof {
             if let error {
                 if isLinkFailure(error) {
@@ -901,6 +1052,63 @@ precondition(session.reconnect() == .replayFinish)
 session.phase = .awaiting(.replayFinish)
 precondition(session.reconnect() == nil)
 precondition(session.acknowledged == 7_168)
+#if BLE_OTA_FAULTS
+private let testImage = Data(repeating: 0x42, count: 5000)
+private var testEnvelope = fixtureProof
+testEnvelope.replaceSubrange(32..<40, with: le(5000) + le(crc32(testImage)))
+testEnvelope.replaceSubrange(40..<72, with: Data(SHA256.hash(data: testImage)))
+private let testProof = ProofUpload(envelope: testEnvelope, image: testImage)!
+do {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let bin = dir.appendingPathComponent("image")
+    let proof = dir.appendingPathComponent("proof")
+    try testImage.write(to: bin)
+    try testEnvelope.write(to: proof)
+    let args = ["FR29-XN01", bin.path, "--device-id", board.hex, "--signed-proof", proof.path]
+    let flag = ["--probe", "skipReplay"]
+    precondition(Options(args + flag)?.probe == .skipReplay)
+    precondition(Options(args) == nil)
+    precondition(Options(args + flag + flag) == nil)
+    precondition(Options(args + flag + ["--disconnect-after", "4096"]) == nil)
+    precondition(Options([dpName] + Array(args.dropFirst()) + flag) == nil)
+    precondition(Options(Array(args.dropLast(2)) + flag) == nil)
+}
+
+for limit in [15, 239] {
+    func frames(_ probe: Probe) -> [ProbeStep] {
+        probe.steps(testProof, image: testImage, chunk: limit)
+    }
+    let good = frames(.checkpoint)
+    let bad = frames(.badSignature)
+    precondition(good[7].result == .drain && good[8].value.first == 6)
+    precondition(good[16].value.first == 1 && good.last!.result == .stop)
+    precondition(good.dropFirst(17).map { $0.value.count - 5 }.reduce(0,+) == 4500)
+    precondition(bad.count == 16 && bad.last!.result == .deny)
+    for i in 0..<16 {
+        var expected = good[i].value
+        if i == 7 || i == 15 { expected[expected.count - 1] ^= 1 }
+        precondition(bad[i].value == expected)
+    }
+    precondition(frames(.rejectProof).map(\.value) == good.prefix(16).map(\.value))
+    let changed = frames(.changedReplay)
+    precondition(changed.count == 8 && changed.last!.value == bad.last!.value && changed.last!.result == .deny)
+    let missing = frames(.skipReplay)
+    precondition(missing.count == 1 && missing[0].value.first == 4 && missing[0].result == .deny)
+    let valid = frames(.resume)
+    precondition(valid[8].value == missing[0].value && valid[8].value.suffix(4) == le(4096))
+    precondition(valid[9].value.prefix(5) == Data([2]) + le(4096) && valid.last!.result == .stop)
+    precondition(valid.dropFirst(9).map { $0.value.count - 5 }.reduce(0,+) == 256)
+    let unaligned = frames(.unaligned)
+    precondition(unaligned.count == 9 && unaligned[8].result == .deny && unaligned[8].value.suffix(4) == le(4097))
+}
+precondition(isDenial(NSError(domain: CBATTErrorDomain, code: 0x13)))
+precondition(!isDenial(NSError(domain: CBErrorDomain, code: 0)))
+precondition(!isDenial(NSError(domain: "CBInternalErrorDomain", code: 13)))
+precondition(!isDenial(NSError(domain: CBATTErrorDomain, code: 0x11)))
+precondition(!isDenial(nil))
+#endif
 print("BLE OTA client tests passed")
 #else
 private let args = Array(CommandLine.arguments.dropFirst())
@@ -909,10 +1117,14 @@ if args == ["--list"] {
     exit(0)
 }
 guard let options = Options(args) else {
+    #if BLE_OTA_FAULTS
+    log("Usage: ble_ota_probe FR29-XN01|FR29-RTOS IMAGE --device-id HEX --signed-proof FILE --probe badSignature|rejectProof|checkpoint|skipReplay|changedReplay|unaligned|resume")
+    #else
     log("Usage: ble_ota --list")
     log("       ble_ota FR29DP-O --inspect-target --device-id <16 hex characters>")
     log("       ble_ota FR29DP-O --verify-installed <firmware.manifest> --device-id <16 hex characters>")
     log("       ble_ota <advertised-name> <raw-image> --device-id <16 hex characters> [--max-data 1...239] [--disconnect-after bytes] [--signed-proof FILE] [--hold-after-upload seconds] [--upload-only]")
+    #endif
     exit(2)
 }
 private let transfer = Transfer(options)

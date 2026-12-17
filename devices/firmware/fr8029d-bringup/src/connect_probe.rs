@@ -193,12 +193,17 @@ impl Receiver {
                 *byte = packet.payload.byte(index);
             }
         }
+        #[cfg(feature = "ble-central-board")]
+        let phy =
+            (halfword(descriptor(usize::from(packet.payload.index)) + 6) >> 14).to_le_bytes()[0];
         packet.payload.release(self);
         Ok(Some(Packet {
             header: packet.header,
             status: packet.status,
             time: packet.time,
             link_id: packet.link_id,
+            #[cfg(feature = "ble-central-board")]
+            phy,
             payload,
         }))
     }

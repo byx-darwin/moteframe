@@ -123,6 +123,14 @@ struct Bench<'a> {
 
 impl LinkBackend for Bench<'_> {
     type Error = ();
+    #[cfg(feature = "ble-gatt-dle")]
+    fn supports_data_length(&self) -> bool {
+        true
+    }
+    #[cfg(feature = "ble-gatt-dle")]
+    fn data_length_clock(&self) -> Option<u32> {
+        Some(0)
+    }
     fn reset(&mut self) -> Result<(), ()> {
         self.stop()
     }
@@ -164,6 +172,12 @@ impl LinkBackend for Bench<'_> {
                 .push_back((token, payload[4..].into()));
         } else {
             self.peer.send(LinkEvent::Acknowledged(token));
+        }
+        #[cfg(feature = "ble-gatt-dle")]
+        if frame.kind() == FrameKind::Control && payload[0] == 0x14 {
+            let response =
+                LinkFrame::new(FrameKind::Control, &[0x15, 251, 0, 72, 8, 251, 0, 72, 8]).unwrap();
+            self.peer.send(LinkEvent::Received(response));
         }
         Ok(TxAdmission::Committed)
     }
@@ -890,28 +904,59 @@ fn signed_ota_drains_the_offer_reply_and_replays_the_proof_after_reconnect() {
             peer.write_and_ack(pump, handle, &frame);
         }
     };
+    #[cfg(feature = "ble-gatt-dle")]
+    {
+        peer.att(&[0x02, 247, 0]);
+        let (token, response) = peer.reply(&mut pump);
+        assert_eq!(response, [0x03, 247, 0]);
+        peer.send(LinkEvent::Acknowledged(token));
+    }
     replay(&mut pump);
     peer.write_and_ack(&mut pump, handle, &begin);
-    let send_payload = |pump: &mut _, base: usize, limit: usize| {
-        for (index, bytes) in candidate[base..limit].chunks(15).enumerate() {
-            let offset = u32::try_from(base + index * 15).unwrap().to_le_bytes();
+    let send_payload = |pump: &mut _, base: usize, limit: usize, chunk: usize| {
+        for (index, bytes) in candidate[base..limit].chunks(chunk).enumerate() {
+            let offset = u32::try_from(base + index * chunk).unwrap().to_le_bytes();
             let data = [&[2][..], &offset, bytes].concat();
             peer.write_and_ack(pump, handle, &data);
         }
     };
-    send_payload(&mut pump, 0, 4500);
+    let chunk = if cfg!(feature = "ble-gatt-dle") {
+        239
+    } else {
+        15
+    };
+    send_payload(&mut pump, 0, 4500, chunk);
     peer.send(LinkEvent::Disconnected(0x08));
     pump_until(&mut pump, || disconnects.get() == 2 && advertising.get());
     peer.connect();
     pump_until(&mut pump, || connects.get() == 3);
     let resume = [&[4][..], &digest[..8], &4096_u32.to_le_bytes()].concat();
-    peer.write(handle, &resume);
-    let (reject, response) = peer.reply(&mut pump);
-    assert_eq!(response, [0x01, 0x12, handle[0], handle[1], 0x13]);
-    peer.send(LinkEvent::Acknowledged(reject));
+    let checkpoint = storage.borrow().writes;
+    let reject = |pump: &mut _, frame: &[u8]| {
+        peer.write(handle, frame);
+        let (token, response) = peer.reply(pump);
+        assert_eq!(response, [0x01, 0x12, handle[0], handle[1], 0x13]);
+        peer.send(LinkEvent::Acknowledged(token));
+        assert_eq!(storage.borrow().writes, checkpoint);
+    };
+    reject(&mut pump, &resume);
+    for frame in prefix {
+        let mut frame = frame.clone();
+        frame[0] = 6;
+        peer.write_and_ack(&mut pump, handle, &frame);
+    }
+    let mut changed = last.clone();
+    changed[0] = 6;
+    *changed.last_mut().unwrap() ^= 1;
+    reject(&mut pump, &changed);
+    reject(&mut pump, &resume);
     replay(&mut pump);
+    let mut unaligned = resume.clone();
+    unaligned[9] ^= 1;
+    reject(&mut pump, &unaligned);
     peer.write_and_ack(&mut pump, handle, &resume);
-    send_payload(&mut pump, 4096, candidate.len());
+    // Do not exchange ATT MTU again. Resume using the new connection's default.
+    send_payload(&mut pump, 4096, candidate.len(), 15);
     peer.write_and_ack(&mut pump, handle, &[3]);
     assert_eq!(disconnects.get(), 2);
     let result = boot_journal::load(&mut *storage.borrow_mut())

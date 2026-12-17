@@ -76,6 +76,9 @@ jobs:
           cargo check --locked --offline --features ble-ota-role-switch --lib --target thumbv8m.main-none-eabi
           cargo test --locked --offline --features ble-dual-role-runner --lib --test dual_runner
           cargo test --locked --offline --features ble-dual-role-runner,ota-release-auth --test dual_runner
+          TROUBLE_HOST_L2CAP_RX_QUEUE_SIZE=8 cargo test --locked --offline \
+            --features ble-dual-role-runner,ota-release-auth,ble-gatt-dle --test dual_runner
+          cargo test --locked --offline --features ble-dual-role-runner,ota-admission-trace --lib --test dual_runner
           cargo test --locked --offline --features ble-ab-maintenance,ble-gatt-probe,ota-release-auth --lib --test ota_ab
           cargo test --locked --offline --features ble-ab-maintenance,ble-gatt-dle,ota-release-auth --lib --test board_radio -- --test-threads=1
           cargo clippy --locked --offline --features ble-ab-maintenance,ble-gatt-probe,ota-release-auth --lib --test ota_ab -- -D warnings
@@ -139,6 +142,8 @@ jobs:
           tests="ble-central-board,ble-gatt-event-driven"
           cargo test --locked --offline --features "$tests" --test board_radio
           cargo clippy --locked --offline --features "$tests" --test board_radio -- -D warnings
+          cargo test --locked --offline --features "$tests,ble-gatt-dle" --test board_radio -- --test-threads=1
+          cargo clippy --locked --offline --features "$tests,ble-gatt-dle" --test board_radio -- -D warnings
           for features in "$tests,ble-gatt-xip" "$tests,ble-gatt-xip,ble-gatt-freertos"; do
             cargo clippy --locked --offline --release --target thumbv8m.main-none-eabi \
               --bin fr8029d-ble-adv --features "$features" -- -D warnings
@@ -157,15 +162,17 @@ jobs:
           tail -c 65 "$lab/public.der" > "$lab/public.sec1"
           export FR29_RELEASE_PUBLIC_KEY="$lab/public.sec1"
           elf="${CARGO_TARGET_DIR:-target}/thumbv8m.main-none-eabi/release/fr8029d-ble-adv"
-          cargo tree --locked --offline --target thumbv8m.main-none-eabi -e normal \
-            --prefix none --format '{p}|{f}' \
-            --features ble-peripheral-signed,boot-slot-a > "$lab/peripheral-features"
-          peripheral=$(grep '^fr8029d-bringup ' "$lab/peripheral-features" | cut -d'|' -f2)
-          case ",$peripheral," in
-            *,ble-gatt-1m-only,*) echo "Signed peripheral must allow PHY negotiation" >&2; exit 1 ;;
-            *,ble-gatt-dle,*) ;;
-            *) echo "Signed peripheral must enable long packets" >&2; exit 1 ;;
-          esac
+          for role in peripheral dual-role; do
+            cargo tree --locked --offline --target thumbv8m.main-none-eabi -e normal \
+              --prefix none --format '{p}|{f}' \
+              --features "ble-$role-signed,boot-slot-a" > "$lab/$role-features"
+            profile=$(grep '^fr8029d-bringup ' "$lab/$role-features" | cut -d'|' -f2)
+            case ",$profile," in
+              *,ble-gatt-1m-only,*) echo "Signed $role must allow PHY negotiation" >&2; exit 1 ;;
+              *,ble-gatt-dle,*) ;;
+              *) echo "Signed $role must enable long packets" >&2; exit 1 ;;
+            esac
+          done
           if grep -Eq '^(ble-controller|ble-host-trouble|trouble-host) [^|]+[|]([^,]+,)*(central|scan)(,|$)|^fr8029d-chip [^|]+[|]([^,]+,)*radio-(scan|initiator)(,|$)' "$lab/peripheral-features"; then
             echo "A signed Peripheral-only image enables a Central feature" >&2
             exit 1
@@ -530,6 +537,7 @@ jobs:
           swift -D BLE_CONNECT_TESTS devices/scripts/ble_connect.swift
           swift -D BLE_SDK_COMPAT_TESTS devices/scripts/ble_sdk_compat.swift
           swift -D BLE_OTA_TESTS devices/scripts/ble_ota.swift
+          swift -D BLE_OTA_TESTS -D BLE_OTA_FAULTS devices/scripts/ble_ota.swift
           swift -D BLE_PERIPHERAL_TESTS devices/scripts/ble_peripheral.swift
           swiftc -warnings-as-errors -typecheck devices/scripts/ble_peripheral.swift
           swiftc -typecheck devices/scripts/ble_ota.swift

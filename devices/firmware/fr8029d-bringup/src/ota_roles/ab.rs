@@ -184,9 +184,14 @@ impl<M: AbMedium, P: MaintenancePolicy> MaintenanceOta for AbMaintenance<'_, M, 
             // A bounded step yielded. Continue after the Host services the link.
             waker.wake_by_ref();
         }
-        response.map(|result| match result {
-            Ok(()) => OtaReply::Accepted,
-            Err(_) => OtaReply::Rejected,
+        response.map(|result| {
+            if result.is_ok() {
+                OtaReply::Accepted
+            } else {
+                #[cfg(feature = "ota-admission-trace")]
+                trace::count(trace::Event::CommandDenied);
+                OtaReply::Rejected
+            }
         })
     }
 
@@ -202,7 +207,11 @@ impl<M: AbMedium, P: MaintenancePolicy> MaintenanceOta for AbMaintenance<'_, M, 
             && let Some(proof) = signed.pending.take()
         {
             // The next replay Write Request reports whether this proof was accepted.
-            let _ = signed.receiver.prepare(&proof);
+            let result = signed.receiver.prepare(&proof);
+            #[cfg(not(feature = "ota-admission-trace"))]
+            let _ = result;
+            #[cfg(feature = "ota-admission-trace")]
+            trace::count(trace::prepared(result));
         }
     }
 
@@ -341,8 +350,12 @@ impl<M: AbMedium> SignedLink<'_, M> {
                     self.pending = Some(proof);
                     OtaReply::Accepted
                 } else if self.receiver.admit_prepared(&proof).is_ok() {
+                    #[cfg(feature = "ota-admission-trace")]
+                    trace::count(trace::Event::ReplayAccepted);
                     OtaReply::Accepted
                 } else {
+                    #[cfg(feature = "ota-admission-trace")]
+                    trace::count(trace::Event::ReplayDenied);
                     OtaReply::Rejected
                 }
             }
@@ -367,6 +380,8 @@ impl<M: Medium> Medium for SharedMedium<'_, M> {
     }
 
     fn erase(&mut self, offset: u32) -> Result<(), Error> {
+        #[cfg(feature = "ota-admission-trace")]
+        trace::count(trace::Event::SlotErase);
         self.0
             .try_borrow_mut()
             .map_err(|_| Error::Media)?
@@ -374,6 +389,8 @@ impl<M: Medium> Medium for SharedMedium<'_, M> {
     }
 
     fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Error> {
+        #[cfg(feature = "ota-admission-trace")]
+        trace::count(trace::Event::SlotProgram);
         self.0
             .try_borrow_mut()
             .map_err(|_| Error::Media)?
@@ -393,6 +410,8 @@ impl<M: boot_journal::Medium> boot_journal::Medium for SharedMedium<'_, M> {
     }
 
     fn erase(&mut self, offset: u32) -> Result<(), Error> {
+        #[cfg(feature = "ota-admission-trace")]
+        trace::count(trace::Event::JournalErase);
         self.0
             .try_borrow_mut()
             .map_err(|_| Error::Media)?
@@ -401,10 +420,74 @@ impl<M: boot_journal::Medium> boot_journal::Medium for SharedMedium<'_, M> {
     }
 
     fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Error> {
+        #[cfg(feature = "ota-admission-trace")]
+        trace::count(trace::Event::JournalProgram);
         self.0
             .try_borrow_mut()
             .map_err(|_| Error::Media)?
             .program(offset, bytes)
             .map_err(|_| Error::Media)
     }
+}
+
+// Per-boot SWD counters. Count attempted mutations before borrowing NOR,
+// including failed calls. Neither production policy nor control flow reads them.
+#[cfg(feature = "ota-admission-trace")]
+mod trace {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    use moteframe_ota::release::AdmissionError;
+
+    #[derive(Debug, PartialEq, Eq)]
+    #[repr(usize)]
+    pub(super) enum Event {
+        SlotErase,
+        SlotProgram,
+        JournalErase,
+        JournalProgram,
+        Prepared,
+        Signature,
+        Sequence,
+        Target,
+        Other,
+        ReplayAccepted,
+        ReplayDenied,
+        CommandDenied,
+    }
+
+    const WORDS: usize = Event::CommandDenied as usize + 1;
+    // SAFETY: This unique ARM symbol exports only diagnostic counters to SWD.
+    #[cfg_attr(target_arch = "arm", allow(unsafe_code), unsafe(no_mangle))]
+    static FR29_OTA_ADMISSION: [AtomicU32; WORDS] = [const { AtomicU32::new(0) }; WORDS];
+
+    pub(super) fn count(event: Event) {
+        FR29_OTA_ADMISSION[event as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn prepared(result: Result<(), AdmissionError>) -> Event {
+        match result {
+            Ok(()) => Event::Prepared,
+            Err(AdmissionError::Signature) => Event::Signature,
+            Err(AdmissionError::Sequence) => Event::Sequence,
+            Err(AdmissionError::Target) => Event::Target,
+            Err(_) => Event::Other,
+        }
+    }
+}
+
+#[cfg(all(test, feature = "ota-admission-trace"))]
+#[test]
+fn admission_counters_distinguish_policy_failures_from_bad_signatures() {
+    use moteframe_ota::release::AdmissionError;
+    use trace::Event;
+    assert_eq!(
+        trace::prepared(Err(AdmissionError::Sequence)),
+        Event::Sequence
+    );
+    assert_eq!(trace::prepared(Err(AdmissionError::Target)), Event::Target);
+    assert_eq!(
+        trace::prepared(Err(AdmissionError::Signature)),
+        Event::Signature
+    );
+    assert_eq!(trace::prepared(Err(AdmissionError::Format)), Event::Other);
+    assert_eq!(trace::prepared(Ok(())), Event::Prepared);
 }

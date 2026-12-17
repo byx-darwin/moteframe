@@ -56,11 +56,8 @@ compile_error!(
     "FR8026D SRAM GATT requires its own board identity; FR8029D Flash layouts, EVB peripherals, and product profiles require separate images."
 );
 
-#[cfg(all(
-    feature = "ble-central-board",
-    any(feature = "fr8026d-backend", feature = "ble-gatt-dle")
-))]
-compile_error!("Select the FR8029D short-packet board backend for ble-central-board");
+#[cfg(all(feature = "ble-central-board", feature = "fr8026d-backend"))]
+compile_error!("Select the FR8029D board backend for ble-central-board");
 
 #[cfg(all(
     feature = "ble-peripheral",
@@ -97,12 +94,12 @@ mod wearable_fixture;
 mod fr26_maintenance;
 
 // Use the same PHY policy for the radio and the Mac GATT cache identity.
-// The pinned Peripheral predates the signed profile and stays at 1M.
+// Pinned profiles stay at 1M. The Central scheduler always uses legacy 1M.
 const FIXED_1M: bool = cfg!(any(
     feature = "ble-gatt-1m-only",
     all(
-        feature = "ble-peripheral",
-        not(feature = "ble-peripheral-signed")
+        any(feature = "ble-peripheral", feature = "ble-dual-role"),
+        not(feature = "ble-signed-release")
     )
 ));
 

@@ -446,6 +446,18 @@ mod central_hci {
         }
     }
 
+    #[cfg(feature = "ble-gatt-dle")]
+    #[test]
+    fn dual_scan_preserves_rx_phy_before_releasing_the_descriptor() {
+        let mut receiver = connect_probe::Receiver::start();
+        let descriptor = rx_descriptor_address(0);
+        receive(0, 0x40, 0, time(58), 0, &[0; 37]);
+        test_set_halfword(descriptor + 6, 1 << 14);
+        let packet = receiver.pop().unwrap().unwrap();
+        assert_eq!(packet.phy, 1);
+        assert_eq!(test_halfword(descriptor) & RX_READY, 0);
+    }
+
     #[test]
     fn hci_scan_reports_the_legacy_pdu_and_stops_cleanly() {
         let hci = hci();
@@ -590,6 +602,33 @@ mod central_hci {
         assert_eq!(connection.kind, EventKind::Le);
         assert_eq!(&connection.data[..6], &[1, 0, 1, 0, 0, 1]);
         assert_eq!(&connection.data[6..12], &PEER);
+    }
+
+    #[cfg(feature = "ble-gatt-dle")]
+    #[test]
+    fn central_drops_oversize_and_wrong_phy_without_losing_the_next_legacy_frame() {
+        let hci = hci();
+        connect(&hci);
+        EVENT_CLOCK.set(Some(180));
+        hci.service().unwrap();
+
+        // The maintenance role supports 251 bytes, but Central only accepts 1M and 27.
+        let mut notification = [0x55; 27];
+        notification[..7].copy_from_slice(&[23, 0, 4, 0, 0x1b, 1, 0]);
+        receive(2, 2, 0, time(193), 1, &[0xff; 28]);
+        receive(3, 2, 0, time(194), 1, &[3, 0, 4, 0, 3, 23, 0]);
+        test_set_halfword(rx_descriptor_address(3) + 6, 1 << 14);
+        receive(4, 2, 0, time(195), 1, &notification);
+        finish_slot(2, 200);
+        hci.service().unwrap();
+        let mut buffer = hci.alloc_buf().unwrap();
+        let ControllerToHostPacket::Acl(packet) = ready(hci.read(&mut buffer)).unwrap() else {
+            panic!("expected the valid legacy notification");
+        };
+        assert_eq!(packet.data(), notification);
+        for index in 2..=4 {
+            assert_eq!(test_halfword(rx_descriptor_address(index)) & RX_READY, 0);
+        }
     }
 
     #[test]

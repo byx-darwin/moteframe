@@ -1,17 +1,17 @@
 //! LE 1M Central scheduling on the same baseband used by the board advertiser.
 
 use super::{
-    CLOCK_MASK, CONTROL, CONTROL_OFFSET, EVENT_COMPLETION_TIMEOUT, LINK_HOP, LINK_ID, PACKET_RAM,
-    RX_COUNT, Radio, SCAN_TX_OFFSET, TX_DONE, TX_OFFSET, TX_PAYLOAD_OFFSET, advance_clock, clock,
-    configure_baseband, halfword, read_end, received_pdu, set_halfword, write_record, write8,
+    BoardEvent, CLOCK_MASK, CONTROL, CONTROL_OFFSET, EVENT_COMPLETION_TIMEOUT, LINK_HOP, LINK_ID,
+    PACKET_RAM, RX_COUNT, Radio, SCAN_TX_OFFSET, TX_DONE, TX_OFFSET, TX_PAYLOAD_OFFSET,
+    advance_clock, clock, configure_baseband, halfword, read_end, received_pdu, set_halfword,
+    write_record, write8,
 };
 use crate::{
     connect_probe::{Packet, Receiver},
     radio_hardware::{CentralTx, arm_slot, central_acknowledged, central_random, central_transmit},
 };
 use ble_controller::{
-    AdvertisingData, ConnectionParameters, Initiation, LinkEvent, LinkFrame, Peer, ScanReport,
-    ScanRequest, TxAdmission,
+    AdvertisingData, ConnectionParameters, Initiation, Peer, ScanReport, ScanRequest, TxAdmission,
 };
 use bt_hci::param::{Error as Status, LeAdvEventKind};
 use core::{
@@ -210,7 +210,8 @@ impl Radio {
     pub(super) fn transmit_central(
         &mut self,
         token: u32,
-        frame: &LinkFrame,
+        header: u8,
+        payload: &[u8],
     ) -> Result<TxAdmission, u32> {
         let Mode::Data(data) = &mut self.central else {
             return Ok(TxAdmission::Busy);
@@ -218,7 +219,7 @@ impl Radio {
         if self.pending.is_some() || data.tx.is_some() || !data.schedule.connected() {
             return Ok(TxAdmission::Busy);
         }
-        let tx = central_transmit(frame.as_pdu()[0], frame.payload()).ok_or(21_u32)?;
+        let tx = central_transmit(header, payload).ok_or(21_u32)?;
         data.tx = Some((token, tx));
         Ok(TxAdmission::Committed)
     }
@@ -339,7 +340,7 @@ impl Radio {
                     let Some(packet) = receiver.pop()? else { break };
                     if let Some(report) = legacy_report(&packet) {
                         // Unfiltered discovery is best effort under bounded queue pressure.
-                        let _ = self.events.push(LinkEvent::AdvertisingReport(report));
+                        let _ = self.events.push(BoardEvent::AdvertisingReport(report));
                     }
                 }
                 scan.start = advance_clock(scan.start, scan.period);
@@ -392,7 +393,7 @@ impl Radio {
                     && central_acknowledged(tx)
                 {
                     self.events
-                        .push(LinkEvent::Acknowledged(*token))
+                        .push(BoardEvent::Acknowledged(*token))
                         .map_err(|_| 22_u32)?;
                     data.tx = None;
                 }
@@ -407,15 +408,26 @@ impl Radio {
                     };
                     if data.schedule.received(packet.time.coarse) {
                         self.events
-                            .push(LinkEvent::CentralConnected(data.peer, data.parameters))
+                            .push(BoardEvent::CentralConnected(data.peer, data.parameters))
                             .map_err(|_| 22_u32)?;
                     }
                     if fresh && len != 0 {
-                        let frame =
-                            LinkFrame::new(kind, &packet.payload[..len]).map_err(|_| 20_u32)?;
-                        self.events
-                            .push(LinkEvent::Received(frame))
-                            .map_err(|_| 22_u32)?;
+                        #[cfg(not(feature = "ble-gatt-dle"))]
+                        let event = BoardEvent::Received(
+                            ble_controller::LinkFrame::new(kind, &packet.payload[..len])
+                                .map_err(|_| 20_u32)?,
+                        );
+                        #[cfg(feature = "ble-gatt-dle")]
+                        let event = {
+                            let mut bytes = [0; 27];
+                            bytes[..len].copy_from_slice(&packet.payload[..len]);
+                            BoardEvent::CentralRx {
+                                kind,
+                                len: packet.header.to_le_bytes()[1],
+                                bytes,
+                            }
+                        };
+                        self.events.push(event).map_err(|_| 22_u32)?;
                     }
                 }
                 data.schedule.completed();
@@ -441,10 +453,10 @@ impl Radio {
 
     fn fail_central(&mut self) -> Result<(), u32> {
         let event = match &self.central {
-            mode if mode.awaiting_connection() => Some(LinkEvent::InitiationFailed(
+            mode if mode.awaiting_connection() => Some(BoardEvent::InitiationFailed(
                 Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT,
             )),
-            Mode::Data(_) => Some(LinkEvent::Disconnected(0x08)),
+            Mode::Data(_) => Some(BoardEvent::Disconnected(0x08)),
             _ => None,
         };
         self.stop_central()?;
