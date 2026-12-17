@@ -619,4 +619,5 @@ cargo test --locked --offline --features boot-supervisor --lib
 2026-12-17 · `t3-cross-35b8c91-wVLc4RWy` · [配置、摘要、耗时、栈与恢复记录](../../devices/firmware/fr8029d-bringup/README.md#t3-跨角色签名升级实测)。
 
 - **L3-27。** 裸机、FreeRTOS 均实测仅从机 A → 主从 B、主从 B → 仅从机 A。每次传至 4,541 B 后断开，重连复核签名，自 4,096 B 续传。确认并独立复位后验证新角色，重放该轮待试记录并阻止确认后验证旧角色。B 槽主动连接 Mac，读写与通知均通过。A 槽正常广播，可连接并发现 OTA 特征，维护授权保持关闭。四次均核对保留区，恢复 SDK、写保护并全片比对。
+- **FreeRTOS B→A 补测。** [主从 B 向仅从机 A 续传的链路快照](../../devices/firmware/fr8029d-bringup/README.md#freertos-主从-b-到仅从机-a-链路补测)两次均为双向 LE 2M、收发上限各 251 B。板端接收峰值 251 B，发送峰值 27 B，Mac 最大 DATA 239 B。独立补测沿用原槽位组合，不增加路径覆盖数。
 - **范围。** 四次独立上传覆盖 8 条确认或回退路径。主从 A ↔ 仅从机 B 的另 8 条路径仅有离线证据。未覆盖下载中复位、冷启动、真实断电或跨运行时升级。

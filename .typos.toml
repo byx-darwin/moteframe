@@ -3,8 +3,8 @@ extend-exclude = ["target", ".git", "Cargo.lock", "LICENSE-*", "crates/*/LICENSE
 
 [default]
 # FR8029DP acceptance run names end in an eight-character generated identifier.
-# Preserve the exact archived FR8029D B-to-A run ID in both test records.
-extend-ignore-re = ['0x[0-9a-fA-F_]+', '[0-9a-f]{40,64}', '[0-9][A-Fa-f0-9]{7}', '\bfr29dp-[a-z0-9-]+\.[A-Za-z0-9]{8}\b', '\bt3-ba-35b8c91-emSckOsJ\b']
+# Preserve the exact archived FR8029D B-to-A run IDs.
+extend-ignore-re = ['0x[0-9a-fA-F_]+', '[0-9a-f]{40,64}', '[0-9][A-Fa-f0-9]{7}', '\bfr29dp-[a-z0-9-]+\.[A-Za-z0-9]{8}\b', '\bt3-ba-35b8c91-emSckOsJ\b', '\bt3-phy-12ac2f8-aQ6xSER2\b']
 
 [default.extend-words]
 # Stable configuration identifiers and the NOR Write Enable Latch abbreviation.
