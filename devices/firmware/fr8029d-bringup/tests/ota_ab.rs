@@ -122,19 +122,27 @@ fn check_trial(
         .verify(&nor.bytes[start..start + candidate.len()])
         .unwrap();
     let attempted = append(&mut &mut *nor, Some(published), state).unwrap();
-    if success {
-        let confirmed_state = attempted.state.confirm(target).unwrap();
-        append(&mut &mut *nor, Some(attempted), confirmed_state).unwrap();
-        assert_eq!(
-            load(&mut &mut *nor).unwrap().unwrap().state.boot_action(),
-            BootAction::BootConfirmed(trial)
-        );
+    assert_eq!(attempted.generation, published.generation.wrapping_add(1));
+    assert_eq!(load(&mut &mut *nor).unwrap(), Some(attempted));
+    let (expected, committed) = if success {
+        let next = attempted.state.confirm(target).unwrap();
+        let record = append(&mut &mut *nor, Some(attempted), next).unwrap();
+        assert_eq!(record.generation, attempted.generation.wrapping_add(1));
+        (trial, record)
     } else {
-        assert_eq!(
-            load(&mut &mut *nor).unwrap().unwrap().state.boot_action(),
-            BootAction::BootConfirmed(fallback)
-        );
-    }
+        (fallback, attempted)
+    };
+    // Reconstruct from durable bytes without carrying the receiver or a boot decision.
+    let rebooted = load(&mut &mut *nor).unwrap().unwrap();
+    assert_eq!(rebooted, committed);
+    assert_eq!(
+        rebooted.state.boot_action(),
+        BootAction::BootConfirmed(expected)
+    );
+    let base = expected.slot().physical_range().start as usize;
+    expected
+        .verify(&nor.bytes[base..base + expected.length() as usize])
+        .unwrap();
 }
 
 fn assert_reserved_bytes(nor: &Nor, target: Slot, before: &[u8]) {
@@ -233,50 +241,124 @@ fn role_exit_reconciles_a_suspended_download_and_the_durable_install_record() {
 }
 
 #[test]
-fn incompatible_slot_and_oversized_manifest_are_rejected_without_erase() {
-    let running = Slot::B;
-    let target = Slot::A;
-    let confirmed = image(running, 0x45, 5120);
-    let mut nor = Nor::new(running, target, &confirmed);
-    let wrong = image(running, 0xc2, 5120);
-    let trusted = manifest(&wrong).unwrap();
-    let erased = nor.erases.len();
-    let writes = nor.writes;
-    {
-        let mut rx = Receiver::new_ab(&mut nor, target, trusted);
-        assert_eq!(rx.receive(&frame(1, &trusted, None)), Err(Error::Invalid));
-    }
-    let mut oversized = trusted;
-    oversized[..4].copy_from_slice(&(0x36001_u32).to_le_bytes());
-    {
-        let mut rx = Receiver::new_ab(&mut nor, running, oversized);
-        assert_eq!(rx.receive(&frame(1, &oversized, None)), Err(Error::Invalid));
-    }
-    {
+fn reset_discards_offset_then_full_slot_resumes_and_finishes_once() {
+    for (running, target) in [(Slot::A, Slot::B), (Slot::B, Slot::A)] {
+        let old = image(running, 0x54, 5120);
+        let candidate = image(target, 0x77, 216 * 1024);
+        let trusted = manifest(&candidate).unwrap();
+        let begin = frame(1, &trusted, None);
+        let mut nor = Nor::new(running, target, &old);
+        let before = nor.bytes.clone();
+        let initial = load(&mut &mut nor).unwrap().unwrap();
+        {
+            let mut rx = Receiver::new_ab(&mut nor, running, trusted);
+            rx.receive(&begin).unwrap();
+            send(&mut rx, 0, &candidate[..4500]).unwrap();
+        }
+        let mutations = (nor.erases.len(), nor.writes);
+        let mut reset = Receiver::new_ab(&mut nor, running, trusted);
+        assert_eq!(
+            reset.receive(&frame(4, &trusted, Some(4096))),
+            Err(Error::Invalid)
+        );
+        assert_eq!((nor.erases.len(), nor.writes), mutations);
+        assert_eq!(load(&mut &mut nor).unwrap(), Some(initial));
+
         let mut rx = Receiver::new_ab(&mut nor, running, trusted);
-        rx.receive(&frame(1, &trusted, None)).unwrap();
-        assert_eq!(send(&mut rx, 0, &wrong[..256]), Err(Error::Invalid));
+        // Retry from zero on the same receiver that rejected the stale checkpoint.
+        assert_eq!(
+            rx.receive(&frame(4, &trusted, Some(4096))),
+            Err(Error::Invalid)
+        );
+        rx.receive(&begin).unwrap();
+        let checkpoint = 64 * 1024;
+        send(&mut rx, 0, &candidate[..checkpoint + 450]).unwrap();
+        rx.suspend();
+        assert_eq!(
+            rx.receive(&frame(4, &trusted, Some(checkpoint + 4096))),
+            Err(Error::Invalid)
+        );
+        rx.receive(&frame(4, &trusted, Some(checkpoint))).unwrap();
+        send(&mut rx, checkpoint, &candidate[checkpoint..]).unwrap();
+        rx.receive(&[3]).unwrap();
+        let published = load(&mut &mut nor).unwrap().unwrap();
+        assert_eq!(published.generation, initial.generation.wrapping_add(1));
+        let mutations = (nor.erases.len(), nor.writes);
+        Receiver::new_ab(&mut nor, running, trusted)
+            .receive(&[3])
+            .unwrap();
+        assert_eq!((nor.erases.len(), nor.writes), mutations);
+        assert_eq!(load(&mut &mut nor).unwrap(), Some(published));
+        let start = target.physical_range().start as usize;
+        assert_eq!(nor.bytes[start..start + candidate.len()], candidate);
+        check_trial(
+            &mut nor,
+            target,
+            descriptor(running, &old),
+            &candidate,
+            true,
+        );
+        assert_reserved_bytes(&nor, target, &before);
     }
-    assert_eq!((nor.erases.len(), nor.writes), (erased, writes));
+}
+
+#[test]
+fn incompatible_slot_and_oversized_manifest_are_rejected_without_erase() {
+    for (running, target) in [(Slot::A, Slot::B), (Slot::B, Slot::A)] {
+        let confirmed = image(running, 0x45, 5120);
+        let mut nor = Nor::new(running, target, &confirmed);
+        let wrong = image(running, 0xc2, 5120);
+        let trusted = manifest(&wrong).unwrap();
+        let erased = nor.erases.len();
+        let writes = nor.writes;
+        {
+            let mut rx = Receiver::new_ab(&mut nor, target, trusted);
+            assert_eq!(rx.receive(&frame(1, &trusted, None)), Err(Error::Invalid));
+        }
+        let mut oversized = trusted;
+        oversized[..4].copy_from_slice(&(0x36001_u32).to_le_bytes());
+        {
+            let mut rx = Receiver::new_ab(&mut nor, running, oversized);
+            assert_eq!(rx.receive(&frame(1, &oversized, None)), Err(Error::Invalid));
+        }
+        {
+            let mut rx = Receiver::new_ab(&mut nor, running, trusted);
+            rx.receive(&frame(1, &trusted, None)).unwrap();
+            assert_eq!(send(&mut rx, 0, &wrong[..256]), Err(Error::Invalid));
+        }
+        assert_eq!((nor.erases.len(), nor.writes), (erased, writes));
+        let current = load(&mut &mut nor).unwrap().unwrap();
+        assert_eq!(
+            current.state.boot_action(),
+            BootAction::BootConfirmed(descriptor(running, &confirmed))
+        );
+    }
 }
 
 #[test]
 fn incomplete_or_changed_payload_cannot_publish_a_trial() {
-    let running = Slot::A;
-    let target = Slot::B;
-    let booted = image(running, 0x11, 5120);
-    let data = image(target, 0xa3, 5120);
-    let trusted = manifest(&data).unwrap();
-    let mut bad = data.clone();
-    bad[4096] ^= 1;
-    let mut nor = Nor::new(running, target, &booted);
-    let before = load(&mut &mut nor).unwrap().unwrap();
-    for bytes in [&data[..4096], &bad[..]] {
-        let mut rx = Receiver::new_ab(&mut nor, running, trusted);
-        rx.receive(&frame(1, &trusted, None)).unwrap();
-        send(&mut rx, 0, bytes).unwrap();
-        assert_eq!(rx.receive(&[3]), Err(Error::Invalid));
-        assert_eq!(load(&mut &mut nor).unwrap(), Some(before));
+    for (running, target) in [(Slot::A, Slot::B), (Slot::B, Slot::A)] {
+        let booted = image(running, 0x11, 5120);
+        let data = image(target, 0xa3, 5120);
+        let trusted = manifest(&data).unwrap();
+        let mut bad = data.clone();
+        bad[4096] ^= 1;
+        let mut nor = Nor::new(running, target, &booted);
+        let initial = nor.bytes.clone();
+        let before = load(&mut &mut nor).unwrap().unwrap();
+        for bytes in [&data[..4096], &bad[..]] {
+            let mut rx = Receiver::new_ab(&mut nor, running, trusted);
+            rx.receive(&frame(1, &trusted, None)).unwrap();
+            send(&mut rx, 0, bytes).unwrap();
+            assert_eq!(rx.receive(&[3]), Err(Error::Invalid));
+            assert_eq!(load(&mut &mut nor).unwrap(), Some(before));
+            assert_reserved_bytes(&nor, target, &initial);
+        }
+        let current = load(&mut &mut nor).unwrap().unwrap();
+        assert_eq!(
+            current.state.boot_action(),
+            BootAction::BootConfirmed(descriptor(running, &booted))
+        );
     }
 }
 
@@ -504,17 +586,27 @@ fn corrupt_pending_slot_can_be_replaced_after_falling_back() {
 }
 
 #[test]
-#[ignore = "requires the four raw images from the ARM build matrix"]
+#[ignore = "requires base, short, long and role payloads from the ARM build matrix"]
 fn built_images_upgrade_in_both_directions() {
     let dir = std::path::PathBuf::from(std::env::var_os("FR29_AB_TEST_IMAGES").unwrap());
     for runtime in ["bare", "freertos"] {
         let a = std::fs::read(dir.join(format!("{runtime}-a.bin"))).unwrap();
         let b = std::fs::read(dir.join(format!("{runtime}-b.bin"))).unwrap();
-        let a_ota = std::fs::read(dir.join(format!("{runtime}-a-ota.bin"))).unwrap();
-        let b_ota = std::fs::read(dir.join(format!("{runtime}-b-ota.bin"))).unwrap();
-        for success in [true, false] {
-            run_update(Slot::A, Slot::B, &a_ota, &b, success);
-            run_update(Slot::B, Slot::A, &b_ota, &a, success);
+        for profile in ["ota", "ota-dle", "peripheral", "dual"] {
+            for (running, target, side, payload) in
+                [(Slot::A, Slot::B, "a", &b), (Slot::B, Slot::A, "b", &a)]
+            {
+                let name = format!("{runtime}-{side}-{profile}.bin");
+                let source = std::fs::read(dir.join(&name)).unwrap();
+                let pin = manifest(payload).unwrap();
+                assert!(
+                    source.windows(pin.len()).any(|w| w == pin),
+                    "target not pinned in {name}"
+                );
+                for success in [true, false] {
+                    run_update(running, target, &source, payload, success);
+                }
+            }
         }
     }
 }
@@ -522,6 +614,8 @@ fn built_images_upgrade_in_both_directions() {
 #[test]
 #[ignore = "requires the eight role and slot payloads from the ARM build matrix"]
 fn built_role_images_update_and_roll_back_in_each_slot() {
+    // Synthetic policy: re-pin to each role to exercise the journal with real payloads.
+    // The actual pins in these source binaries point to the opposite base image above.
     let dir = std::path::PathBuf::from(std::env::var_os("FR29_AB_TEST_IMAGES").unwrap());
     for runtime in ["bare", "freertos"] {
         for from in ["peripheral", "dual"] {
@@ -545,6 +639,7 @@ fn send_signed_ab(
     signed: &moteframe_ota::release::Envelope,
     pin: &[u8; 40],
     payload: &[u8],
+    chunks: [usize; 2],
 ) -> Result<(), Error> {
     let begin = frame(1, pin, None);
     assert_eq!(
@@ -556,7 +651,7 @@ fn send_signed_ab(
         rx.poll_receive_with_budget(&begin, |_| true),
         Poll::Ready(Ok(()))
     );
-    for (base, limit) in [(0, 4500), (4096, payload.len())] {
+    for ((base, limit), size) in [(0, 4500), (4096, payload.len())].into_iter().zip(chunks) {
         if base != 0 {
             rx.suspend();
             let resume = frame(4, pin, Some(base));
@@ -564,14 +659,28 @@ fn send_signed_ab(
                 rx.poll_receive_with_budget(&resume, |_| true),
                 Poll::Ready(Err(Error::Invalid))
             );
+            let mut changed = signed.encode();
+            changed[moteframe_ota::release::MANIFEST_BYTES] ^= 1;
+            assert_eq!(
+                rx.admit_prepared(&moteframe_ota::release::Envelope::from_bytes(changed)),
+                Err(moteframe_ota::release::AdmissionError::ProofRequired)
+            );
+            assert_eq!(
+                rx.poll_receive_with_budget(&resume, |_| true),
+                Poll::Ready(Err(Error::Invalid))
+            );
             rx.admit_prepared(signed).unwrap();
+            assert_eq!(
+                rx.poll_receive_with_budget(&frame(4, pin, Some(base + 1)), |_| true),
+                Poll::Ready(Err(Error::Invalid))
+            );
             assert_eq!(
                 rx.poll_receive_with_budget(&resume, |_| true),
                 Poll::Ready(Ok(()))
             );
         }
-        for (index, chunk) in payload[base..limit].chunks(15).enumerate() {
-            let offset = u32::try_from(base + index * 15).unwrap().to_le_bytes();
+        for (index, chunk) in payload[base..limit].chunks(size).enumerate() {
+            let offset = u32::try_from(base + index * size).unwrap().to_le_bytes();
             let data = [&[2][..], &offset, chunk].concat();
             assert_eq!(
                 rx.poll_receive_with_budget(&data, |_| true),
@@ -579,11 +688,13 @@ fn send_signed_ab(
             );
         }
     }
-    loop {
+    // A full-budget scan advances by two pages per turn. Allow journal work too.
+    for _ in 0..payload.len().div_ceil(512) + 8 {
         if let Poll::Ready(result) = rx.poll_receive_with_budget(&[3], |_| true) {
             return result;
         }
     }
+    panic!("signed FINISH made no bounded progress");
 }
 
 #[cfg(feature = "ota-release-auth")]
@@ -622,7 +733,15 @@ fn signed_ab_release_binds_the_inactive_slot_and_requires_readback_digest() {
     let signed = proof(candidate as u8, &valid);
     let bad_target = proof(running as u8, &valid);
 
-    for payload in [&valid, &corrupt] {
+    // Each connection can negotiate a different ATT limit. The checkpoint
+    // is a byte offset, independent of the previous DATA frame size.
+    for (payload, sizes) in [
+        (&valid, [15, 15]),
+        (&valid, [239, 239]),
+        (&valid, [15, 239]),
+        (&valid, [239, 15]),
+        (&corrupt, [239, 15]),
+    ] {
         let mut nor = Nor::new(running, candidate, &old);
         let initial = nor.bytes.clone();
         let mutations = (nor.erases.len(), nor.writes);
@@ -655,7 +774,7 @@ fn signed_ab_release_binds_the_inactive_slot_and_requires_readback_digest() {
                 key.verifying_key(),
             );
             rx.prepare(&signed).unwrap();
-            let finish = send_signed_ab(&mut rx, &signed, &pin, payload);
+            let finish = send_signed_ab(&mut rx, &signed, &pin, payload, sizes);
             assert_eq!(
                 finish,
                 if payload == &valid {
@@ -715,58 +834,11 @@ fn release_packager_matches_device_layout_for_all_roles_and_slots() {
 
 #[cfg(feature = "ota-release-auth")]
 #[test]
-#[ignore = "requires the generated signed-profile payloads from the ARM role matrix"]
+#[ignore = "requires two signed generations of ARM role images and their matching public key"]
 fn signed_role_images_resume_and_roll_back_in_each_slot() {
-    use moteframe_ota::release::{Envelope, Runtime};
-    use p256::ecdsa::{Signature, SigningKey, signature::Signer as _};
-
-    let dir = std::path::PathBuf::from(std::env::var_os("FR29_AB_TEST_IMAGES").unwrap());
-    let key = SigningKey::from_slice(&[3; 32]).unwrap();
-    for (name, runtime) in [
-        ("bare", Runtime::BareMetal),
-        ("freertos", Runtime::FreeRtos),
-    ] {
-        for from in ["peripheral", "dual"] {
-            for to in ["peripheral", "dual"] {
-                for (from_slot, running, to_slot, target) in
-                    [("a", Slot::A, "b", Slot::B), ("b", Slot::B, "a", Slot::A)]
-                {
-                    let previous =
-                        std::fs::read(dir.join(format!("{name}-{from_slot}-{from}.bin"))).unwrap();
-                    let artifact = format!("{name}-{to_slot}-{to}");
-                    let candidate = std::fs::read(dir.join(format!("{artifact}.bin"))).unwrap();
-                    let body: [u8; 72] = std::fs::read(dir.join(format!("{artifact}.manifest")))
-                        .unwrap()
-                        .try_into()
-                        .unwrap();
-                    let signature: Signature = key.sign(&body);
-                    let proof = Envelope::new(body, signature.to_bytes().into());
-                    for success in [true, false] {
-                        let mut nor = Nor::new(running, target, &previous);
-                        let before = nor.bytes.clone();
-                        let pin = manifest(&candidate).unwrap();
-                        let mut rx = Receiver::new_signed_ab(
-                            &mut nor,
-                            running,
-                            *b"FR8029D EVB test",
-                            runtime,
-                            1,
-                            key.verifying_key(),
-                        );
-                        rx.prepare(&proof).unwrap();
-                        send_signed_ab(&mut rx, &proof, &pin, &candidate).unwrap();
-
-                        check_trial(
-                            &mut nor,
-                            target,
-                            descriptor(running, &previous),
-                            &candidate,
-                            success,
-                        );
-                        assert_reserved_bytes(&nor, target, &before);
-                    }
-                }
-            }
-        }
-    }
+    signed_images::run();
 }
+
+#[cfg(feature = "ota-release-auth")]
+#[path = "common/signed_images.rs"]
+mod signed_images;

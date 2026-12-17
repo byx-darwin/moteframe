@@ -341,3 +341,73 @@ fn peripheral_runner_advertises_again_after_losing_an_ota_reply() {
     pump();
     assert_eq!(writes.get(), 2);
 }
+
+#[cfg(feature = "ble-gatt-dle")]
+#[test]
+fn ota_data_follows_the_att_mtu_of_each_connection() {
+    let radio = Radio::default();
+    let version = Version::new(9, 0xffff, 1);
+    let identity = GattIdentity {
+        address: RandomAddress::new([1, 2, 3, 4, 5, 0xc0]).unwrap(),
+        version,
+        name: "FR29 Peripheral Model",
+        advertising_data: &[2, 1, 6],
+    };
+    let mut resources = Resources::new();
+    let received = RefCell::new(Vec::new());
+    let links = Cell::new(0);
+    let ota = TestOta(RefCell::new(
+        |request: Option<(&Connection<'_, HostPacketPool>, &[u8], &Waker)>| {
+            if let Some((link, frame, _)) = request {
+                assert!(link.is_connected());
+                received.borrow_mut().push(frame.to_vec());
+            }
+            Poll::Ready(OtaReply::Accepted)
+        },
+    ));
+    let hci = HciController::new_with_external_wake(Controller::new(Bench(&radio), version));
+    let mut app = pin!(super::super::run_peripheral_maintenance(
+        &hci,
+        &mut resources,
+        identity,
+        |report| {
+            if report == GattReport::Connected {
+                links.set(links.get() + 1);
+            }
+        },
+        &ota,
+    ));
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut pump = || assert!(app.as_mut().poll(&mut cx).is_pending());
+    for (index, mtu) in [247_u8, 23].into_iter().enumerate() {
+        pump_until(&mut pump, || radio.advertising.get());
+        radio.connect();
+        pump_until(&mut pump, || links.get() == index + 1);
+        radio.request(&[0x02, mtu, 0]);
+        let (token, response) = radio.response(&mut pump);
+        assert_eq!(response, [0x03, mtu, 0], "connection {index}");
+        radio.push(LinkEvent::Acknowledged(token));
+        let [lo, hi] = radio.ota_handle(&mut pump).to_le_bytes();
+        // Even on a legacy PHY/link length the Host must reassemble a long
+        // ATT Write Request and deliver DATA exactly once, including the tail.
+        let mut frame = Vec::from([mtu, 0, 4, 0, 0x12, lo, hi, 2, 0, 16, 0, 0]);
+        frame.extend(0..mtu - 8);
+        for (part, bytes) in frame.chunks(27).enumerate() {
+            let kind = if part == 0 {
+                FrameKind::Start
+            } else {
+                FrameKind::Continuation
+            };
+            radio.push(LinkEvent::Received(LinkFrame::new(kind, bytes).unwrap()));
+            pump();
+        }
+        let (token, response) = radio.response(&mut pump);
+        assert_eq!(response, [0x13]);
+        assert_eq!(received.borrow().len(), index + 1);
+        assert_eq!(received.borrow()[index], frame[7..]);
+        radio.push(LinkEvent::Acknowledged(token));
+        pump();
+        radio.push(LinkEvent::Disconnected(0x08));
+        pump();
+    }
+}

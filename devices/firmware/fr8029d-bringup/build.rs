@@ -96,7 +96,21 @@ mod wearable_fixture;
 #[path = "build/fr26_maintenance.rs"]
 mod fr26_maintenance;
 
+// Use the same PHY policy for the radio and the Mac GATT cache identity.
+// The pinned Peripheral predates the signed profile and stays at 1M.
+const FIXED_1M: bool = cfg!(any(
+    feature = "ble-gatt-1m-only",
+    all(
+        feature = "ble-peripheral",
+        not(feature = "ble-peripheral-signed")
+    )
+));
+
 fn main() -> Result<(), Box<dyn Error>> {
+    println!("cargo:rustc-check-cfg=cfg(fr29_fixed_1m)");
+    if FIXED_1M {
+        println!("cargo:rustc-cfg=fr29_fixed_1m");
+    }
     let target = env::var("TARGET")?;
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
     if cfg!(feature = "boot-supervisor") && target == "thumbv8m.main-none-eabi" {
@@ -446,7 +460,7 @@ fn pin_ab_image(manifest_dir: &Path) -> Result<(), Box<dyn Error>> {
         u8::from(cfg!(feature = "boot-slot-b")),
         u8::from(freertos),
         u8::from(cfg!(feature = "ble-gatt-dle")),
-        u8::from(cfg!(feature = "ble-gatt-1m-only")),
+        u8::from(FIXED_1M),
     ];
     std::fs::write(
         out_dir.join("ota-address.bin"),

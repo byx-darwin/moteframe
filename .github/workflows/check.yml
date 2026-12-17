@@ -77,6 +77,7 @@ jobs:
           cargo test --locked --offline --features ble-dual-role-runner --lib --test dual_runner
           cargo test --locked --offline --features ble-dual-role-runner,ota-release-auth --test dual_runner
           cargo test --locked --offline --features ble-ab-maintenance,ble-gatt-probe,ota-release-auth --lib --test ota_ab
+          cargo test --locked --offline --features ble-ab-maintenance,ble-gatt-dle,ota-release-auth --lib --test board_radio -- --test-threads=1
           cargo clippy --locked --offline --features ble-ab-maintenance,ble-gatt-probe,ota-release-auth --lib --test ota_ab -- -D warnings
           cargo clippy --locked --offline --features ble-dual-role-runner --lib --test dual_runner -- -D warnings
           cargo clippy --locked --offline --features ble-dual-role-runner --lib --target thumbv8m.main-none-eabi -- -D warnings
@@ -148,7 +149,6 @@ jobs:
           FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
           FR29_OTA_DEVICE_ID: "0123456789abcdef"
           FR29_RELEASE_CLASS: "46523830323944204556422074657374"
-          FR29_RELEASE_SEQUENCE: "2"
         run: |
           umask 077
           lab=$(mktemp -d "$RUNNER_TEMP/fr29-signed.XXXXXXXX")
@@ -160,6 +160,12 @@ jobs:
           cargo tree --locked --offline --target thumbv8m.main-none-eabi -e normal \
             --prefix none --format '{p}|{f}' \
             --features ble-peripheral-signed,boot-slot-a > "$lab/peripheral-features"
+          peripheral=$(grep '^fr8029d-bringup ' "$lab/peripheral-features" | cut -d'|' -f2)
+          case ",$peripheral," in
+            *,ble-gatt-1m-only,*) echo "Signed peripheral must allow PHY negotiation" >&2; exit 1 ;;
+            *,ble-gatt-dle,*) ;;
+            *) echo "Signed peripheral must enable long packets" >&2; exit 1 ;;
+          esac
           if grep -Eq '^(ble-controller|ble-host-trouble|trouble-host) [^|]+[|]([^,]+,)*(central|scan)(,|$)|^fr8029d-chip [^|]+[|]([^,]+,)*radio-(scan|initiator)(,|$)' "$lab/peripheral-features"; then
             echo "A signed Peripheral-only image enables a Central feature" >&2
             exit 1
@@ -173,10 +179,14 @@ jobs:
                 dual) features=ble-dual-role-signed ;;
               esac
               for slot in a b; do
-                artifact="$lab/$runtime-$slot-$role"
-                sh build-radio.sh --role "$role" --offline --features "$features,boot-slot-$slot$extra"
-                python3 -B tools/pack_boot_v2.py ota-payload "$slot" "$elf" > "$artifact.bin"
-                python3 -B tools/pack_boot_v2.py release-manifest "$elf" "$FR29_RELEASE_CLASS" "$FR29_RELEASE_SEQUENCE" > "$artifact.manifest"
+                for generation in 1 2; do
+                  artifact="$lab/$runtime-$slot-$role"
+                  if [ "$generation" = 1 ]; then artifact="$artifact-old"; fi
+                  FR29_RELEASE_SEQUENCE="$generation" sh build-radio.sh --role "$role" --offline --features "$features,boot-slot-$slot$extra"
+                  python3 -B tools/pack_boot_v2.py ota-payload "$slot" "$elf" > "$artifact.bin"
+                  python3 -B tools/pack_boot_v2.py release-manifest "$elf" "$FR29_RELEASE_CLASS" "$generation" > "$artifact.manifest"
+                  openssl dgst -sha256 -sign "$lab/test.pem" -out "$artifact.der" "$artifact.manifest"
+                done
               done
             done
           done

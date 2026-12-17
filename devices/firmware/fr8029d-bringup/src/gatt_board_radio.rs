@@ -114,7 +114,7 @@ fn observed(index: usize) {
     FR29_ENCRYPTION_OBSERVATIONS[index].fetch_add(1, Ordering::Relaxed);
 }
 
-pub(super) const ADAPTIVE_PHY: bool = !cfg!(feature = "ble-gatt-1m-only");
+pub(super) const ADAPTIVE_PHY: bool = !cfg!(fr29_fixed_1m);
 const HALF_CLOCK: u32 = CLOCK_MASK.div_ceil(2);
 const CONTROL: usize = PACKET_RAM + CONNECTION_CONTROL as usize;
 const TX_HEAD_REGISTER: usize = CONTROL + LINK_TX_HEAD;
@@ -251,7 +251,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(all(feature = "fr8026d-backend", not(feature = "ble-gatt-1m-only")))]
+    #[cfg(all(feature = "fr8026d-backend", not(fr29_fixed_1m)))]
     #[test]
     fn fr26_backend_programs_asymmetric_rates_at_the_peer_instant() -> Result<(), u32> {
         use super::*;
@@ -519,7 +519,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(all(feature = "ble-gatt-dle", not(feature = "ble-gatt-1m-only")))]
+    #[cfg(all(feature = "ble-gatt-dle", not(fr29_fixed_1m)))]
     #[test]
     fn queued_rx_uses_the_phy_of_its_receive_event() -> Result<(), u32> {
         use super::*;
