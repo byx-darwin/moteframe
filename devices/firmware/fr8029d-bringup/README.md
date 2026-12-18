@@ -746,6 +746,24 @@ swiftc -D BLE_OTA_FAULTS devices/scripts/ble_ota.swift -o "$LAB/probe"
 - 每版结束均恢复 SDK v0.3.6，复位后重新回读 1,048,576 B，与试前备份逐字节相同。SHA-256 `072524958e690a560a70e50ef64ac6d3992aaa8c908ff240d7042cc0d577b5ed`。试前、SDK 基线和两次恢复后 SR1/SR2 均为 `7C/02`，掩码 `FF/FF`。
 - 关闭计数器、沿用上轮公钥与发布序号，重建的两版 A/B 载荷均与[签名长包实测](#t3-签名长包实测)逐字节相同。离线覆盖 15 B 与 239 B 脚本、[断连后的 ATT 拒绝和恢复](tests/dual_runner.rs)和 4 个需要 ARM 夹具的 A/B 测试。
 
+#### 反向与主从版拒绝及撤权
+
+2026-12-18 · `t3-auth6-3915277-ZL6PDlhS` · `3915277` · FR8029D DEV0.2、同一台 Mac 和 J-Link。Rust 1.100.1，`thumbv8m.main-none-eabi` release。按上表顺序逐组实测。仅从机使用 `build-radio.sh --role peripheral` 和 `ble-peripheral-signed`，主从版使用 `--role dual` 和 `ble-dual-role-signed`。均启用 `ota-admission-trace` 和对应的 `boot-slot-a` 或 `boot-slot-b`，FreeRTOS V11.2.0 另加 `ble-gatt-freertos`。从源槽 ELF 读计数，主从版先确认从扫描进入维护（状态 1 → 3）。
+
+| 角色与方向 | 运行时 | 源槽序号 2 载荷 SHA-256 | 目标槽序号 3 载荷 SHA-256 |
+|---|---|---|---|
+| 仅从机 B→A | 裸机 | `14ba63f3f58ac6a2859e71bd5965dbd2725466392c80395dedd5241703cf7225` | `94eb5eff205b50616aa45bfff447c396f563a5cfe9d7d800a7bdf1c1d85bab9d` |
+| 仅从机 B→A | FreeRTOS | `b35580cf6849993ed7715cbdf26f87084580a041175f03046a23e12349d816ec` | `5fcfaf7ef7f8029857c9c1d5a66789d866457f6081bd2bb50df301030d0c311f` |
+| 主从版 A→B | 裸机 | `613b35b7b92537a311bca004dd5719bfea820dfdbc7983ccb1ba1cda1af87695` | `862fff9d99a1f68c68a73a72a46bfbbfc2699b0693fa836f4258328b213aaedb` |
+| 主从版 A→B | FreeRTOS | `8cce87a9614566224b9bdb4c5f67e32ba0496b7b7ce9a79e7a297f8c07f6cce5` | `3dd81ec10d7cf7e457d2a7fdfdc5eb805b7eafe016f99947ede6fe5477bc5aee` |
+| 主从版 B→A | 裸机 | `010a783eb636830f40c6ae5c60076492e3fe3a11e74e2a7f2f8f06f7c69ed0d2` | `b4b125b5e0258279bc15a7617e622ea776d6ea2cbf44f35e803de7b17be60893` |
+| 主从版 B→A | FreeRTOS | `394378ffd2a1ca60c6465fd31742d635cf052db6eab9db46c4218d336ba036d9` | `204afb2b5f22b310f8a77eb98b74d775ee7b5ecbce3601789faeb8314e986706` |
+
+- 6 组各拒绝 6 类清单（签名末位翻转、错误密钥、同序号 2、旧序号 1、错误硬件类别、错误运行时）和 3 类异常重连（跳过 06、篡改 06、合法 06 配偏移 4,097 B）。54 次均在预期步骤收到 Mac 通用错误 `CBInternalErrorDomain code=13`。J-Link 逐例确认拒绝分类，以及备用槽和启动日志的擦除、编程四项计数增量全为 0。未判定空口 ATT 错误码。
+- 6 组均在应答 4,500 B 后断开。三次异常重连后复核原签名，从 4,096 B 补写一页，新增 1 次擦除、1 次编程。按组累计仅合法操作擦 3 次、编程 18 页。全片与预期逐字节一致，含目标槽前 4,352 B、原确认槽、启动日志、FlashEnv 和配置 A/B。未发送 FINISH 或发布待试记录。
+- 主从 FreeRTOS B→A 首次在 Mac 收到 4,500 B 应答并断开后，J-Link 重新连接未能读取目标，缺少检查点计数。恢复 SDK 后用相同镜像整组重跑，首次尝试单列，不计入 54 次拒绝。台架脚本用失败日志回放验证只读计数重连条件，未重发 OTA 写入。
+- 每组恢复 SDK v0.3.6 并复位，含中止重跑共 7 份新读回的 1,048,576 B 均与试前备份逐字节一致，SHA-256 `072524958e690a560a70e50ef64ac6d3992aaa8c908ff240d7042cc0d577b5ed`。试前、SDK 基线及恢复后空闲 SR1/SR2 均为 `7C/02`，掩码 `FF/FF`。本次仅测同角色升级的拒绝与续传，未做下载中复位。
+
 ### T3 签名反向升级实测
 
 2026-12-17 · `t3-ba-35b8c91-emSckOsJ` · FR8029D DEV0.2、同一台 Mac 和 J-Link。仅从机 B→A，两版各一次实际上传。从 B 槽已确认的发布序号 1 开始，目标 A 槽为发布序号 2。与[正向升级](#t3-签名长包实测)使用独立的初始镜像，两个方向分轮验证。
