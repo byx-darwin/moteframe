@@ -1,4 +1,4 @@
-"""Read-only checks for FR8029D pinned dual B to A, 216 KiB DATA fixture."""
+"""Read-only checks for FR8029D pinned dual B to A or A to B, 216 KiB DATA fixture."""
 import argparse
 import json
 from math import ceil
@@ -11,7 +11,7 @@ from bench_logs import (SDK, SIZE, counters, data_frames, frames, nor_matches,
                         require, sha, verified_index)
 
 STAGES = ("oversized", "wrongSlot", "early", "flip", "partial", "stale", "full", "confirm", "reboot")
-SUITES = {"all": STAGES, "reset": STAGES[4:]}
+SUITES = {"all": STAGES, "reset": STAGES[4:], "reset-ab": STAGES[4:]}
 # A recovered partial attempt can support only the completed negative cases.
 REPLAYS = {**SUITES, "through-partial": STAGES[:5]}
 START, END = 0x6000, 0x3c000
@@ -30,7 +30,15 @@ def verify_archive(work):
             require(str(path.relative_to(work.parent)) in files, "unindexed evidence " + path.name)
 
 
-def baseline(work, rt):
+def layout(suite):
+    require(suite in REPLAYS, "unknown OTA suite")
+    if suite == "reset-ab":
+        return "a", "b", START, 0x42000, 1, 2
+    return "b", "a", 0x42000, START, 2, 1
+
+
+def baseline(work, rt, suite="all"):
+    src, dst, source, target, confirmed, _ = layout(suite)
     d = work / rt
     p = json.loads((d / "profile.json").read_text())
     backup = (work / "before.bin").read_bytes()
@@ -38,9 +46,9 @@ def baseline(work, rt):
             nor_matches((work / "before.log").read_text()) and
             p["board"] == "FR8029D DEV0.2" and p["capacity"] == SIZE and
             p["mask"] == [255, 255] and p["sr"] == p["baseline"] == [124, 2], "SDK preflight")
-    require(p["direction"] == "B -> A" and p["a"]["role"] == "application" and
-            p["b"]["role"] == "dual" and re.fullmatch("[0-9a-f]{40}", p["source_revision"]) and
-            {"ble-dual-role", "ota-write-trace", "boot-slot-b", "ble-gatt-dle"} <= set(p["build"].split(",")) and
+    require(p["direction"] == f"{src.upper()} -> {dst.upper()}" and p[dst]["role"] == "application" and
+            p[src]["role"] == "dual" and re.fullmatch("[0-9a-f]{40}", p["source_revision"]) and
+            {"ble-dual-role", "ota-write-trace", f"boot-slot-{src}", "ble-gatt-dle"} <= set(p["build"].split(",")) and
             ("ble-gatt-freertos" in p["build"]) == (rt == "freertos"), "profile")
     for slot in ("a", "b"):
         data = (d / (slot + ".bin")).read_bytes()
@@ -48,12 +56,17 @@ def baseline(work, rt):
                 and sha((d / (slot + ".elf")).read_bytes()) == p[slot]["elf"], "fixture hash")
     image = (d / "candidate.bin").read_bytes()
     require(len(image) == SIZE and sha(image) == p["install"] and
-            image[START:0x42000] == backup[START:0x42000] and p["a"]["size"] == END-START and
-            image[0x42000:0x42000+p["b"]["size"]] == (d / "b.bin").read_bytes(), "overlay")
+            image[target:target+END-START] == backup[target:target+END-START] and
+            image[END:0x42000] == backup[END:0x42000] and p[dst]["size"] == END-START and
+            0 < p[src]["size"] <= END-START and
+            image[source:source+p[src]["size"]] == (d / (src+".bin")).read_bytes(), "overlay")
+    for offset, slot in ((source, src), (target, dst)):
+        entry = struct.unpack_from("<I", (d / (slot+".bin")).read_bytes(), 4)[0]
+        require(entry & 1 and offset+320 <= entry-0x10000000 < offset+p[slot]["size"], "wrong vector")
     require(image[0x1000:0x2000] == backup[0x1000:0x2000] and
             image[0x78000:JOURNAL.start] == backup[0x78000:JOURNAL.start] and
             image[JOURNAL.stop:] == backup[JOURNAL.stop:], "non-trial area modified")
-    check_journal(image, d, (1, 2, 0, 0))
+    check_journal(image, d, (1, confirmed, 0, 0))
     return p
 
 
@@ -105,38 +118,44 @@ def finish(mac):
             and "FINISH_REPLAY_REJECTED" not in mac, "unexpected retransmission")
 
 
-def partial_image(previous, target):
+def partial_image(previous, target, start=START):
     # A 4,500-byte checkpoint commits 17 pages in two freshly erased sectors.
     # A reset discards the transfer state, never the rest of the inactive slot.
     expected = bytearray(previous)
-    expected[START:START+8192] = target[:4352].ljust(8192, b"\xff")
+    expected[start:start+8192] = target[:4352].ljust(8192, b"\xff")
     return expected
 
 
-def stage(d, case, stages=STAGES):
+def stage(d, case, stages=STAGES, suite="all"):
+    _, dst, source, start, confirmed, pending = layout(suite)
+    end = start + END - START
+    current = hex(0x10000000 + source)
+    next_app = hex(0x10000000 + start)
     require(case in stages, "unknown trial")
     original = (d / "candidate.bin").read_bytes()
     raw = (d / (case + ".bin")).read_bytes()
-    target = (d / "a.bin").read_bytes()
+    target = (d / (dst+".bin")).read_bytes()
     boot = case in ("confirm", "reboot")
-    address = "0x10006000" if boot else "0x10042000"
+    address = next_app if boot else current
     require(nor_matches((d / (case + ".log")).read_text(), address),
             case + " protection or VTOR")
-    require(len(raw) == SIZE and raw[:START] == original[:START] and
-            raw[END:JOURNAL.start] == original[END:JOURNAL.start] and
+    require(len(raw) == SIZE and raw[:start] == original[:start] and
+            raw[end:JOURNAL.start] == original[end:JOURNAL.start] and
             raw[JOURNAL.stop:] == original[JOURNAL.stop:], case + " unexpected change outside A/journal")
     if boot:
         entry = (d / (case + "-entry.log")).read_text()
-        require(re.search(r"^T3 RESET=sysresetreq VTOR=0x10006000 CFSR=0x0+ HFSR=0x0+$", entry, re.M),
+        require(re.search(rf"^T3 RESET=sysresetreq VTOR={next_app} CFSR=0x0+ HFSR=0x0+$", entry, re.M),
                 case + " reset or fault evidence missing")
-        check_journal(raw, d, (4, 1, 0, 0))
-        require(raw[START:END] == target, "installed A")
+        check_journal(raw, d, (4, pending, 0, 0))
+        require(raw[start:end] == target, "installed target")
         if case == "reboot":
             require(raw == (d / "confirm.bin").read_bytes(), "independent reboot")
         return
     if case != "full":
         startup = (d / ("start-" + case + ".log")).read_text()
-        require("T3 START " in startup and "VTOR=0x10042000" in startup, case + " original B boot")
+        require("T3 START " in startup and f"VTOR={current}" in startup, case + " source boot")
+        if suite == "reset-ab":
+            require("T3 RESET=sysresetreq SOURCE=A" in startup, case + " missing reset")
         switch = (d / ("switch-" + case + ".log")).read_text()
         require("T3 CENTRAL=0x1" in switch and "T3 MAINT=0x3" in switch, case + " maintenance")
     pre, post = [counters((d / f"{case}-{suffix}.log").read_text(), 3) for suffix in ("pre", "post")]
@@ -146,16 +165,16 @@ def stage(d, case, stages=STAGES):
     expected = bytearray((d / (previous + ".bin")).read_bytes() if previous else original)
     erase, program = 0, 0
     if case in ("early", "partial"):
-        expected = partial_image(expected, target)
+        expected = partial_image(expected, target, start)
         erase, program = 2, 17
     elif case == "flip":
-        expected[START:END] = target
-        expected[START+4100] ^= 1
+        expected[start:end] = target
+        expected[start+4100] ^= 1
         erase, program = 54, 864
     elif case == "full":
         finish(mac)
-        check_journal(raw, d, (2, 2, 1, 1))
-        require(raw[START:END] == target and post == [54, 864, 1, 2]+[0]*7+[1], "full write count")
+        check_journal(raw, d, (2, confirmed, pending, 1))
+        require(raw[start:end] == target and post == [54, 864, 1, 2]+[0]*7+[1], "full write count")
         return
     if case == "oversized":
         tx = [(1, 9, "deny")]
@@ -181,8 +200,10 @@ def stage(d, case, stages=STAGES):
     require(expected == raw, case + " NOR contents")
 
 
-def event_order(work, rt, stages=STAGES):
+def event_order(work, rt, stages=STAGES, suite="all"):
     events = [json.loads(line) for line in (work / "events.jsonl").read_text().splitlines()]
+    if suite == "reset-ab":
+        require(all(e.get("suite") == suite for e in events), "mixed OTA directions")
     expected = [(op, phase, rt) for op in ("prepare", "install", *stages, "restore")
                 for phase in ("start", "complete")]
     require([(e["op"], e["phase"], e["runtime"]) for e in events] == expected,
@@ -191,15 +212,15 @@ def event_order(work, rt, stages=STAGES):
 
 def stage2(work, rt, suite="all"):
     stages = REPLAYS[suite]
-    event_order(work, rt, stages)
-    profile = baseline(work, rt)
+    event_order(work, rt, stages, suite)
+    profile = baseline(work, rt, suite)
     recovered(work, rt)
     d = work / rt
     require("VERIFIED_IMAGE install SR1=124 SR2=2" in (d / "install.log").read_text(), "installation")
     for case in stages:
-        stage(d, case, stages)
+        stage(d, case, stages, suite)
     return dict(runtime=rt, suite=suite, stages=stages, performed_reboot="reboot" in stages,
-                sdk=SDK, overlay=profile["install"], target=profile["a"]["digest"],
+                sdk=SDK, overlay=profile["install"], target=profile[layout(suite)[1]]["digest"],
                 build=profile["build"], revision=profile["source_revision"])
 
 

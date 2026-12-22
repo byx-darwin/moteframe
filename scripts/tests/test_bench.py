@@ -216,6 +216,33 @@ class SequentialWrites(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "VTOR"):
                 s.stage(d, "confirm")
 
+    def test_a_to_b_partial_preserves_active_a_and_configuration(self):
+        import bench_stage2 as s
+        before = bytes([0x37]) * logs.SIZE
+        data = b"B" * 221184
+        partial = s.partial_image(before, data, 0x42000)
+        self.assertEqual(partial[:0x42000], before[:0x42000])
+        self.assertEqual(partial[0x42000:0x44000], data[:4352].ljust(8192, b"\xff"))
+        self.assertEqual(partial[0x44000:], before[0x44000:])
+
+    def test_a_to_b_reset_chain_rejects_reinstall_or_direction_change(self):
+        import json
+        import bench_stage2 as s
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            events = [dict(runtime="bare", suite="reset-ab", op=op, phase=phase)
+                      for op in ("prepare", "install", "partial", "stale", "full", "confirm",
+                                 "reboot", "restore") for phase in ("start", "complete")]
+            def check(items):
+                (work/"events.jsonl").write_text("\n".join(map(json.dumps, items)))
+                s.event_order(work, "bare", s.SUITES["reset-ab"], "reset-ab")
+            check(events)
+            with self.assertRaises(ValueError):
+                check(events[:10] + events[2:4] + events[10:])
+            with self.assertRaises(ValueError):
+                check(events[:-1] + [dict(events[-1], suite="reset")])
+
     def test_separate_attempts_need_identical_images_and_build(self):
         import bench_stage2 as s
         first = dict(runtime="bare", suite="through-partial", performed_reboot=False,

@@ -347,8 +347,13 @@ private struct Options {
                 continue
             }
             #if BLE_OTA_FAULTS
-            if flag == "--pinned-ba" {
+            if flag == "--pinned-ba" || flag == "--pinned-ab" {
                 guard pinned == nil, let trial = PinnedTrial(rawValue: arg) else { return nil }
+                let toB = flag == "--pinned-ab"
+                guard bytes.count == 221184, !toB || [.partial, .stale, .full].contains(trial) else { return nil }
+                let entry = bytes[4..<8].reversed().reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+                let base: UInt32 = toB ? 0x10042000 : 0x10006000
+                guard entry & 1 == 1, entry >= base + 320, entry < base + 221184 else { return nil }
                 pinned = trial
                 continue
             }
@@ -378,8 +383,7 @@ private struct Options {
             guard ["FR29-XN01", "FR29-RTOS"].contains(name), disconnectAfter == nil,
                   !uploadOnly, holdAfterUpload == 0 else { return nil }
             if let pinned {
-                guard probe == nil, signedProof == nil, image.count == 221184,
-                      image[7] == 0x10, image[6] < 4, image[4] & 1 == 1 else { return nil }
+                guard probe == nil, signedProof == nil else { return nil }
                 if pinned == .full { disconnectAfter = 65536 }
             } else {
                 guard probe != nil, signedProof != nil, image.count >= 4500 else { return nil }
@@ -1140,6 +1144,20 @@ do {
     try slot.write(to: bin)
     precondition(Options(pinned)?.disconnectAfter == 65536)
     precondition(Options(pinned + flag) == nil)
+    let reverse = Array(args.dropLast(2)) + ["--pinned-ab"]
+    precondition(Options(reverse + ["partial"]) == nil)
+    var bSlot = slot
+    bSlot.replaceSubrange(4..<8, with: le(0x10042141))
+    try bSlot.write(to: bin)
+    precondition(Options(pinned) == nil)
+    precondition(Options(reverse + ["partial"])?.pinned == .partial)
+    precondition(Options(reverse + ["stale"])?.pinned == .stale)
+    precondition(Options(reverse + ["full"])?.disconnectAfter == 65536)
+    precondition(Options(reverse + ["wrongSlot"]) == nil)
+    precondition(Options(reverse + ["partial", "--pinned-ba", "full"]) == nil)
+    bSlot.replaceSubrange(4..<8, with: le(0x10078001))
+    try bSlot.write(to: bin)
+    precondition(Options(reverse + ["full"]) == nil)
     for limit in [15, 239] {
         func trace(_ trial: PinnedTrial) -> [ProbeStep] {
             trial.steps(image: slot, manifest: le(221184) + le(0), chunk: limit)
@@ -1200,6 +1218,7 @@ if args == ["--list"] {
 }
 guard let options = Options(args) else {
     #if BLE_OTA_FAULTS
+    log("       ble_ota_probe FR29-XN01|FR29-RTOS FULL_SLOT_B --device-id HEX --pinned-ab partial|stale|full")
     log("       ble_ota_probe FR29-XN01|FR29-RTOS FULL_SLOT_A --device-id HEX --pinned-ba oversized|wrongSlot|early|flip|partial|stale|full")
     log("Usage: ble_ota_probe FR29-XN01|FR29-RTOS IMAGE --device-id HEX --signed-proof FILE --probe badSignature|rejectProof|checkpoint|skipReplay|changedReplay|unaligned|resume")
     #else

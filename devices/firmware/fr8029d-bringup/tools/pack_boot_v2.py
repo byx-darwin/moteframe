@@ -50,14 +50,14 @@ def linked_payload(blob, bank):
     return bytes(payload)
 
 
-def full_slot_a_fixture(elf):
+def full_slot_fixture(elf, bank):
     """Test-only ELF for pinning 216 KiB. Preserve the symbol ELF separately."""
-    payload = linked_payload(elf, SLOT_A)
-    length = SLOT_A[1] - SLOT_A[0]
+    payload = linked_payload(elf, bank)
+    length = bank[1] - bank[0]
     # Preserve every loaded byte, including the SRAM initializer, then fill
     # unused Flash deterministically. Never treat this wrapper as a debug ELF.
     padded = payload + shake_256(payload).digest(length - len(payload))
-    start = FLASH_BASE + SLOT_A[0]
+    start = FLASH_BASE + bank[0]
     header = list(ELF_HEADER.unpack_from(elf))
     header[5:7] = [ELF_HEADER.size, 0]
     header[9:] = [PROGRAM.size, 1, 0, 0, 0]
@@ -139,13 +139,14 @@ def build_image(stock, supervisor_elf, confirmed_elf, trial_elf=None):
 
 
 def main():
-    if sys.argv[1:2] == ["bench-full-a"]:
-        parser = argparse.ArgumentParser(description="Prepare a pinned slot A test fixture only.")
+    if sys.argv[1:2] in (["bench-full-a"], ["bench-full-b"]):
+        bank = SLOT_A if sys.argv[1] == "bench-full-a" else SLOT_B
+        parser = argparse.ArgumentParser(description="Prepare a pinned full-slot test fixture only.")
         parser.add_argument("elf", type=Path)
         parser.add_argument("output", type=Path)
         args = parser.parse_args(sys.argv[2:])
         try:
-            fixture = full_slot_a_fixture(args.elf.read_bytes())
+            fixture = full_slot_fixture(args.elf.read_bytes(), bank)
             with args.output.open("xb") as output:
                 output.write(fixture)
         except (OSError, ValueError) as error:

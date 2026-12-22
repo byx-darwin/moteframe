@@ -78,11 +78,11 @@ def live(archive, adapter, work, runtime, suite="all"):
                     execute(adapter, runtime, op, work)
 
         invoke("prepare")
-        logs.baseline(work, runtime)
+        logs.baseline(work, runtime, suite)
         with transaction(invoke, lambda: logs.recovered(work, runtime)):
             for case in stages:
                 invoke(case)
-                logs.stage(work / runtime, case, stages)
+                logs.stage(work / runtime, case, stages, suite)
         print(json.dumps(logs.stage2(work, runtime, suite)), flush=True)
 
 

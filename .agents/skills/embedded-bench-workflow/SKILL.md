@@ -22,8 +22,9 @@ python3 -B -m unittest discover -s scripts/tests -p test_bench.py
 python3 -B devices/scripts/bench_workflow.py "$ARCHIVE"
 ```
 
-For FR8029D DEV0.2 pinned B to A use the
-[bench profile](../../../devices/firmware/fr8029d-bringup/README.md#t3-pinned-ba)
+For FR8029D DEV0.2 use the pinned
+[B to A](../../../devices/firmware/fr8029d-bringup/README.md#t3-pinned-ba)
+or [A to B](../../../devices/firmware/fr8029d-bringup/README.md#t3-pinned-ab) profile
 and the [Mac client](../../../devices/scripts/ble_ota.swift).
 Build the fault client separately. Verify its offline vectors and the two
 matched ARM images before any write. Use a private 0700 work directory per
@@ -41,9 +42,13 @@ the running application and the journal generation.
 Use the [runner](../../../devices/scripts/bench_workflow.py) once per
 runtime. Set ADAPTER to an absolute path and RUNTIME to bare or freertos.
 Use an empty WORK. Redirect host output to a sibling file.
-For a reset-only campaign starting from stock, append `--suite reset` to
-the live command. That suite starts with a new 4,500-byte upload and
-excludes the four invalid-image cases. The runner repeats the replay before invoking the adapter.
+The default suite runs B to A including four invalid images. For a
+reset-only campaign starting from stock, append `--suite reset` (B to A)
+or `--suite reset-ab` (A to B) to the live command. Both start with
+a new 4,500-byte upload and require one installation only. Use the
+matching adapter, slot pair and Mac flag. Never reinstall between
+download and confirmation. The runner repeats the replay before invoking
+the adapter.
 
 ```sh
 python3 -B devices/scripts/bench_workflow.py "$ARCHIVE" live "$ADAPTER" "$WORK" "$RUNTIME" --allow-temporary-flash

@@ -12,7 +12,7 @@ files from a capture. For live work use the [bench workflow](../embedded-bench-w
 
 Run the applicable command from the MoteFrame root against a trusted private
 capture. For signed OTA supply the six-cell archive containing files.json.
-For pinned B to A supply one work directory and its runtime. Both
+For pinned OTA supply one work directory and its runtime. These
 profiles require the recorded 239-byte DATA frame lengths. For archived
 pinned evidence add `--archived` to verify the parent files.json, including
 the coverage of the work directory. For fresh captures check the records
@@ -34,7 +34,11 @@ python3 -B devices/scripts/bench_stage2.py "$WORK" "$RUNTIME"
   4,500-byte checkpoint, rejection after reset, full DATA, replayed FINISH,
   journal generations, active slot and fresh restore. A deliberately ignored
   callback exercises client recovery. It cannot establish RF packet loss.
-  Use the default for a complete run. Use `--suite through-partial` only for
+  For A to B use `--suite reset-ab`. Require one uninterrupted event
+  journal from install through restoration, a fresh A boot after partial
+  DATA, no mutation on stale RESUME, and two B boots with identical
+  confirmed readbacks. Do not join separate attempts for A to B.
+  For B to A use the default for a complete run. Use `--suite through-partial` only for
   an interrupted run recovered immediately after the first partial download.
   Use `--suite reset` for a separate reset-through-reboot run. Compare board,
   overlay and payload hashes before reporting complementary coverage.

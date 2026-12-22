@@ -1485,6 +1485,46 @@ python3 -B devices/scripts/bench_stage2.py "$RUN/run2b" bare --suite reset --neg
 python3 -B devices/scripts/bench_stage2.py "$RUN/run3" freertos --archived
 ```
 
+#### T3 pinned AB
+
+沿用[预置摘要台架](#t3-pinned-ba)的主机工具和隔离规则，方向固定为主从 A → 可自行确认的 GATT B。仅执行下载中复位链路。使用 FR8029D DEV0.2、Mac 和 J-Link，数据包最长 239 B。不能使用刻意不确认的旧 5,120 B 镜像。
+
+从本固件目录构建。裸机令 EXTRA 为空，FreeRTOS 令 EXTRA 为 `,ble-gatt-freertos`。各用独立 LAB，设置本机的 FR29_OTA_DEVICE_ID。先保留链接的 B 应用 ELF，再构造满槽载荷并将其摘要固定到 A。
+
+```sh
+cargo build --locked --offline --release --target thumbv8m.main-none-eabi --bin fr8029d-boot --features boot-supervisor
+sh build-radio.sh --offline --features "boot-slot-b,ble-gatt-dle$EXTRA"
+cp "${CARGO_TARGET_DIR:-target}/thumbv8m.main-none-eabi/release/fr8029d-ble-adv" "$LAB/b.elf"
+python3 -B tools/pack_boot_v2.py bench-full-b "$LAB/b.elf" "$LAB/b.full.elf"
+python3 -B tools/pack_boot_v2.py ota-payload b "$LAB/b.full.elf" > "$LAB/b.bin"
+FR29_OTA_AB_ELF="$LAB/b.full.elf" sh build-radio.sh --role dual --offline --features "boot-slot-a,ble-gatt-dle,ota-write-trace$EXTRA"
+```
+
+在仓库根给验收入口的 live 命令追加 `--suite reset-ab`。适配器按顺序执行 prepare、install、partial、stale、full、confirm、reboot、restore。初始覆盖镜像只安装一次，包含第 1 代确认 A，保留原 B 区域。Mac 故障客户端只允许 `--pinned-ab partial|stale|full`，并检查复位向量指向 B。下载中复位后须重新进入 A，拒绝旧偏移后同次启动重新 BEGIN。验收器拒绝缺步骤、换方向和插入第二次安装的记录。离线用 `python3 -B devices/scripts/bench_stage2.py "$WORK" "$RUNTIME" --suite reset-ab`，归档后追加 `--archived`。
+
+**2026-12-22 实测。** `t3-reset-ab-c332b47-Hg92EhDg`。源提交 `c332b47` 加本轮验收工具，Rust 1.100.1，FreeRTOS V11.2.0。两版使用同一台 Mac 和 J-Link，各从 SDK 开始，只执行一次安装。第 1 代确认 A，应用从主机扫描切到 OTA 维护。重传、确认、第二次复位都在该轮完成。
+
+| 运行时 | 从零上传含断连续传（秒） | FINISH 含重试（秒） | 初始安装全片 SHA-256 |
+|---|---:|---:|---|
+| 裸机 | 144.708 | 18.600 | `33626c19a38766e41c602e70d14948a4dca0ed384d9dee2d53cff35164e801e8` |
+| FreeRTOS | 144.676 | 24.075 | `24e00ed4e8f9ac437d51efc8aa99c30780492daded547bd1a39092e32d70e42c` |
+
+- 应答 4,500 B 时，B 已擦 2 个扇区、编程 17 页（4,352 B）。系统复位后仍在 A。两次旧 `RESUME(4096)` 在 Mac 都返回通用错误（CBInternalErrorDomain 13）。各轮板端拒绝计数增加 1，擦写计数无新增，`partial.bin` 和 `stale.bin` 整片相同。未据此推断 ATT 错误码。
+- 旧请求被拒后不复位，重新 BEGIN 从 0 传。65,725 B 时主动断开，从 65,536 B 续传至 221,184 B。每版共 927 个 DATA，单包最多 239 B。沿用 1M 策略，未另抓 PHY。各计时只有一个样本。
+- 客户端忽略第一次 FINISH 成功回调，重连后只重发 FINISH。满槽阶段每版 B 擦 54 次、编程 864 次，启动记录擦 1 次、编程 2 次，仅发布第 2 代待试 B。B 回读与载荷一致。
+- 首次启动确认 B 至第 4 代，再独立发 SYSRESETREQ，仍为第 4 代确认 B。两次 VTOR 均为 `0x10042000`，CFSR/HFSR 为零，`confirm.bin` 与 `reboot.bin` 整片相同。旧 A、FlashEnv、配置 A/B 均未变。未测物理断电。
+
+下表取原始链接 ELF，栈列为 MSP / BLE / Idle 预留，另有 256 B 诊断区。本轮未测运行栈水位。B 的 SHA-256 按补齐到 216 KiB 后的实际上传载荷计算。
+
+| 应用 | Flash（B） | 静态 RAM（B） | 栈预留（B） | 载荷 SHA-256 |
+|---|---:|---:|---|---|
+| 裸机 A | 125260 | 2564 | 30464 | `0e57ba1b90cbb907de3ecda1d69249065d141ae02915d1566424126f689e3d55` |
+| 裸机 B | 77680 | 2560 | 22272 | `a8ef38bf7228dee9149f7415cf490910917070b5cb58b5175de9554bb6556d61` |
+| FreeRTOS A | 128332 | 2908 | 1792 / 29696 / 1024 | `1116eeebf863f20cd5e4ce5d100110181006fa7900ba919df2d7cc1e15789fd3` |
+| FreeRTOS B | 80928 | 2904 | 1792 / 16384 / 1024 | `996b7078d0e97343b4be2235cd7f1f0dc9fa918ca2ae7e7091bed2dec1aaf2c3` |
+
+**恢复。** 两版分别恢复 SDK v0.3.6。重新复位后核对 SR1/SR2 为 `0x7C/0x02`，掩码 `0xFF/0xFF`。各轮新读的 1,048,576 B 与试前备份逐字节一致，SHA-256 均为 `072524958e690a560a70e50ef64ac6d3992aaa8c908ff240d7042cc0d577b5ed`。归档复核时 WORK 分别指向 `run-bare` 和 `run-freertos`，对应 RUNTIME 为 `bare` 和 `freertos`。
+
 #### OTA v2 满槽上传与 FINISH 重试实测（2026-11-30 至 12-01）
 
 同一台 Mac 将同一份 221,184 B（216 KiB）镜像上传至备用槽 B。测试固件来自 MR #2 的 `ef48b40`，覆盖裸机与 FreeRTOS 的短包、长包 Flash 构建。四组都扫到正确板号并连接。两种运行时的长包组各用一个错误板号试连，工具跳过设备，`BEGIN` 和数据写入次数均为零。四组均在应答进度到达约 66,000 B 后主动断连，再连接原板并从 65,536 B 续传。上传结束时，板端四组均回读到双向 LE 2M，两个长包组的链路层接收长度均协商并实测达到 251 B。

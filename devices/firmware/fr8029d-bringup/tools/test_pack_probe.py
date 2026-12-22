@@ -5,7 +5,7 @@ import unittest
 import zlib
 
 from pack_probe import build_package, validate_image
-from pack_boot_v2 import SLOT_A, build_image, full_slot_a_fixture, linked_payload
+from pack_boot_v2 import SLOT_A, SLOT_B, build_image, full_slot_fixture, linked_payload
 
 
 def make_stock():
@@ -38,14 +38,24 @@ def make_elf(base=0x10002000):
 class BootV2PackageTests(unittest.TestCase):
     def test_full_fixture_preserves_a_and_excludes_b(self):
         source = make_elf(0x10006000)
-        full = full_slot_a_fixture(source)
-        self.assertEqual(full, full_slot_a_fixture(source))
+        full = full_slot_fixture(source, SLOT_A)
+        self.assertEqual(full, full_slot_fixture(source, SLOT_A))
         raw = linked_payload(full, SLOT_A)
         self.assertEqual(len(raw), 216 * 1024)
         self.assertTrue(raw.startswith(linked_payload(source, SLOT_A)))
         self.assertNotEqual(raw[-256:], b"\xff" * 256)
         with self.assertRaises(ValueError):
-            full_slot_a_fixture(make_elf(0x10042000))
+            full_slot_fixture(make_elf(0x10042000), SLOT_A)
+
+    def test_full_b_fixture_pins_b_vector_and_rejects_a(self):
+        image = make_elf(0x10042000)
+        full = full_slot_fixture(image, SLOT_B)
+        raw = linked_payload(full, SLOT_B)
+        self.assertEqual(len(raw), 216 * 1024)
+        self.assertTrue(raw.startswith(linked_payload(image, SLOT_B)))
+        self.assertEqual(full, full_slot_fixture(image, SLOT_B))
+        with self.assertRaises(ValueError):
+            full_slot_fixture(make_elf(0x10006000), SLOT_B)
 
     def test_packages_confirmed_and_trial_images_without_touching_retained_regions(self):
         backup = bytearray(make_stock())
