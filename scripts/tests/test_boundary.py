@@ -69,7 +69,7 @@ class BoundaryTests(unittest.TestCase):
         skills = (
             "no-std", "peripheral-drivers", "board-bringup", "verification",
             "ble-protocol", "flash-storage", "ota-recovery", "display-input",
-            "bench-workflow", "log-analysis", "schematic-reader", "datasheet-extractor", "circuit-check",
+            "bench-workflow", "log-analysis", "schematic-reader", "spec-reader", "datasheet-extractor", "circuit-check",
         )
         approved = [f".agents/skills/embedded-{name}/SKILL.md" for name in skills]
         approved.append("docs/plans/2026-12-08-embedded-rust-skills.md")
@@ -79,6 +79,9 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(BOUNDARY.validate_tracked(approved), [])
 
         rejected = [
+            ".agents/skills/embedded-spec-reader/product.xlsx",
+            ".agents/skills/embedded-spec-reader/spec.json",
+            ".agents/skills/embedded-spec-reader/review.json",
             ".agents/skills/embedded-schematic-reader/board.pdf",
             ".agents/skills/embedded-datasheet-extractor/chip.json",
             ".agents/skills/embedded-circuit-check/netlist.json",

@@ -1,6 +1,6 @@
 # MoteFrame 嵌入式 Rust Skills 设计与评审
 
-十三项指南已纳入 MoteFrame，供框架贡献者、板级移植者和下游固件开发者使用。按下表的任务选择指南，点名称查看操作步骤。仓内测试覆盖软件行为，产品交付还需核对实际板型和候选镜像的验收记录。
+十四项指南已纳入 MoteFrame，供框架贡献者、板级移植者和下游固件开发者使用。按下表的任务选择指南，点名称查看操作步骤。仓内测试覆盖软件行为，产品交付还需核对实际板型和候选镜像的验收记录。
 
 ## 维护位置与使用者
 
@@ -14,13 +14,14 @@
 
 上游回归在产品锁定版本的 MoteFrame 检出运行。例如在本文验证的提交上，从仓库根运行下方 D 命令，使用 GX112 自己的 temperature 测试。产品验收进入自己的工作区，使用自己的 Cargo.lock、板级装配测试和发布 bin。Cargo 不会在消费依赖时自动运行依赖的集成测试。下方 U 给出了独立消费者的可复跑例子。上游能链接 FR8029D 只能作为移植参照。未来 rust-lib-template 有嵌入式生成入口时，再按固定 MoteFrame tag 或提交引用或分发指南，保留许可、来源及可解析的链接。公开回归只用公开输入、合成载荷和测试夹具。硬件资料在本地读取，原件和提取结果不入库。私有转储、产品身份和真实凭据留在受控归档。
 
-## 十三项范围与验收矩阵
+## 十四项范围与验收矩阵
 
 | Skill 与触发示例 | 适用层、输入与操作 | 关键失败场景与验收 |
 |---|---|---|
 | [embedded-no-std](../../.agents/skills/embedded-no-std/SKILL.md)「把可移植总线逻辑抽成库」 | 公共 crate。输入目标、允许的依赖与分配策略。把主机工具和测试依赖留在 host 侧，检查源码中的 std、alloc 和全局分配器，查看目标 normal/features 依赖树。参考 [core](../../crates/moteframe-core/src/lib.rs)。 | 主机测试通过但设备 feature 拉入 std。执行 N 的 host 测试、目标构建并检查依赖来源。无堆要求还需审查活动代码和最终镜像的分配路径，单靠 no_std 或 cargo tree 不能证明无堆。 |
 | [embedded-peripheral-drivers](../../.agents/skills/embedded-peripheral-drivers/SKILL.md)「给可穿戴设备接 GX112」 | 器件驱动。输入料号、手册、地址规则、总线事务与输出单位。GX112 先写温度寄存器指针，再单独读两字节，按格式位还原带符号的 1/16 °C。SPI 器件则按其 CS、flush 和释放要求设计夹具。参考 [GX112 事务测试](../../devices/crates/moteframe-gx112/tests/temperature.rs)。 | 指针写 NACK 后必须返回原错误，不能继续读或上报旧值。D 检查正负、扩展格式和半次读取失败。实板另验地址脚、上拉、电压与实际读数。 |
 | [embedded-schematic-reader](../../.agents/skills/embedded-schematic-reader/SKILL.md)「J7 接哪两个 GPIO」 | S1 从板图提取位号、管脚、网络和条件连接，保留图页与未知项。 | 同行的两个电路不能直接相连。区分 J7、U7 和 J2，跳线状态待现场确认。 |
+| [embedded-spec-reader](../../.agents/skills/embedded-spec-reader/SKILL.md)「从产品定义提取需求与待确认项」 | S2 按工作表、单元格和附件位置保留出处。区分需求、计划与验证结论。 | 不把附件行判作空白，不把测试条件当作额定值。[离线核对](#产品规格书解析) |
 | [embedded-datasheet-extractor](../../.agents/skills/embedded-datasheet-extractor/SKILL.md)「哪些引脚实际引出」 | S3 对照选型表、封装、复用表、SDK。 | 防止 FR8029DP 的 P 跨行后误取其 PSRAM。按列读取复用值，保留不同出处的地址。 |
 | [embedded-circuit-check](../../.agents/skills/embedded-circuit-check/SKILL.md)「I²C0 和 USB 能否一起用」 | S4 核对 S1 与 S3、当前板级和芯片常量及本次并用的功能。 | 分开验证映射一致、资料待核、同时占用冲突、输入无效。[离线记录](#硬件资料交叉验证) |
 | [embedded-board-bringup](../../.agents/skills/embedded-board-bringup/SKILL.md)「同一板型支持裸机和 FreeRTOS」 | 芯片负责寄存器及时钟能力，板包负责引脚和接线，固件选入口、分区、中断与调度。输入具体板号、封装、原理图和启动图。见[硬件分层](../architecture/hardware-support.md)、[EVB](../../devices/boards/fr8029d-evb/README.md)、[运行时](../../devices/runtimes/freertos)。 | 某配置能编译，但链接到错误入口或挤占保留区。B 分别链接两种运行时的短包和长包镜像，检查向量、装载地址、`.data` 初始化和栈区。再按板号验证时钟、中断唤醒及复位启动。 |
@@ -111,6 +112,20 @@ B/V 在相同提交、release 目标、事件驱动和 XIP 配置下，只切换
 
 启用长包使裸机 Flash 增加 6112 B、静态 RAM 增加 936 B；FreeRTOS 分别增加 6088 B、944 B。两种运行时各自的栈预留不变。实际栈余量仍待在对应镜像、同一 BLE 负载下测水位。
 
+## 产品规格书解析
+
+参考 [embed-ai-assist 的 S2](https://github.com/eroblue/embed-ai-assist/blob/d844ed63552d91c00756463504a09ec78c1852aa/skills/spec-reader/SKILL.md)，把原文提取、需求解读和引用校验分开。无原理图也可先梳理产品需求。收到板图和芯片资料后，用 S1、S3、S4 核对硬件依据。产品项目决定选型、交互和验收条件，框架维护共用能力。
+
+[本地工具](../../devices/scripts/product_spec.py)只用 Python 3.9+ 标准库。按 [S2 指南](../../.agents/skills/embedded-spec-reader/SKILL.md)在仓外私有目录操作。支持带“规格、指标”或“测试项目、测试条件、判定标准”表头的 XLSX。只读单元格原值，不计算公式或还原显示格式，不跟随外链。图片和嵌入对象只登记位置。其他版式、合并单元格含义、附件内容及跨文档矛盾需人工复核。
+
+| 阶段 | 产物和判据 |
+|---|---|
+| prepare | spec.json 分开保留规格行、测试计划和对象。spec_trace.json 记录来源。uncovered.json 标出未解析项。编号仅在同一输入摘要内有效。 |
+| 解读 | 在 review.json 关联功能域、规格行、测试计划、附件页码和待定项。保留严格不等式、单位、模式与禁止项。 |
+| check | 用原件重算三份提取结果，验证人工解读的摘要、功能覆盖和引用。退出 0 表示结构一致，2 表示输入或引用无效，3 表示仍需核对。工具不裁决文档内容，也不授予产品验收结论。 |
+
+**公开离线验证**。在仓库根执行 `python3 -B -m unittest discover -s scripts/tests -p test_product_spec.py`，13 项合成回归通过。覆盖列顺序变化、零值、空白、公式、嵌入对象、出处变更、功能域漏项和无效引用。缺少解读或有待确认项时返回 3，原件变更或追溯记录被改写时返回 2。真实产品资料、来源摘要与评审结果只在仓外私有目录保存。
+
 ## 硬件资料交叉验证
 
 参考 [embed-ai-assist 的 S1、S3、S4 分工](https://github.com/eroblue/embed-ai-assist/tree/d844ed63552d91c00756463504a09ec78c1852aa/skills)。S1 从板图读连接，S3 从芯片资料读可选功能，S4 再对照当前启用的功能和 Rust 实现。三个指南覆盖其他厂商的人工核对流程。[命令行工具](../../devices/scripts/hardware_review.py)的自动提取范围限于下列版本，尚不支持其他版式、扫描件或原生 EDA 文件。
@@ -153,5 +168,5 @@ test "$rc" = 1
 ## 维护与验收
 
 - 更新指南时，核对目录名和 `name`、任务描述、[入口索引](../../AGENTS.md#find-the-relevant-embedded-guide)及上表的相对链接。按受影响的 N、D、B、V、L、S、O、U 入口复跑示例，同时检查对应的失败场景。两项台架指南在仓库根运行 `python3 -B -m unittest discover -s scripts/tests -p test_bench.py`。真实记录回放和受控台架操作按[预置摘要 B→A](../../devices/firmware/fr8029d-bringup/README.md#t3-pinned-ba)分开执行。
-- [公开文件检查](../../scripts/check_boundary.py)按完整路径放行本设计和十三份指南。[边界回归](../../scripts/tests/test_boundary.py)覆盖未评审指南、额外文件及指南符号链接。在仓库根执行 `python3 -B -m unittest discover -s scripts/tests -p test_boundary.py` 和 `make boundary`。
+- [公开文件检查](../../scripts/check_boundary.py)按完整路径放行本设计和十四份指南。[边界回归](../../scripts/tests/test_boundary.py)覆盖未评审指南、额外文件及指南符号链接。在仓库根执行 `python3 -B -m unittest discover -s scripts/tests -p test_boundary.py` 和 `make boundary`。
 - 下游集成时验证固定版本的链接和任务选择。自动加载取决于使用方的宿主配置。实板接线、BLE 会话、启动回退、栈水位、时序、功耗、真实掉电和面板表现，按硬件及镜像单列。

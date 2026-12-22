@@ -36,6 +36,7 @@ unless specified. Downstream builds use the product lockfile and release bin.
 | Portable runtime dependencies and allocation | [no_std](.agents/skills/embedded-no-std/SKILL.md) |
 | I²C or SPI device transactions | [Peripheral drivers](.agents/skills/embedded-peripheral-drivers/SKILL.md) |
 | S1 · Trace schematic nets, connectors and jumper options | [Schematic reader](.agents/skills/embedded-schematic-reader/SKILL.md) |
+| S2 · Extract product requirements, acceptance plans and open decisions | [Product specifications](.agents/skills/embedded-spec-reader/SKILL.md) |
 | S3 · Extract exact-package pinout and chip capabilities | [Datasheet extractor](.agents/skills/embedded-datasheet-extractor/SKILL.md) |
 | S4 · Check wiring, mux and active pin ownership | [Circuit check](.agents/skills/embedded-circuit-check/SKILL.md) |
 | Chip, board, startup and runtime integration | [Board bring-up](.agents/skills/embedded-board-bringup/SKILL.md) |
