@@ -1,6 +1,6 @@
 # MoteFrame 嵌入式 Rust Skills 设计与评审
 
-十项指南已纳入 MoteFrame，供框架贡献者、板级移植者和下游固件开发者使用。按下表的任务选择指南，点名称查看操作步骤。仓内测试覆盖软件行为，产品交付还需核对实际板型和候选镜像的验收记录。
+十三项指南已纳入 MoteFrame，供框架贡献者、板级移植者和下游固件开发者使用。按下表的任务选择指南，点名称查看操作步骤。仓内测试覆盖软件行为，产品交付还需核对实际板型和候选镜像的验收记录。
 
 ## 维护位置与使用者
 
@@ -12,14 +12,17 @@
 | 板级移植者 | 芯片封装、板号、原理图、时钟、引脚和目标三元组 | 芯片后端与板级接线映射、能启动的板级镜像、匹配该镜像的观测 |
 | 下游固件开发者 | 固定的上游版本、自己的 manifest、运行时、分区和预算 | 在产品工作区组合驱动和策略。用产品锁文件链接最终 ELF，按自己的硬件条件验收 |
 
-上游回归在产品锁定版本的 MoteFrame 检出运行。例如在本文验证的提交上，从仓库根运行下方 D 命令，使用 GX112 自己的 temperature 测试。产品验收进入自己的工作区，使用自己的 Cargo.lock、板级装配测试和发布 bin。Cargo 不会在消费依赖时自动运行依赖的集成测试。下方 U 给出了独立消费者的可复跑例子。上游能链接 FR8029D 只能作为移植参照。未来 rust-lib-template 有嵌入式生成入口时，再按固定 MoteFrame tag 或提交引用或分发指南，保留许可、来源及可解析的链接。指南只用公开输入、合成载荷和测试夹具。私有转储、产品身份和真实凭据留在受控归档。
+上游回归在产品锁定版本的 MoteFrame 检出运行。例如在本文验证的提交上，从仓库根运行下方 D 命令，使用 GX112 自己的 temperature 测试。产品验收进入自己的工作区，使用自己的 Cargo.lock、板级装配测试和发布 bin。Cargo 不会在消费依赖时自动运行依赖的集成测试。下方 U 给出了独立消费者的可复跑例子。上游能链接 FR8029D 只能作为移植参照。未来 rust-lib-template 有嵌入式生成入口时，再按固定 MoteFrame tag 或提交引用或分发指南，保留许可、来源及可解析的链接。公开回归只用公开输入、合成载荷和测试夹具。硬件资料在本地读取，原件和提取结果不入库。私有转储、产品身份和真实凭据留在受控归档。
 
-## 十项范围与验收矩阵
+## 十三项范围与验收矩阵
 
 | Skill 与触发示例 | 适用层、输入与操作 | 关键失败场景与验收 |
 |---|---|---|
 | [embedded-no-std](../../.agents/skills/embedded-no-std/SKILL.md)「把可移植总线逻辑抽成库」 | 公共 crate。输入目标、允许的依赖与分配策略。把主机工具和测试依赖留在 host 侧，检查源码中的 std、alloc 和全局分配器，查看目标 normal/features 依赖树。参考 [core](../../crates/moteframe-core/src/lib.rs)。 | 主机测试通过但设备 feature 拉入 std。执行 N 的 host 测试、目标构建并检查依赖来源。无堆要求还需审查活动代码和最终镜像的分配路径，单靠 no_std 或 cargo tree 不能证明无堆。 |
 | [embedded-peripheral-drivers](../../.agents/skills/embedded-peripheral-drivers/SKILL.md)「给可穿戴设备接 GX112」 | 器件驱动。输入料号、手册、地址规则、总线事务与输出单位。GX112 先写温度寄存器指针，再单独读两字节，按格式位还原带符号的 1/16 °C。SPI 器件则按其 CS、flush 和释放要求设计夹具。参考 [GX112 事务测试](../../devices/crates/moteframe-gx112/tests/temperature.rs)。 | 指针写 NACK 后必须返回原错误，不能继续读或上报旧值。D 检查正负、扩展格式和半次读取失败。实板另验地址脚、上拉、电压与实际读数。 |
+| [embedded-schematic-reader](../../.agents/skills/embedded-schematic-reader/SKILL.md)「J7 接哪两个 GPIO」 | S1 从板图提取位号、管脚、网络和条件连接，保留图页与未知项。 | 同行的两个电路不能直接相连。区分 J7、U7 和 J2，跳线状态待现场确认。 |
+| [embedded-datasheet-extractor](../../.agents/skills/embedded-datasheet-extractor/SKILL.md)「哪些引脚实际引出」 | S3 对照选型表、封装、复用表、SDK。 | 防止 FR8029DP 的 P 跨行后误取其 PSRAM。按列读取复用值，保留不同出处的地址。 |
+| [embedded-circuit-check](../../.agents/skills/embedded-circuit-check/SKILL.md)「I²C0 和 USB 能否一起用」 | S4 核对 S1 与 S3、当前板级和芯片常量及本次并用的功能。 | 分开验证映射一致、资料待核、同时占用冲突、输入无效。[离线记录](#硬件资料交叉验证) |
 | [embedded-board-bringup](../../.agents/skills/embedded-board-bringup/SKILL.md)「同一板型支持裸机和 FreeRTOS」 | 芯片负责寄存器及时钟能力，板包负责引脚和接线，固件选入口、分区、中断与调度。输入具体板号、封装、原理图和启动图。见[硬件分层](../architecture/hardware-support.md)、[EVB](../../devices/boards/fr8029d-evb/README.md)、[运行时](../../devices/runtimes/freertos)。 | 某配置能编译，但链接到错误入口或挤占保留区。B 分别链接两种运行时的短包和长包镜像，检查向量、装载地址、`.data` 初始化和栈区。再按板号验证时钟、中断唤醒及复位启动。 |
 | [embedded-verification](../../.agents/skills/embedded-verification/SKILL.md)「判断长包新增后 RAM 或栈是否超预算」 | 跨层的测量任务。输入基线镜像、工具链、目标、feature、预算和负载。保留各版 ELF，用 V 区分 Flash 装载字节、静态 RAM、链接预留和运行峰值。对齐板号、提交、镜像摘要、场景与采样方法。参考[验收规则](../../AGENTS.md)及[仓库验证入口](../verification.md)。 | 把 FreeRTOS 的栈段大小当剩余栈。链接报告列预留，设备报告列同一负载下的任务栈高水位及 ISR 栈。时序用时间戳/边沿，功耗记录供电条件、采样率和测量窗口。 |
 | [embedded-ble-protocol](../../.agents/skills/embedded-ble-protocol/SKILL.md)「重连后读写、订阅、20 B Notify」 | [控制器](../../devices/crates/ble-controller) 管链路和 HCI，[TrouBLE 适配](../../devices/crates/ble-host-trouble) 管 Host/GATT，[穿戴协议](../../devices/crates/moteframe-wearable-protocol/tests) 管帧、会话、命令。输入角色、特征属性、协商长度和认证策略。先测编解码与长度边界，再测新连接的身份和订阅。 | 重连继承旧连接认证，或客户端仍把上次订阅当有效。L 检查会话及通道。实链上用新连接检查权限，按产品绑定策略确认 CCCD，重新订阅并核对本轮独有载荷、写响应及通知。 |
@@ -108,8 +111,47 @@ B/V 在相同提交、release 目标、事件驱动和 XIP 配置下，只切换
 
 启用长包使裸机 Flash 增加 6112 B、静态 RAM 增加 936 B；FreeRTOS 分别增加 6088 B、944 B。两种运行时各自的栈预留不变。实际栈余量仍待在对应镜像、同一 BLE 负载下测水位。
 
+## 硬件资料交叉验证
+
+参考 [embed-ai-assist 的 S1、S3、S4 分工](https://github.com/eroblue/embed-ai-assist/tree/d844ed63552d91c00756463504a09ec78c1852aa/skills)。S1 从板图读连接，S3 从芯片资料读可选功能，S4 再对照当前启用的功能和 Rust 实现。三个指南覆盖其他厂商的人工核对流程。[命令行工具](../../devices/scripts/hardware_review.py)的自动提取范围限于下列版本，尚不支持其他版式、扫描件或原生 EDA 文件。
+
+在仓库根使用 Python 3.9+ 和 Poppler 的 pdftotext。MATERIALS 指向 FR802X 资料包 ZIP，SDK 指向 v0.3.6 SDK ZIP。也可以按 S1、S3 指南传独立文件。输入 SHA-256 不符时停止自动提取，新增资料需重核版式和样例。OUT 为仓外新建的私有临时目录。解析结果只用于本地核对。
+
+```sh
+set -eu
+umask 077
+OUT=$(mktemp -d)
+tool=devices/scripts/hardware_review.py
+python3 -B "$tool" schematic "$MATERIALS" > "$OUT/board.json"
+python3 -B "$tool" chip "$MATERIALS" "$SDK" > "$OUT/chip.json"
+moteframe_review_routes() {
+  python3 -B "$tool" check "$OUT/board.json" "$OUT/chip.json" --use "$@"
+}
+moteframe_review_routes touch led swd uart
+rc=0
+moteframe_review_routes i2c0 touch led swd uart buzzer || rc=$?
+test "$rc" = 3
+rc=0
+moteframe_review_routes usb i2c0 || rc=$?
+test "$rc" = 1
+```
+
+**离线复核记录**（`fa52eed` 加本轮工具，FR8029D DEV0.2，Poppler 26.06.0）。从原 ZIP 和分开的四份 PDF、一份头文件两种方式提取，两个 JSON 均逐字节一致。第 7 页原理图、封装图、选型表和冲突地址另按渲染图核对。
+
+| 入口 | 实际结果 | 边界 |
+|---|---|---|
+| S1 开发板手册 V0.1（2026-01-08）第 7 页 | U7 的 42 个 GPIO 和 3 个 MIC 引脚，J7/J8 共 42 个信号位置，J2 七对跳线。PA5 经 R52 接 D7，PC2、PC3 经 R56、R58 接 TK2、TK6。 | PDF 文字坐标只给候选连接，未推断实物跳线、通断或上电电压。 |
+| S3 选型表 2025-12 第 6 页、QFN68 参考设计 V1.2 第 1 页、参考手册 V1.5 第 609～610 页 | FR8029D 为 144 MHz、8 Mbit Flash、96 KB RAM，无 PSRAM。系列表含 48 行 GPIO，QFN68 图中未引出 PB8～PB13。 | FR8029DP 的 P 在下一行。未把它的 2 MB PSRAM 算给 D。仅提取部分复用列，未列出的功能待核。 |
+| S4 同时选择双键、D7、SWD、调试串口 | 退出 0。45 个物理脚号一致，7 个路由端点匹配。板图 TK2、TK6 分别对应 PC2、PC3 和[芯片通道 4、5](../../devices/chips/freqchip/fr802x/common/src/touchkey.rs)。 | 板级常量与芯片复用匹配。SWD、串口按建议路由核对，未验证运行时配置。 |
+| S4 再加入 I²C0、蜂鸣器 | 退出 3。10 个端点无冲突。J7 第 1、2 脚为 PA0、PA1，复用 2。PA4 为 PWM4，复用 5。 | 待核基地址、原生 USB 隔离、上拉电压和 J2 第 1、2 脚短接状态。 |
+| S4 同时选择原生 USB 和 I²C0 | 退出 1。PA0、PA1 各报一次独占冲突。 | 此处只检查指定的同时启用组合，USB 转串口使用另一组引脚。 |
+
+**I²C0 资料冲突**。参考手册第 46 页给出 `0x50003000`，第 166 页给出 `0x50020000`。SDK v0.3.6 的 `fr802x.h` 中 `I2C0_BASE` 和[现有 Rust 驱动](../../devices/chips/freqchip/fr802x/common/src/i2c/hardware.rs)均为 `0x50030000`。手册第 48 页和 SDK 的 IRQ 均为 30。保留两处手册差异，改寄存器前需查勘误或实机核实。本次未改驱动，未连接设备。
+
+公开回归在仓库根执行 `python3 -B -m unittest discover -s scripts/tests -p test_hardware_review.py`，使用合成输入和仓内源码。退出 2 表示输入、版本或解析失败，不可作通过依据。离线核对不代替板型、实装和电气验证。
+
 ## 维护与验收
 
 - 更新指南时，核对目录名和 `name`、任务描述、[入口索引](../../AGENTS.md#find-the-relevant-embedded-guide)及上表的相对链接。按受影响的 N、D、B、V、L、S、O、U 入口复跑示例，同时检查对应的失败场景。两项台架指南在仓库根运行 `python3 -B -m unittest discover -s scripts/tests -p test_bench.py`。真实记录回放和受控台架操作按[预置摘要 B→A](../../devices/firmware/fr8029d-bringup/README.md#t3-pinned-ba)分开执行。
-- [公开文件检查](../../scripts/check_boundary.py)按完整路径放行本设计和十份指南。[边界回归](../../scripts/tests/test_boundary.py)覆盖未评审指南、额外文件及指南符号链接。在仓库根执行 `python3 -B -m unittest discover -s scripts/tests -p test_boundary.py` 和 `make boundary`。
+- [公开文件检查](../../scripts/check_boundary.py)按完整路径放行本设计和十三份指南。[边界回归](../../scripts/tests/test_boundary.py)覆盖未评审指南、额外文件及指南符号链接。在仓库根执行 `python3 -B -m unittest discover -s scripts/tests -p test_boundary.py` 和 `make boundary`。
 - 下游集成时验证固定版本的链接和任务选择。自动加载取决于使用方的宿主配置。实板接线、BLE 会话、启动回退、栈水位、时序、功耗、真实掉电和面板表现，按硬件及镜像单列。

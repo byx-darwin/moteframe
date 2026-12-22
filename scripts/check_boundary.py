@@ -40,6 +40,9 @@ PACKAGE_DOCS = {"moteframe-storage": {"storage-config-snapshot.md"}}
 ROOT_FILES = {
     "docs/plans/2026-12-08-embedded-rust-skills.md",
     "docs/plans/2026-12-16-moteframe-test-matrix.md",
+    ".agents/skills/embedded-schematic-reader/SKILL.md",
+    ".agents/skills/embedded-datasheet-extractor/SKILL.md",
+    ".agents/skills/embedded-circuit-check/SKILL.md",
     ".agents/skills/embedded-no-std/SKILL.md",
     ".agents/skills/embedded-peripheral-drivers/SKILL.md",
     ".agents/skills/embedded-board-bringup/SKILL.md",
@@ -96,6 +99,7 @@ SCRIPTS = {
     "scripts/check_ui_low_memory.py", "scripts/check_portable_modules.py", "scripts/probes/portable_modules.rs", "scripts/tests/test_portable_modules.py",
     "scripts/check_device_foundation.py", "scripts/probes/device_foundation.rs", "scripts/tests/test_device_foundation.py",
     "scripts/check_assets_input.py", "scripts/probes/assets_input.rs", "scripts/tests/test_assets_input.py",
+    "devices/scripts/hardware_review.py", "scripts/tests/test_hardware_review.py",
     "scripts/tests/test_fr8029dp_ble_acceptance.py", "scripts/tests/test_bench.py",
 }
 REVIEWED_HANDBOOKS = {
