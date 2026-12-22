@@ -1,6 +1,6 @@
 # MoteFrame 嵌入式 Rust Skills 设计与评审
 
-八项指南已纳入 MoteFrame，供框架贡献者、板级移植者和下游固件开发者使用。按下表的任务选择指南，点名称查看操作步骤。仓内测试覆盖软件行为，产品交付还需核对实际板型和候选镜像的验收记录。
+十项指南已纳入 MoteFrame，供框架贡献者、板级移植者和下游固件开发者使用。按下表的任务选择指南，点名称查看操作步骤。仓内测试覆盖软件行为，产品交付还需核对实际板型和候选镜像的验收记录。
 
 ## 维护位置与使用者
 
@@ -14,7 +14,7 @@
 
 上游回归在产品锁定版本的 MoteFrame 检出运行。例如在本文验证的提交上，从仓库根运行下方 D 命令，使用 GX112 自己的 temperature 测试。产品验收进入自己的工作区，使用自己的 Cargo.lock、板级装配测试和发布 bin。Cargo 不会在消费依赖时自动运行依赖的集成测试。下方 U 给出了独立消费者的可复跑例子。上游能链接 FR8029D 只能作为移植参照。未来 rust-lib-template 有嵌入式生成入口时，再按固定 MoteFrame tag 或提交引用或分发指南，保留许可、来源及可解析的链接。指南只用公开输入、合成载荷和测试夹具。私有转储、产品身份和真实凭据留在受控归档。
 
-## 八项范围与验收矩阵
+## 十项范围与验收矩阵
 
 | Skill 与触发示例 | 适用层、输入与操作 | 关键失败场景与验收 |
 |---|---|---|
@@ -26,6 +26,8 @@
 | [embedded-flash-storage](../../.agents/skills/embedded-flash-storage/SKILL.md)「采集结束后保存最后一版配置」 | [通用存储](../../crates/moteframe-storage/tests) 管双槽提交和回读，芯片后端管 Flash 忙和错误，固件管配置槽归属、采集/BLE 窗口。输入介质几何、分区和容许阻塞时长。S 先验证延后及双槽，再验证整段擦除范围。 | B 槽写到一半失败。重建实例应读到 A，随后能保存不同载荷并读回，回读一致才报已保存。真实 NOR 掉电需切断实际供电并观察其电压。复位、模型注错和真实掉电分别记录。 |
 | [embedded-ota-recovery](../../.agents/skills/embedded-ota-recovery/SKILL.md)「漏一块，重连后能否续传或回退」 | [通用接收与发布校验](../../devices/crates/moteframe-ota/tests) 管接收边界和校验，[固件安装模型](../../devices/firmware/fr8029d-bringup/tests/ota_ab.rs) 管槽位、安装、试启动和确认。输入发布身份、长度、摘要、分区及 checkpoint 策略。 | 传输中断后的处理取决于接收器状态：已挂起时可恢复，活动传输收到错序 DATA 或提前 FINISH 时会终止，须重新 BEGIN。接收通过须连续到声明长度。校验通过须匹配身份和内容。发布前校验槽位。试启动后读到新身份，确认后重启仍选新槽，故意不确认则回到旧槽。O 验软件阶段，实机核对启动和保留区。 |
 | [embedded-display-input](../../.agents/skills/embedded-display-input/SKILL.md)「缩小绘制缓冲且保留触摸交互」 | [低内存消费者](../../examples/ui-low-memory/README.md) 分配真实 RGB565 缓冲，[UI](../../crates/moteframe-ui) 绘制，[显示适配](../../crates/moteframe-display) 传输，[输入](../../crates/moteframe-input/tests/coordinate_map.rs) 做坐标映射。输入分辨率、方向、像素格式和传输容量。 | 一次显示写失败后丢失脏区，或旋转后触点偏移。U 比较像素、写次数、失败重试和坐标。64×8 例子中，32→8 像素使 scratch 从 64 B 降到 16 B，整帧写由 16 次增至 64 次。面板刷新时间与触摸到显示延迟须实测。 |
+| [embedded-log-analysis](../../.agents/skills/embedded-log-analysis/SKILL.md)「把 Mac 错误和板端记录对齐」 | 离线核对完整性、运行时、方向、计数、应答与回读。按尝试编号保留重测前的失败。 | 缺少 SWD 采样时不能用 Mac 通用错误推断板端拒绝。用六组归档核对角色、计数与恢复。 |
+| [embedded-bench-workflow](../../.agents/skills/embedded-bench-workflow/SKILL.md)「离线回放通过后上板验收」 | 独占台架，按授权检查基线、运行故障注入、恢复和独立校验。使用[验收入口](../../devices/scripts/bench_workflow.py)。 | 历史证据不完整时不连接设备。安装或运行异常时进入恢复，恢复未确认时阻止下一轮。 |
 
 ## 可复跑的仓内入口
 
@@ -108,6 +110,6 @@ B/V 在相同提交、release 目标、事件驱动和 XIP 配置下，只切换
 
 ## 维护与验收
 
-- 更新指南时，核对目录名和 `name`、任务描述、[入口索引](../../AGENTS.md#find-the-relevant-embedded-guide)及上表的相对链接。按受影响的 N、D、B、V、L、S、O、U 入口复跑示例，同时检查对应的失败场景。
-- [公开文件检查](../../scripts/check_boundary.py)按完整路径放行本设计和八份指南。[边界回归](../../scripts/tests/test_boundary.py)覆盖未评审指南、额外文件及指南符号链接。在仓库根执行 `python3 -B -m unittest discover -s scripts/tests -p test_boundary.py` 和 `make boundary`。
+- 更新指南时，核对目录名和 `name`、任务描述、[入口索引](../../AGENTS.md#find-the-relevant-embedded-guide)及上表的相对链接。按受影响的 N、D、B、V、L、S、O、U 入口复跑示例，同时检查对应的失败场景。两项台架指南在仓库根运行 `python3 -B -m unittest discover -s scripts/tests -p test_bench.py`。真实记录回放和受控台架操作按[预置摘要 B→A](../../devices/firmware/fr8029d-bringup/README.md#t3-pinned-ba)分开执行。
+- [公开文件检查](../../scripts/check_boundary.py)按完整路径放行本设计和十份指南。[边界回归](../../scripts/tests/test_boundary.py)覆盖未评审指南、额外文件及指南符号链接。在仓库根执行 `python3 -B -m unittest discover -s scripts/tests -p test_boundary.py` 和 `make boundary`。
 - 下游集成时验证固定版本的链接和任务选择。自动加载取决于使用方的宿主配置。实板接线、BLE 会话、启动回退、栈水位、时序、功耗、真实掉电和面板表现，按硬件及镜像单列。

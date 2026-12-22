@@ -186,11 +186,41 @@ private struct DpTargetInfo: Equatable {
 }
 
 #if BLE_OTA_FAULTS
-// Bench-only transcripts. No FINISH, automatic recovery, or fallback to an upload.
+// Signed rejection probes never FINISH. Pinned tests use a separate explicit mode.
 private struct ProbeStep {
     enum Result { case ack, drain, deny, stop }
     let value: Data
     let result: Result
+}
+
+private enum PinnedTrial: String {
+    case oversized, wrongSlot, early, flip, partial, stale, full
+
+    // The caller supplied the original A payload. Keep the approved CRC and
+    // length when corrupting DATA. Only full uses the normal recovery machine.
+    func steps(image: Data, manifest: Data, chunk: Int) -> [ProbeStep] {
+        let begin = Data([1]) + manifest
+        switch self {
+        case .full: return []
+        case .stale: return [.init(value: Data([4]) + manifest + le(4096), result: .deny)]
+        case .oversized:
+            return [.init(value: Data([1]) + le(221185) + manifest.suffix(4), result: .deny)]
+        default: break
+        }
+        var bytes = image
+        if self == .wrongSlot { bytes.replaceSubrange(4..<8, with: le(0x10042141)) }
+        if self == .flip { bytes[4100] ^= 1 }
+        let size = self == .flip ? image.count : (self == .wrongSlot ? 256 : 4500)
+        var frames = [ProbeStep(value: begin, result: .ack)]
+        for offset in stride(from: 0, to: size, by: chunk) {
+            let end = min(offset + chunk, size)
+            let value = Data([2]) + le(UInt32(offset)) + bytes[offset..<end]
+            let last: ProbeStep.Result = self == .wrongSlot ? .deny : (self == .partial ? .stop : .ack)
+            frames.append(.init(value: value, result: end == size ? last : .ack))
+        }
+        if self == .early || self == .flip { frames.append(.init(value: Data([3]), result: .deny)) }
+        return frames
+    }
 }
 
 private enum Probe: String {
@@ -267,6 +297,8 @@ private struct Options {
     var uploadOnly = false
     #if BLE_OTA_FAULTS
     var probe: Probe?
+    var pinned: PinnedTrial?
+    var transcript: Bool { probe != nil || (pinned != nil && pinned != .full) }
     #endif
     var signedProof: ProofUpload?
 
@@ -315,6 +347,11 @@ private struct Options {
                 continue
             }
             #if BLE_OTA_FAULTS
+            if flag == "--pinned-ba" {
+                guard pinned == nil, let trial = PinnedTrial(rawValue: arg) else { return nil }
+                pinned = trial
+                continue
+            }
             if flag == "--probe" {
                 guard probe == nil, let value = Probe(rawValue: arg) else { return nil }
                 probe = value
@@ -338,8 +375,15 @@ private struct Options {
         guard let requestedDevice else { return nil }
         #if BLE_OTA_FAULTS
         if case .upload = mode {
-            guard ["FR29-XN01", "FR29-RTOS"].contains(name), probe != nil, signedProof != nil,
-                  image.count >= 4500, disconnectAfter == nil, !uploadOnly, holdAfterUpload == 0 else { return nil }
+            guard ["FR29-XN01", "FR29-RTOS"].contains(name), disconnectAfter == nil,
+                  !uploadOnly, holdAfterUpload == 0 else { return nil }
+            if let pinned {
+                guard probe == nil, signedProof == nil, image.count == 221184,
+                      image[7] == 0x10, image[6] < 4, image[4] & 1 == 1 else { return nil }
+                if pinned == .full { disconnectAfter = 65536 }
+            } else {
+                guard probe != nil, signedProof != nil, image.count >= 4500 else { return nil }
+            }
         }
         #endif
         deviceID = requestedDevice
@@ -564,7 +608,7 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
                         error: Error?) {
         guard peer === peripheral else { return }
         #if BLE_OTA_FAULTS
-        if options.probe != nil {
+        if options.transcript {
             if waitingForDrain {
                 waitingForDrain = false
                 log("PROBE_OFFER_DRAINED")
@@ -592,7 +636,7 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
 
     private func reconnect(_ reason: String) {
         #if BLE_OTA_FAULTS
-        if options.probe != nil { fail(reason) }
+        if options.transcript { fail(reason) }
         #endif
         if let start = segmentStart { activeUploadTime += now - start }
         segmentStart = nil
@@ -725,7 +769,7 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
         case .stop:
             guard steps.isEmpty, let peer else { fail("unexpected probe stop") }
             probeStopping = true
-            log("PROBE_DATA_ACK end=\(options.probe == .checkpoint ? 4500 : sectorSize + 256)")
+            log("PROBE_DATA_ACK end=\(options.probe == .checkpoint || options.pinned == .partial ? 4500 : sectorSize + 256)")
             central.cancelPeripheralConnection(peer)
         case .deny: fail("unexpected probe result")
         }
@@ -739,6 +783,11 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
         guard chunk > 0, withResponse >= 13 else { fail("ATT MTU is too small") }
         log("WRITE_LIMIT withResponse=\(withResponse) withoutResponse=\(withoutResponse) data=\(chunk)")
         #if BLE_OTA_FAULTS
+        if let trial = options.pinned, trial != .full {
+            steps = trial.steps(image: options.image, manifest: manifest, chunk: chunk)[...]
+            sendStep()
+            return
+        }
         if let probe = options.probe, let signed = proof {
             if steps.isEmpty { steps = probe.steps(signed, image: options.image, chunk: chunk)[...] }
             sendStep()
@@ -777,6 +826,9 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
 
     private func send(_ next: Request, _ value: Data) {
         guard let peer, let channel else { fail("no OTA connection") }
+        #if BLE_OTA_FAULTS
+        if options.pinned == .full { log("BENCH_WRITE op=\(value[0])") }
+        #endif
         transfer.phase = .awaiting(next)
         lastActivity = now
         peer.writeValue(value, for: channel, type: .withResponse)
@@ -785,7 +837,7 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor value: CBCharacteristic, error: Error?) {
         guard peer === peripheral, channel === value else { return }
         #if BLE_OTA_FAULTS
-        if options.probe != nil { probeReply(error); return }
+        if options.transcript { probeReply(error); return }
         #endif
         if case .opening(let first) = transfer.phase, let signed = proof {
             if let error {
@@ -819,6 +871,13 @@ private final class Transfer: NSObject, CBCentralManagerDelegate, CBPeripheralDe
         case .data(let end):
             if end / sectorSize > transfer.acknowledged / sectorSize { log("ACK_PROGRESS \(end)/\(options.image.count)") }
         case .finish, .replayFinish:
+            #if BLE_OTA_FAULTS
+            if options.pinned == .full, case .finish = pending {
+                log("BENCH_IGNORE_FINISH_CALLBACK")
+                disconnectToRecover("discard first successful FINISH callback", planned: true)
+                return
+            }
+            #endif
             let end = now
             log(String(format: "FINISH_OK seconds=%.3f", end - (finishStart ?? end)))
             exit(0)
@@ -1074,6 +1133,29 @@ do {
     precondition(Options(args + flag + ["--disconnect-after", "4096"]) == nil)
     precondition(Options([dpName] + Array(args.dropFirst()) + flag) == nil)
     precondition(Options(Array(args.dropLast(2)) + flag) == nil)
+    let pinned = Array(args.dropLast(2)) + ["--pinned-ba", "full"]
+    precondition(Options(pinned) == nil)
+    var slot = Data(repeating: 0, count: 221184)
+    slot.replaceSubrange(4..<8, with: le(0x10006141))
+    try slot.write(to: bin)
+    precondition(Options(pinned)?.disconnectAfter == 65536)
+    precondition(Options(pinned + flag) == nil)
+    for limit in [15, 239] {
+        func trace(_ trial: PinnedTrial) -> [ProbeStep] {
+            trial.steps(image: slot, manifest: le(221184) + le(0), chunk: limit)
+        }
+        precondition(trace(.oversized)[0].value == Data([1]) + le(221185) + le(0))
+        precondition(trace(.stale)[0].value == Data([4]) + le(221184) + le(0) + le(4096))
+        precondition(trace(.wrongSlot)[1].value[9..<13] == le(0x10042141))
+        precondition(trace(.wrongSlot).last?.result == .deny)
+        precondition(trace(.partial).last?.result == .stop)
+        precondition(trace(.early).last?.value == Data([3]))
+        let flipped = trace(.flip)
+        var sent = Data()
+        for frame in flipped.dropFirst().dropLast() { sent.append(frame.value.dropFirst(5)) }
+        sent[4100] ^= 1
+        precondition(sent == slot && flipped.last?.result == .deny)
+    }
 }
 
 for limit in [15, 239] {
@@ -1118,6 +1200,7 @@ if args == ["--list"] {
 }
 guard let options = Options(args) else {
     #if BLE_OTA_FAULTS
+    log("       ble_ota_probe FR29-XN01|FR29-RTOS FULL_SLOT_A --device-id HEX --pinned-ba oversized|wrongSlot|early|flip|partial|stale|full")
     log("Usage: ble_ota_probe FR29-XN01|FR29-RTOS IMAGE --device-id HEX --signed-proof FILE --probe badSignature|rejectProof|checkpoint|skipReplay|changedReplay|unaligned|resume")
     #else
     log("Usage: ble_ota --list")

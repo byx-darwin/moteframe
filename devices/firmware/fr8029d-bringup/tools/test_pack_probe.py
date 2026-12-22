@@ -5,7 +5,7 @@ import unittest
 import zlib
 
 from pack_probe import build_package, validate_image
-from pack_boot_v2 import build_image
+from pack_boot_v2 import SLOT_A, build_image, full_slot_a_fixture, linked_payload
 
 
 def make_stock():
@@ -36,6 +36,17 @@ def make_elf(base=0x10002000):
 
 
 class BootV2PackageTests(unittest.TestCase):
+    def test_full_fixture_preserves_a_and_excludes_b(self):
+        source = make_elf(0x10006000)
+        full = full_slot_a_fixture(source)
+        self.assertEqual(full, full_slot_a_fixture(source))
+        raw = linked_payload(full, SLOT_A)
+        self.assertEqual(len(raw), 216 * 1024)
+        self.assertTrue(raw.startswith(linked_payload(source, SLOT_A)))
+        self.assertNotEqual(raw[-256:], b"\xff" * 256)
+        with self.assertRaises(ValueError):
+            full_slot_a_fixture(make_elf(0x10042000))
+
     def test_packages_confirmed_and_trial_images_without_touching_retained_regions(self):
         backup = bytearray(make_stock())
         for sector in range(0x3C000, 0x42000, 4096):

@@ -69,6 +69,7 @@ class BoundaryTests(unittest.TestCase):
         skills = (
             "no-std", "peripheral-drivers", "board-bringup", "verification",
             "ble-protocol", "flash-storage", "ota-recovery", "display-input",
+            "bench-workflow", "log-analysis",
         )
         approved = [f".agents/skills/embedded-{name}/SKILL.md" for name in skills]
         approved.append("docs/plans/2026-12-08-embedded-rust-skills.md")

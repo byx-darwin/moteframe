@@ -41,6 +41,8 @@ unless specified. Downstream builds use the product lockfile and release bin.
 | Deferred configuration and durable recovery | [Flash storage](.agents/skills/embedded-flash-storage/SKILL.md) |
 | Update reception, trial boot and rollback | [OTA recovery](.agents/skills/embedded-ota-recovery/SKILL.md) |
 | Rendering, transfer and touch mapping | [Display and input](.agents/skills/embedded-display-input/SKILL.md) |
+| Authorized hardware campaigns and recovery | [Bench workflow](.agents/skills/embedded-bench-workflow/SKILL.md) |
+| Offline replay and cross-checking traces | [Log analysis](.agents/skills/embedded-log-analysis/SKILL.md) |
 
 ## Implementation contracts
 

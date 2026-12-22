@@ -48,6 +48,8 @@ ROOT_FILES = {
     ".agents/skills/embedded-flash-storage/SKILL.md",
     ".agents/skills/embedded-ota-recovery/SKILL.md",
     ".agents/skills/embedded-display-input/SKILL.md",
+    ".agents/skills/embedded-bench-workflow/SKILL.md",
+    ".agents/skills/embedded-log-analysis/SKILL.md",
     ".gitignore", ".pre-commit-config.yaml", ".typos.toml", ".gitleaks.toml", "AGENTS.md", "Cargo.toml",
     "Cargo.lock", "Makefile", "rust-toolchain.toml", "deny.toml", "README.md",
     "CONTRIBUTING.md", "LICENSE", "NOTICE", "NOTICE.md",
@@ -94,7 +96,7 @@ SCRIPTS = {
     "scripts/check_ui_low_memory.py", "scripts/check_portable_modules.py", "scripts/probes/portable_modules.rs", "scripts/tests/test_portable_modules.py",
     "scripts/check_device_foundation.py", "scripts/probes/device_foundation.rs", "scripts/tests/test_device_foundation.py",
     "scripts/check_assets_input.py", "scripts/probes/assets_input.rs", "scripts/tests/test_assets_input.py",
-    "scripts/tests/test_fr8029dp_ble_acceptance.py",
+    "scripts/tests/test_fr8029dp_ble_acceptance.py", "scripts/tests/test_bench.py",
 }
 REVIEWED_HANDBOOKS = {
     "docs/protocols/wattch/wattch-application-protocol-v0.5.4-command-handbook.pdf":
@@ -132,6 +134,7 @@ DEVICE_TOP_LEVEL = {
     "devices/scripts/ble_connect.swift", "devices/scripts/ble_sdk_compat.swift", "devices/scripts/ble_mic1.swift",
     "devices/scripts/ble_ota.swift", "devices/scripts/ble_m4.swift", "devices/scripts/ble_wearable_guest.swift",
     "devices/scripts/ble_wearable_secure.swift",
+    "devices/scripts/bench_logs.py", "devices/scripts/bench_stage2.py", "devices/scripts/bench_workflow.py",
     "devices/scripts/ble_peripheral.swift", "devices/scripts/check_fr8029dp_ble.py",
     "devices/scripts/check_fr8029dp_power.py",
     "devices/boards/fr8029d-evb/Cargo.toml", "devices/boards/fr8029d-evb/src/lib.rs",

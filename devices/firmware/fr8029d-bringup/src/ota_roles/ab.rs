@@ -188,7 +188,7 @@ impl<M: AbMedium, P: MaintenancePolicy> MaintenanceOta for AbMaintenance<'_, M, 
             if result.is_ok() {
                 OtaReply::Accepted
             } else {
-                #[cfg(feature = "ota-admission-trace")]
+                #[cfg(feature = "ota-write-trace")]
                 trace::count(trace::Event::CommandDenied);
                 OtaReply::Rejected
             }
@@ -380,7 +380,7 @@ impl<M: Medium> Medium for SharedMedium<'_, M> {
     }
 
     fn erase(&mut self, offset: u32) -> Result<(), Error> {
-        #[cfg(feature = "ota-admission-trace")]
+        #[cfg(feature = "ota-write-trace")]
         trace::count(trace::Event::SlotErase);
         self.0
             .try_borrow_mut()
@@ -389,7 +389,7 @@ impl<M: Medium> Medium for SharedMedium<'_, M> {
     }
 
     fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Error> {
-        #[cfg(feature = "ota-admission-trace")]
+        #[cfg(feature = "ota-write-trace")]
         trace::count(trace::Event::SlotProgram);
         self.0
             .try_borrow_mut()
@@ -410,7 +410,7 @@ impl<M: boot_journal::Medium> boot_journal::Medium for SharedMedium<'_, M> {
     }
 
     fn erase(&mut self, offset: u32) -> Result<(), Error> {
-        #[cfg(feature = "ota-admission-trace")]
+        #[cfg(feature = "ota-write-trace")]
         trace::count(trace::Event::JournalErase);
         self.0
             .try_borrow_mut()
@@ -420,7 +420,7 @@ impl<M: boot_journal::Medium> boot_journal::Medium for SharedMedium<'_, M> {
     }
 
     fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Error> {
-        #[cfg(feature = "ota-admission-trace")]
+        #[cfg(feature = "ota-write-trace")]
         trace::count(trace::Event::JournalProgram);
         self.0
             .try_borrow_mut()
@@ -432,9 +432,10 @@ impl<M: boot_journal::Medium> boot_journal::Medium for SharedMedium<'_, M> {
 
 // Per-boot SWD counters. Count attempted mutations before borrowing NOR,
 // including failed calls. Neither production policy nor control flow reads them.
-#[cfg(feature = "ota-admission-trace")]
+#[cfg(feature = "ota-write-trace")]
 mod trace {
     use core::sync::atomic::{AtomicU32, Ordering};
+    #[cfg(feature = "ota-admission-trace")]
     use moteframe_ota::release::AdmissionError;
 
     #[derive(Debug, PartialEq, Eq)]
@@ -444,14 +445,22 @@ mod trace {
         SlotProgram,
         JournalErase,
         JournalProgram,
+        #[cfg(feature = "ota-admission-trace")]
         Prepared,
+        #[cfg(feature = "ota-admission-trace")]
         Signature,
+        #[cfg(feature = "ota-admission-trace")]
         Sequence,
+        #[cfg(feature = "ota-admission-trace")]
         Target,
+        #[cfg(feature = "ota-admission-trace")]
         Other,
+        #[cfg(feature = "ota-admission-trace")]
         ReplayAccepted,
+        #[cfg(feature = "ota-admission-trace")]
         ReplayDenied,
-        CommandDenied,
+        // Keep the SWD layout identical without the seven signed-only counters.
+        CommandDenied = 11,
     }
 
     const WORDS: usize = Event::CommandDenied as usize + 1;
@@ -463,6 +472,7 @@ mod trace {
         FR29_OTA_ADMISSION[event as usize].fetch_add(1, Ordering::Relaxed);
     }
 
+    #[cfg(feature = "ota-admission-trace")]
     pub(super) fn prepared(result: Result<(), AdmissionError>) -> Event {
         match result {
             Ok(()) => Event::Prepared,
@@ -490,4 +500,17 @@ fn admission_counters_distinguish_policy_failures_from_bad_signatures() {
     );
     assert_eq!(trace::prepared(Err(AdmissionError::Format)), Event::Other);
     assert_eq!(trace::prepared(Ok(())), Event::Prepared);
+}
+
+#[cfg(all(test, feature = "ota-write-trace"))]
+#[test]
+fn write_trace_preserves_the_swd_counter_layout() {
+    use trace::Event;
+    assert_eq!(Event::SlotErase as usize, 0);
+    assert_eq!(Event::SlotProgram as usize, 1);
+    assert_eq!(Event::JournalErase as usize, 2);
+    assert_eq!(Event::JournalProgram as usize, 3);
+    assert_eq!(Event::CommandDenied as usize, 11);
+    #[cfg(feature = "ota-admission-trace")]
+    assert_eq!(Event::ReplayDenied as usize, 10);
 }

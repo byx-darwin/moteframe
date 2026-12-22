@@ -1420,6 +1420,71 @@ v2 维护镜像采用由板号、运行时、当前槽和批准镜像摘要共�
 
 测完恢复 SDK v0.3.6。独立回读的 1 MiB Flash 与测试前备份逐字节一致，SHA-256 为 `072524958e690a560a70e50ef64ac6d3992aaa8c908ff240d7042cc0d577b5ed`，写保护回读为 `SR1=0x7C`、`SR2=0x02`。
 
+#### T3 pinned BA
+
+适用于 FR8029D DEV0.2、1 MiB NOR、预置摘要主从 B → 仅 GATT 应用 A。测试端使用[自动验收](../../../.agents/skills/embedded-bench-workflow/SKILL.md)与[离线复核](../../../.agents/skills/embedded-log-analysis/SKILL.md)。从仓库根先执行以下命令。变量指向独立的私有目录，历史记录只作数据输入。
+
+```sh
+python3 -B devices/scripts/bench_workflow.py "$ARCHIVE"
+swift -D BLE_OTA_TESTS -D BLE_OTA_FAULTS devices/scripts/ble_ota.swift
+swiftc -D BLE_OTA_FAULTS devices/scripts/ble_ota.swift -o "$LAB/client"
+```
+
+在本固件目录用锁定的 ARM release 构建监督器和 A 槽 GATT 镜像。台架按原向量和加载内容生成 221,184 B 测试载荷，保留原 ELF 和完整载荷的测试 ELF。B 通过 `FR29_OTA_AB_ELF` 固定后者，使用分配给测试板的 `FR29_OTA_DEVICE_ID`。两端 FreeRTOS 都增选 `ble-gatt-freertos`。预置摘要主从版沿用 1M 策略，239 B 表示 DATA 净载荷。
+
+```sh
+cargo build --locked --offline --release --target thumbv8m.main-none-eabi --bin fr8029d-boot --features boot-supervisor
+sh build-radio.sh --offline --features boot-slot-a,ble-gatt-dle
+# SLOT_A_ELF is the saved A image, before the B build replaces the same binary.
+export FR29_OTA_AB_ELF="$LAB/a.full.elf"
+python3 -B tools/pack_boot_v2.py bench-full-a "$SLOT_A_ELF" "$FR29_OTA_AB_ELF"
+python3 -B tools/pack_boot_v2.py ota-payload a "$FR29_OTA_AB_ELF" > "$LAB/a.bin"
+sh build-radio.sh --role dual --offline --features boot-slot-b,ble-gatt-dle,ota-write-trace
+```
+
+台架适配器由本机维护，使用 [OpenOCD 配置](tools/fr8029d_openocd.cfg)及已核对的备份、安装和恢复工具。接口为 `ADAPTER bare|freertos OP`，当前目录为新建的 0700 私有运行目录。按下表交付[离线复核器](../../scripts/bench_stage2.py)所需文件。执行前核实板号、工具摘要、已授权操作和独占状态。严禁把历史归档中的脚本直接作为适配器运行。
+
+| OP | 操作和记录 |
+| --- | --- |
+| prepare | 只读备份为 before.bin，before.log 留下两次空闲 NOR 状态和 VTOR。运行时子目录保存 profile.json、a/b 的 bin 和 ELF、candidate.bin。用 [v2 打包器](tools/pack_boot_v2.py)核对分区、启动向量、原 B 描述符及摘要，预先验证同一备份的恢复扇区。 |
+| install | 再对照设备全片并校验板端保护，写入临时镜像，记录 install.log。后续记录位于运行时子目录。 |
+| oversized、wrongSlot、early、flip、partial、stale | 每项先复位并确认 B 启动，写入主从请求，从 1 切到 3。Mac 用 `--pinned-ba OP` 带响应写入。依次注入超限 1 B、向量指向 B、4,500 B 提前结束、偏移 4,100 翻转一位、应答 4,500 B 后断开，以及刚复位时请求从 4,096 B 续传。 |
+| full | 在 stale 同一启动周期重新 BEGIN，从零上传，断连重连，从 65,536 B 续传。客户端丢弃首次 FINISH 成功回调，重连仅重发 FINISH，核对第 2 代待试启动。 |
+| confirm、reboot | 两次独立软件复位，核对第 4 代确认 A、VTOR 及回读内容。 |
+| restore | 即使安装或验收失败也恢复同一备份，记录 restore1.log。复位后重新采集 restore1-final.bin 和对应日志，核对全片与两字节保护。 |
+
+各次 OP 以操作名为文件名前缀。保存 `-mac.log`（含 CLIENT_EXIT）、`-pre.log`、`-post.log`、物理回读 `.bin` 和 `.log`，切换记录命名为 `switch-OP.log`。确认及独立复位还需 `-entry.log`，记录 SYSRESETREQ、VTOR、CFSR 和 HFSR。以 `FR29_OTA_ADMISSION` 的 12 个 u32 计数核对请求，前四项对应槽擦除、槽编程、启动日志擦除、启动日志编程，第 12 项为命令拒绝。仅测试构建启用，签名版另用 `ota-admission-trace`。
+
+在仓库根用 `python3 -B devices/scripts/bench_workflow.py "$ARCHIVE" live "$ADAPTER" "$WORK" "$RUNTIME" --allow-temporary-flash` 发起**已授权**的单轮验收。每轮选择 bare 或 freertos，输出重定向到 WORK 外。加 `--suite reset` 时，从干净的 SDK 基线重新安装，跳过四项坏包，仍从 partial 执行到 reboot 和恢复。任何安装或用例失败均先恢复并校验。进程被强退、断电或探针失联时，须独立核对板端恢复结果。
+
+**实测环境与夹具（2026-12-22）。** 私有记录 `t3-stage2-492b937-cISExb8V`，`492b937` 加本轮测试计数、打包器和 Mac 注入工具。Rust 1.100.1、FreeRTOS V11.2.0、上述 ARM release 配置。同一台 Mac 和 J-Link，SWD 记录按操作与 Mac 交叉核对。先只读复核 `3915277` 的签名升级归档，654 份保留文件校验通过，六组各 9 次拒绝、零新增擦写，六组均合法续写至 4,352 B。缺一次 SWD 采样的原尝试单列，采用完整重测。七次恢复均复核。54 次 Mac 通用错误不能用于推断具体 ATT 码。
+
+下表单位为 B。Flash 为原 ELF 的 PT_LOAD 文件载荷，静态 RAM 含 data 到 bss 末的对齐，各应用另留 256 B 诊断区。栈为链接预留，本轮未测运行水位。A 在原应用后补确定性测试数据至 216 KiB，摘要按线上传输内容计算。B 摘要为安装的应用载荷。
+
+| 运行时与槽 | Flash | 静态 RAM | MSP / BLE / idle | 载荷 SHA-256 |
+| --- | ---: | ---: | --- | --- |
+| 裸机 B | 125260 | 2564 | 30464 / — / — | `4aca063e3f039eaa4f31d866a837ffbf984492fa9188c4c35a7db26f4e3588bd` |
+| 裸机 A | 77688 | 2560 | 22272 / — / — | `f1f51d49f7cb65c089f69a4f2a49a6cbe3c98b2cdbba61095bfe0f351c947eb4` |
+| FreeRTOS B | 128332 | 2908 | 1792 / 29696 / 1024 | `d3873a875c002cdd88560396c27274e9110378b4f27397d97cd16cd7900b4c06` |
+| FreeRTOS A | 80928 | 2904 | 1792 / 16384 / 1024 | `ab98285f3311f205fefdbc77e312bb250ef4b89b0bbff5a2ba800c418dbd8004` |
+
+**分轮证据。** 裸机 run1 验完四项坏包和 partial 后，旧复核器把未擦区域与初始镜像比较，误报失败。已改为同轮前一快照，补回归后离线通过。run2 在复位后约 1.1 s 读到监督器向量 `0x20003200`，不计作启动确认。两次均中止后恢复 SDK。run2b 重跑 partial 至 reboot，复位后停 SWD 轮询 7 s，再核对应用向量与故障寄存器。三轮裸机的初始安装全片 SHA-256 同为 `e3373b18a106b5c2b9c6a2ea86f85d02aaa1dd02265863d018e88299022abe3f`。
+
+**两版 B→A。** FreeRTOS run3 安装全片 SHA-256 为 `637692afec4fc33f52d312f12ab589ccb9f3cd2c64b341472be2564760f6819f`。两版均在维护阶段执行以下用例。
+
+- 超限 1 B 在 BEGIN 被拒，错槽向量在首个 256 B 页被拒。两次槽及启动记录擦写计数都为零，整片未变。提前 FINISH 前已应答 4,500 B，槽擦除 2 次、页编程 17 次。单比特错误包写满槽后，实读只有偏移 4,100 的最低位与原载荷不同。两次 FINISH 均被拒，启动记录不变，下一次复位仍进 B。
+- 应答 4,500 B 后复位。旧 RESUME(4096) 被拒，计数无新增擦写，整片同复位前。重新 BEGIN，从零发至 65,725 B 主动断连，从 65,536 B 恢复，每次 DATA 最多 239 B。每版共写 927 个 DATA。客户端忽略首次成功回调，重连后只重发 FINISH。此处模拟应用丢失回调，不推断空口丢包。
+- 数据上传含一次断连重连，裸机 144.752 s、FreeRTOS 144.619 s。另计从首次 FINISH 到重试成功的 21.225 s、23.998 s。各为一个样本。两版满槽阶段计数均为槽擦除 54 次、槽编程 864 次、启动记录擦除 1 次、编程 2 次。
+- 两版都只新增第 2 代待试 A。首次启动后为第 4 代确认 A，独立 SYSRESETREQ 后仍是第 4 代，VTOR 均为 `0x10006000`，CFSR/HFSR 均为零。确认和复位后两份 1 MiB 逐字节相同。FlashEnv、配置 A/B 和旧 B 槽不变。本轮没有冷启动或射频 PHY 快照。十次预期拒绝均收到 Mac 通用错误，判据为板端计数、操作序列与实际回读。
+
+**恢复与复核。** 包括两次提前中止，共四次恢复 SDK v0.3.6。每轮重新复位后均独立回读 1,048,576 B，与同轮备份逐字节一致，SHA-256 为 `072524958e690a560a70e50ef64ac6d3992aaa8c908ff240d7042cc0d577b5ed`。恢复前基线和最终读数均为 SR1/SR2 = `0x7C/0x02`，掩码 `0xFF/0xFF`。保留 274 份文件，归档后重新校验并复跑，结论一致。以下命令只读，RUN 指向本轮归档根，ARCHIVE 指向历史六组归档。
+
+```sh
+python3 -B devices/scripts/bench_logs.py "$ARCHIVE"
+python3 -B devices/scripts/bench_stage2.py "$RUN/run2b" bare --suite reset --negatives-from "$RUN/run1" --archived
+python3 -B devices/scripts/bench_stage2.py "$RUN/run3" freertos --archived
+```
+
 #### OTA v2 满槽上传与 FINISH 重试实测（2026-11-30 至 12-01）
 
 同一台 Mac 将同一份 221,184 B（216 KiB）镜像上传至备用槽 B。测试固件来自 MR #2 的 `ef48b40`，覆盖裸机与 FreeRTOS 的短包、长包 Flash 构建。四组都扫到正确板号并连接。两种运行时的长包组各用一个错误板号试连，工具跳过设备，`BEGIN` 和数据写入次数均为零。四组均在应答进度到达约 66,000 B 后主动断连，再连接原板并从 65,536 B 续传。上传结束时，板端四组均回读到双向 LE 2M，两个长包组的链路层接收长度均协商并实测达到 251 B。

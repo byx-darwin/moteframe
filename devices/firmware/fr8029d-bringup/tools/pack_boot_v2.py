@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate an offline FR8029D layout-v2 image from a verified v1 backup."""
 import argparse
-from hashlib import sha256
+from hashlib import sha256, shake_256
 from pathlib import Path
 import struct
 import sys
@@ -48,6 +48,21 @@ def linked_payload(blob, bank):
             raise ValueError("Invalid SRAM initializer")
         payload.extend(blob[offset:offset + size])
     return bytes(payload)
+
+
+def full_slot_a_fixture(elf):
+    """Test-only ELF for pinning 216 KiB. Preserve the symbol ELF separately."""
+    payload = linked_payload(elf, SLOT_A)
+    length = SLOT_A[1] - SLOT_A[0]
+    # Preserve every loaded byte, including the SRAM initializer, then fill
+    # unused Flash deterministically. Never treat this wrapper as a debug ELF.
+    padded = payload + shake_256(payload).digest(length - len(payload))
+    start = FLASH_BASE + SLOT_A[0]
+    header = list(ELF_HEADER.unpack_from(elf))
+    header[5:7] = [ELF_HEADER.size, 0]
+    header[9:] = [PROGRAM.size, 1, 0, 0, 0]
+    load = PROGRAM.pack(1, ELF_HEADER.size + PROGRAM.size, start, start, length, length, 5, 4)
+    return ELF_HEADER.pack(*header) + load + padded
 
 
 def release_manifest(blob, compatibility_class, sequence):
@@ -124,6 +139,19 @@ def build_image(stock, supervisor_elf, confirmed_elf, trial_elf=None):
 
 
 def main():
+    if sys.argv[1:2] == ["bench-full-a"]:
+        parser = argparse.ArgumentParser(description="Prepare a pinned slot A test fixture only.")
+        parser.add_argument("elf", type=Path)
+        parser.add_argument("output", type=Path)
+        args = parser.parse_args(sys.argv[2:])
+        try:
+            fixture = full_slot_a_fixture(args.elf.read_bytes())
+            with args.output.open("xb") as output:
+                output.write(fixture)
+        except (OSError, ValueError) as error:
+            parser.exit(2, f"{error}\n")
+        return
+
     if sys.argv[1:2] == ["release-manifest"]:
         parser = argparse.ArgumentParser(description="Emit the signing body for a linked A/B OTA image.")
         parser.add_argument("elf", type=Path)
