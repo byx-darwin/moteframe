@@ -247,6 +247,19 @@ class BoundaryTests(unittest.TestCase):
         ]
         self.assertEqual(len(BOUNDARY.validate_tracked(unreviewed)), len(unreviewed))
 
+    def test_mh1902t_model_excludes_sdk_and_device_files(self):
+        chip = "devices/chips/megahunt/mh1902t/"
+        fw = "devices/firmware/mh1902t-bringup/"
+        self.assertEqual(BOUNDARY.validate_tracked([
+            chip + "src/lib.rs", chip + "src/peripherals.rs", chip + "tests/peripherals.rs",
+            fw + "src/main.rs", fw + "model.x", fw + "check_faults.py", fw + "reference.x",
+            fw + "src/reference.s", fw + "src/reference.rs", fw + "src/replay.rs", fw + "src/lib.rs",
+            fw + "src/replay_main.rs",
+        ]), [])
+        for path in ["sdk/driver.c", "target/model.elf", "boot.bin", "chip.pdf", "private.json"]:
+            for prefix in [chip, fw]:
+                self.assertTrue(BOUNDARY.validate_tracked([prefix + path]))
+
     def test_fr8026d_offline_source_excludes_private_evidence_and_images(self):
         self.assertEqual(BOUNDARY.validate_tracked([
             "devices/chips/freqchip/fr802x/fr8026d/src/lib.rs",

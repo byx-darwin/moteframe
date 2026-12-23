@@ -1,0 +1,70 @@
+.syntax unified
+.thumb
+.section .vectors,"a",%progbits
+.global ReferenceVectors
+ReferenceVectors:
+.word __stack_top, Reset, Unexpected, HardFault
+.word Unexpected, Unexpected, Unexpected, 0, 0, 0, 0
+.word Svc, Unexpected, 0, PendSv, SysTick
+/* External slots 0..32. USB DMA (2) is reserved in the SDK assembly but
+   named in the header. Keep a fault handler even for unused IRQ slots. */
+.rept 9
+.word Unexpected
+.endr
+.word Timer0
+.rept 23
+.word Unexpected
+.endr
+
+.section .text.Reset,"ax",%progbits
+.global Reset
+.thumb_func
+Reset:
+    cpsid i
+    ldr r0, =__stack_top
+    msr msp, r0
+    movs r2, #0
+    msr control, r2
+    isb
+    msr basepri, r2
+    ldr r0, =0xe000e010
+    str r2, [r0]
+    ldr r0, =0xe000e180
+    mvns r1, r2
+    str r1, [r0]
+    str r1, [r0, #4]
+    ldr r0, =0xe000e280
+    str r1, [r0]
+    str r1, [r0, #4]
+    ldr r0, =0xe000ed04
+    ldr r1, =0x0a000000
+    str r1, [r0]
+    ldr r0, =0xe000ed10
+    str r2, [r0]
+    ldr r0, =0xe000ed08
+    ldr r1, =ReferenceVectors
+    str r1, [r0]
+    dsb
+    isb
+    cpsie f
+    ldr r0, =__data_load
+    ldr r1, =__data_start
+    ldr r2, =__data_end
+1:
+    cmp r1, r2
+    bhs 2f
+    ldr r3, [r0], #4
+    str r3, [r1], #4
+    b 1b
+2:
+    ldr r0, =__bss_start
+    ldr r1, =__bss_end
+    movs r2, #0
+3:
+    cmp r0, r1
+    bhs 4f
+    str r2, [r0], #4
+    b 3b
+4:
+    bl reference_main
+    b Unexpected

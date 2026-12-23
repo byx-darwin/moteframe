@@ -1,0 +1,298 @@
+//! MH1902T APB transactions. The firmware owns MMIO and interrupt exclusion.
+//! Clock counts come from SYSCTRL after ROM handoff. Never retune a live PLL.
+use crate::systick_reload;
+
+/// GPIO register banks, independent of bonding and board routing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Port {
+    /// PA.
+    A,
+    /// PB.
+    B,
+    /// PC.
+    C,
+    /// PD.
+    D,
+}
+
+/// The closed set of registers used by the reference profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Register {
+    /// HCLK cycles per millisecond.
+    CoreCount,
+    /// PCLK cycles per millisecond.
+    BusCount,
+    /// APB clock gates.
+    Gate,
+    /// APB reset pulses, write only.
+    Reset,
+    /// Two bits per pin.
+    Alt(Port),
+    /// GPIO data.
+    Data(Port),
+    /// Atomic set/reset.
+    SetReset(Port),
+    /// Active-low output enable.
+    Direction(Port),
+    /// Pull-up enable.
+    Pull(Port),
+    /// UART0 data or DLL when DLAB is set.
+    UartData,
+    /// UART0 IER or DLH when DLAB is set.
+    UartHigh,
+    /// UART0 line control.
+    Line,
+    /// UART0 line status.
+    Status,
+    /// TIMM0 channel 0 period.
+    Load,
+    /// TIMM0 channel 0 control.
+    Control,
+    /// Read to acknowledge TIMM0 channel 0.
+    Eoi,
+    /// Masked interrupt status.
+    Pending,
+}
+
+impl Register {
+    /// Word-aligned MH1902T address. Never use this map on the MPS2 board.
+    #[must_use]
+    pub const fn address(self) -> u32 {
+        match self {
+            Self::CoreCount => 0x4001_f02c,
+            Self::BusCount => 0x4001_f030,
+            Self::Gate => 0x4001_f004,
+            Self::Reset => 0x4001_f00c,
+            Self::Alt(p) => 0x4001_d180 + 4 * p as u32,
+            Self::Data(p) => 0x4001_d000 + 16 * p as u32,
+            Self::SetReset(p) => 0x4001_d004 + 16 * p as u32,
+            Self::Direction(p) => 0x4001_d008 + 16 * p as u32,
+            Self::Pull(p) => 0x4001_d00c + 16 * p as u32,
+            Self::UartData => 0x4001_6000,
+            Self::UartHigh => 0x4001_6004,
+            Self::Line => 0x4001_600c,
+            Self::Status => 0x4001_6014,
+            Self::Load => 0x4001_3000,
+            Self::Control => 0x4001_3008,
+            Self::Eoi => 0x4001_300c,
+            Self::Pending => 0x4001_3010,
+        }
+    }
+}
+
+/// Peripheral backend. Read-modify-write operations require exclusive ownership.
+pub trait Registers {
+    /// Perform one 32-bit read.
+    fn read(&mut self, register: Register) -> u32;
+    /// Perform one 32-bit write.
+    fn write(&mut self, register: Register, value: u32);
+}
+
+/// Failures are terminal for the current transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// Inconsistent or unsupported ROM clock counters.
+    Clock,
+    /// UART divider cannot achieve 115200 within 3%.
+    Baud,
+    /// Peripheral register did not retain its configuration.
+    Readback,
+    /// GPIO number outside the bank.
+    InvalidPin,
+    /// Transmitter never became idle. No byte written.
+    TxTimeout,
+    /// Byte submitted, completion unknown. Do not retry automatically.
+    TxUncertain,
+    /// Receiver signalled a line or FIFO error.
+    RxLine,
+}
+
+/// Validated clock-derived values for the current boot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clocks {
+    core: u32,
+    bus_ms: u32,
+    reload: u32,
+}
+impl Clocks {
+    /// Effective core frequency in Hz.
+    #[must_use]
+    pub const fn core_hz(self) -> u32 {
+        self.core
+    }
+    /// `SysTick` LOAD for a 1 kHz tick.
+    #[must_use]
+    pub const fn reload(self) -> u32 {
+        self.reload
+    }
+}
+
+use Register as R;
+
+fn update(io: &mut impl Registers, r: R, mask: u32, bits: u32) -> Result<(), Error> {
+    let value = (io.read(r) & !mask) | bits;
+    io.write(r, value);
+    if io.read(r) & mask != bits {
+        return Err(Error::Readback);
+    }
+    Ok(())
+}
+
+/// Start GPIO, UART0 on PA0/PA1 (115200 8N1) and TIMM0 with interrupts masked.
+/// Caller owns those pins and the entire timer block during its reset.
+/// # Errors
+/// Reject unusable clock counters before touching gates and stop on readback failure.
+pub fn initialize(io: &mut impl Registers) -> Result<Clocks, Error> {
+    const GATES: u32 = (1 << 21) | (1 << 20) | 1;
+    let h = io.read(R::CoreCount);
+    let p = io.read(R::BusCount);
+    if !(1..=144_000).contains(&h)
+        || p == 0
+        || p > h
+        || io.read(R::CoreCount) != h
+        || io.read(R::BusCount) != p
+    {
+        return Err(Error::Clock);
+    }
+    let core = h * 1000;
+    let reload = systick_reload(core, 1000).ok_or(Error::Clock)?;
+    let bus = p * 1000;
+    let divisor = (bus / 16 + 57_600) / 115_200;
+    let nominal = 16 * 115_200 * divisor;
+    if divisor == 0 || bus.abs_diff(nominal) > nominal / 100 * 3 {
+        return Err(Error::Baud);
+    }
+    let clocks = Clocks {
+        core,
+        bus_ms: p,
+        reload,
+    };
+    update(io, R::Gate, GATES, GATES)?;
+    // Leave GPIO and unrelated APB peripherals out of the write-only reset.
+    io.write(R::Reset, (1 << 21) | 1);
+    io.write(R::Line, 0x80);
+    if io.read(R::Line) & 0x80 == 0 {
+        return Err(Error::Readback);
+    }
+    io.write(R::UartData, divisor & 255);
+    io.write(R::UartHigh, divisor >> 8);
+    let ok =
+        io.read(R::UartData) & 255 == divisor & 255 && io.read(R::UartHigh) & 255 == divisor >> 8;
+    io.write(R::Line, 3);
+    if !ok || io.read(R::Line) & 255 != 3 {
+        return Err(Error::Readback);
+    }
+    update(io, R::Alt(Port::A), 0xf, 0)?;
+    Ok(clocks)
+}
+
+/// Poll TEMT at most `budget` times per phase. Never retry after submitting a byte.
+/// # Errors
+/// Distinguishes a busy transmitter before submission from an uncertain completion.
+pub fn send(io: &mut impl Registers, byte: u8, budget: u32) -> Result<(), Error> {
+    if !(0..budget).any(|_| io.read(R::Status) & 0x40 != 0) {
+        return Err(Error::TxTimeout);
+    }
+    io.write(R::UartData, u32::from(byte));
+    if !(0..budget).any(|_| io.read(R::Status) & 0x40 != 0) {
+        return Err(Error::TxUncertain);
+    }
+    Ok(())
+}
+
+/// Nonblocking UART0 input, with no implicit echo.
+/// # Errors
+/// Reports overrun, parity, framing, break and receive FIFO errors.
+pub fn receive(io: &mut impl Registers) -> Result<Option<u8>, Error> {
+    let status = io.read(R::Status);
+    if status & 0x9e != 0 {
+        return Err(Error::RxLine);
+    }
+    Ok((status & 1 != 0).then(|| io.read(R::UartData).to_le_bytes()[0]))
+}
+
+/// TIMM0 channel 0 uses external interrupt 9.
+pub const TIMER_IRQ: u32 = 9;
+
+/// Start the 100 ms periodic interrupt. The caller owns the NVIC line.
+/// # Errors
+/// Returns a readback error if the period or mode does not latch.
+pub fn start_timer(io: &mut impl Registers, clocks: Clocks) -> Result<(), Error> {
+    let count = clocks.bus_ms * 100;
+    io.write(R::Control, 0);
+    io.read(R::Eoi);
+    io.write(R::Load, count);
+    if io.read(R::Load) != count {
+        return Err(Error::Readback);
+    }
+    io.write(R::Control, 3);
+    if io.read(R::Control) & 0x3f != 3 {
+        io.write(R::Control, 0);
+        return Err(Error::Readback);
+    }
+    Ok(())
+}
+
+/// Read EOI once. Spurious or stuck interrupts must not count as events.
+pub fn ack_timer(io: &mut impl Registers) -> bool {
+    if io.read(R::Pending) & 1 == 0 {
+        return false;
+    }
+    io.read(R::Eoi);
+    (0..8).any(|_| io.read(R::Pending) & 1 == 0)
+}
+
+fn bit(pin: u8) -> Result<u32, Error> {
+    if pin >= 16 {
+        return Err(Error::InvalidPin);
+    }
+    Ok(1 << pin)
+}
+fn gpio_mode(io: &mut impl Registers, port: Port, pin: u8) -> Result<(), Error> {
+    update(io, R::Alt(port), 3 << (2 * pin), 1 << (2 * pin))
+}
+/// Configure an owned GPIO for input, optionally with pull-up.
+/// # Errors
+/// Rejects invalid pins or failed register updates.
+pub fn gpio_input(
+    io: &mut impl Registers,
+    port: Port,
+    pin: u8,
+    pull_up: bool,
+) -> Result<(), Error> {
+    let b = bit(pin)?;
+    update(io, R::Direction(port), b, b)?;
+    update(io, R::Pull(port), b, if pull_up { b } else { 0 })?;
+    gpio_mode(io, port, pin)
+}
+
+/// Configure an owned GPIO for push-pull output with an initial level.
+/// # Errors
+/// Rejects invalid pins or failed register updates.
+pub fn gpio_output(io: &mut impl Registers, port: Port, pin: u8, high: bool) -> Result<(), Error> {
+    let b = bit(pin)?;
+    update(io, R::Direction(port), b, b)?;
+    gpio_write(io, port, pin, high)?;
+    update(io, R::Pull(port), b, 0)?;
+    gpio_mode(io, port, pin)?;
+    update(io, R::Direction(port), b, 0)
+}
+
+/// Set an owned output through the atomic set/reset register.
+/// # Errors
+/// Rejects a pin outside the bank.
+pub fn gpio_write(io: &mut impl Registers, port: Port, pin: u8, high: bool) -> Result<(), Error> {
+    let b = bit(pin)?;
+    io.write(R::SetReset(port), if high { b } else { b << 16 });
+    Ok(())
+}
+
+/// Sample an owned pin.
+/// # Errors
+/// Rejects a pin outside the bank.
+pub fn gpio_read(io: &mut impl Registers, port: Port, pin: u8) -> Result<bool, Error> {
+    let b = bit(pin)?;
+    // IODR[31:16] samples the pads. IODR[15:0] is the output latch.
+    Ok((io.read(R::Data(port)) >> 16) & b != 0)
+}

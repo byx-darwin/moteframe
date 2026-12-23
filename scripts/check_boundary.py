@@ -122,6 +122,30 @@ DEVICE_ARTIFACT_DIRS = {
     "captures", "dumps", "stock", "secrets", "backups",
 }
 DEVICE_TOP_LEVEL = {
+    "devices/chips/megahunt/mh1902t/Cargo.toml",
+    "devices/chips/megahunt/mh1902t/src/lib.rs",
+    "devices/chips/megahunt/mh1902t/src/peripherals.rs",
+    "devices/chips/megahunt/mh1902t/tests/peripherals.rs",
+    "devices/chips/megahunt/mh1902t/tests/resources.rs",
+    "devices/firmware/mh1902t-bringup/Cargo.lock",
+    "devices/firmware/mh1902t-bringup/Cargo.toml",
+    "devices/firmware/mh1902t-bringup/README.md",
+    "devices/firmware/mh1902t-bringup/build.rs",
+    "devices/firmware/mh1902t-bringup/check.py",
+    "devices/firmware/mh1902t-bringup/check_faults.py",
+    "devices/firmware/mh1902t-bringup/model.x",
+    "devices/firmware/mh1902t-bringup/reference.x",
+    "devices/firmware/mh1902t-bringup/src/lib.rs",
+    "devices/firmware/mh1902t-bringup/src/reference.rs",
+    "devices/firmware/mh1902t-bringup/src/reference.s",
+    "devices/firmware/mh1902t-bringup/src/replay.rs",
+    "devices/firmware/mh1902t-bringup/src/replay_main.rs",
+    "devices/firmware/mh1902t-bringup/src/main.rs",
+    "devices/firmware/mh1902t-bringup/src/reset.s",
+    "devices/firmware/mh1902t-bringup/freertos/FreeRTOSConfig.h",
+    "devices/firmware/mh1902t-bringup/freertos/heartbeat.c",
+    "devices/firmware/mh1902t-bringup/freertos/freestanding/stdlib.h",
+    "devices/firmware/mh1902t-bringup/freertos/freestanding/string.h",
     "devices/chips/freqchip/fr802x/common/src/radio/central_exchange_tests.rs",
     "devices/chips/freqchip/fr802x/common/src/radio/connection.rs",
     "devices/chips/freqchip/fr802x/common/src/radio/connection/central.rs",
@@ -253,7 +277,7 @@ DEVICE_SOURCE_SUFFIXES = {
     ".rs", ".toml", ".lock", ".s", ".py", ".c", ".h", ".md", ".json", ".tcl",
     ".x", ".cfg", ".mjs", ".html", ".txt", ".css", ".ld", ".js", ".sh",
 }
-DEVICE_BUILD_DIRS = {"devices/target"} | {f"devices/firmware/{name}/target" for name in DEVICE_FIRMWARE}
+DEVICE_BUILD_DIRS = {"devices/target", "devices/firmware/mh1902t-bringup/target"} | {f"devices/firmware/{name}/target" for name in DEVICE_FIRMWARE}
 
 
 def contained(path, root):

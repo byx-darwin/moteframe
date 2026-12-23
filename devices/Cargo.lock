@@ -693,6 +693,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mh1902t-chip"
+version = "0.1.0"
+
+[[package]]
 name = "moteframe-bd1866"
 version = "0.1.0"
 dependencies = [

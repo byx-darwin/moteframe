@@ -2,6 +2,8 @@
 
 MoteFrame 的目标是让同一套采集、配置保存和 BLE 应用可以适配不同厂商的主控。产品固件选择运行方式和功能，开发板描述实际接线，芯片后端提供硬件操作。FR8029D 已按下图装配 MIC1、QSPI 和射频驱动。
 
+兆讯 [MH1902T](../../devices/firmware/mh1902t-bringup/README.md) 在 `devices/chips/megahunt/` 下维护封装、资源约束和寄存器事务。无蓝牙固件负责启动、寄存器访问和裸机或 FreeRTOS 调度。SDK 参考布局只做链接检查，QEMU 用独立的外设模型回放。实际板级目录待封装与原理图确认后再建。
+
 FR8029DP 的新增工作按显示平台和 BLE 主模式分别规划，见 [FR8029DP 显示平台开发方案](fr8029dp-display-platform.md)。
 
 ```mermaid

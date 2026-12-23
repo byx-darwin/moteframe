@@ -1,0 +1,259 @@
+//! MH1902T ROM handoff reference. No board-specific LED or product pin assumption.
+#![cfg_attr(not(feature = "sdk-replay"), no_std, no_main)]
+
+use core::{
+    arch::{asm, global_asm},
+    panic::PanicInfo,
+    sync::atomic::{AtomicU32, Ordering::Relaxed},
+};
+use mh1902t_chip::peripherals::{self as hw, Register, Registers};
+
+#[cfg(feature = "sdk-replay")]
+#[path = "replay.rs"]
+mod replay;
+#[cfg(feature = "sdk-replay")]
+use replay::Bus;
+
+#[cfg(not(feature = "sdk-replay"))]
+struct Bus;
+#[cfg(not(feature = "sdk-replay"))]
+impl Registers for Bus {
+    fn read(&mut self, r: Register) -> u32 {
+        // SAFETY: the closed register enum supplies aligned MH1902T addresses.
+        unsafe { (r.address() as *const u32).read_volatile() }
+    }
+    fn write(&mut self, r: Register, v: u32) {
+        // SAFETY: startup owns configuration, task owns UART, ISR alone reads EOI.
+        unsafe {
+            (r.address() as *mut u32).write_volatile(v);
+        }
+    }
+}
+
+// SAFETY: reference.x binds the initial MSP, 49 vectors and RAM initialization.
+global_asm!(include_str!("reference.s"));
+#[unsafe(no_mangle)]
+static INITIALIZED: AtomicU32 = AtomicU32::new(0x1902_0001);
+#[unsafe(no_mangle)]
+static TIMER_EVENTS: AtomicU32 = AtomicU32::new(0);
+#[unsafe(no_mangle)]
+static DIAGNOSTIC: AtomicU32 = AtomicU32::new(0);
+static UNOBSERVED: AtomicU32 = AtomicU32::new(0);
+static CORE: AtomicU32 = AtomicU32::new(0);
+#[cfg(not(feature = "freertos"))]
+static TICKS: AtomicU32 = AtomicU32::new(0);
+
+fn fail(code: u32) -> ! {
+    // SAFETY: stop dispatching interrupts before publishing the terminal error.
+    unsafe {
+        asm!("cpsid i", options(nostack));
+    }
+    DIAGNOSTIC.store(code, Relaxed);
+    #[cfg(feature = "sdk-replay")]
+    replay::exit(code);
+    #[cfg(not(feature = "sdk-replay"))]
+    loop {
+        // SAFETY: terminal path, never resumes peripheral operations.
+        unsafe {
+            asm!("wfi", options(nostack));
+        }
+    }
+}
+#[panic_handler]
+fn panic(_: &PanicInfo<'_>) -> ! {
+    fail(1)
+}
+#[unsafe(no_mangle)]
+extern "C" fn Unexpected() -> ! {
+    fail(2)
+}
+#[unsafe(no_mangle)]
+extern "C" fn HardFault() -> ! {
+    fail(3)
+}
+#[cfg(feature = "freertos")]
+#[unsafe(no_mangle)]
+extern "C" fn KernelAssert() -> ! {
+    fail(4)
+}
+#[cfg(feature = "freertos")]
+#[unsafe(no_mangle)]
+extern "C" fn SchedulerError() -> ! {
+    fail(5)
+}
+#[cfg(feature = "freertos")]
+#[unsafe(no_mangle)]
+extern "C" fn StackOverflow() -> ! {
+    fail(6)
+}
+#[cfg(feature = "freertos")]
+#[unsafe(no_mangle)]
+extern "C" fn mh_core_clock_hz() -> u32 {
+    CORE.load(Relaxed)
+}
+#[cfg(not(feature = "freertos"))]
+#[unsafe(no_mangle)]
+extern "C" fn Svc() -> ! {
+    fail(2)
+}
+#[cfg(not(feature = "freertos"))]
+#[unsafe(no_mangle)]
+extern "C" fn PendSv() -> ! {
+    fail(2)
+}
+#[cfg(not(feature = "freertos"))]
+#[unsafe(no_mangle)]
+extern "C" fn SysTick() {
+    TICKS.fetch_add(1, Relaxed);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn Timer0() {
+    if !hw::ack_timer(&mut Bus) {
+        fail(7);
+    }
+    TIMER_EVENTS.fetch_add(1, Relaxed);
+    // TIMM0 remains live even if the core tick or heartbeat task stalls.
+    if UNOBSERVED.fetch_add(1, Relaxed) >= 5 {
+        fail(22);
+    }
+}
+
+fn enable_irq() {
+    // SAFETY: privileged reset code owns NVIC with PRIMASK set. IRQ9 uses
+    // priority 12/15 and makes no kernel calls. Leave other lines disabled.
+    unsafe {
+        let mask = 1u32 << hw::TIMER_IRQ;
+        (0xe000_ed0c as *mut u32).write_volatile(0x05fa_0000);
+        (0xe000_e409 as *mut u8).write_volatile(0xc0);
+        (0xe000_e280 as *mut u32).write_volatile(mask);
+        (0xe000_e100 as *mut u32).write_volatile(mask);
+        asm!("dsb", "isb", options(nostack));
+        if (0xe000_e100 as *const u32).read_volatile() & mask == 0
+            || (0xe000_e409 as *const u8).read_volatile() != 0xc0
+        {
+            fail(8);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn reference_main() -> ! {
+    if INITIALIZED.swap(0, Relaxed) != 0x1902_0001 {
+        fail(9);
+    }
+    if TIMER_EVENTS.load(Relaxed) != 0 || CORE.load(Relaxed) != 0 {
+        fail(10);
+    }
+    // SAFETY: read-only check of VTOR and SCR after the handoff barriers.
+    unsafe {
+        if (0xe000_ed08 as *const u32).read_volatile() != 0x0100_1000
+            || (0xe000_ed10 as *const u32).read_volatile() & 6 != 0
+        {
+            fail(11);
+        }
+    }
+    let clocks = match hw::initialize(&mut Bus) {
+        Ok(c) => c,
+        Err(hw::Error::Clock) => fail(12),
+        Err(hw::Error::Baud) => fail(13),
+        Err(_) => fail(14),
+    };
+    CORE.store(clocks.core_hz(), Relaxed);
+    enable_irq();
+    if hw::start_timer(&mut Bus, clocks).is_err() {
+        fail(15);
+    }
+    #[cfg(feature = "freertos")]
+    // SAFETY: interrupts remain masked, port owns SysTick and unmasks on first task.
+    unsafe {
+        mh1902t_bringup::start_scheduler()
+    }
+    #[cfg(not(feature = "freertos"))]
+    {
+        // SAFETY: bare-metal owns SysTick and the core vectors.
+        unsafe {
+            (0xe000_e014 as *mut u32).write_volatile(clocks.reload());
+            (0xe000_e018 as *mut u32).write_volatile(0);
+            (0xe000_e010 as *mut u32).write_volatile(7);
+            asm!("cpsie i", "isb", options(nostack));
+        }
+        heartbeat(core::ptr::null_mut())
+    }
+}
+
+fn ticks() -> u32 {
+    #[cfg(feature = "freertos")]
+    // SAFETY: task context only, 32-bit tick.
+    unsafe {
+        mh1902t_bringup::xTaskGetTickCount()
+    }
+    #[cfg(not(feature = "freertos"))]
+    TICKS.load(Relaxed)
+}
+
+fn wait() {
+    let start = ticks();
+    #[cfg(feature = "freertos")]
+    // SAFETY: heartbeat is the only application task and owns no lock.
+    unsafe {
+        mh1902t_bringup::vTaskDelay(100);
+    }
+    #[cfg(not(feature = "freertos"))]
+    while ticks().wrapping_sub(start) < 100 {
+        mh1902t_bringup::wait_for_interrupt();
+    }
+    if !(100..=101).contains(&ticks().wrapping_sub(start)) {
+        fail(16);
+    }
+}
+
+#[unsafe(no_mangle)]
+static RX_COUNT: AtomicU32 = AtomicU32::new(0);
+
+#[unsafe(no_mangle)]
+extern "C" fn heartbeat(_: *mut core::ffi::c_void) -> ! {
+    #[cfg(not(feature = "sdk-replay"))]
+    loop {
+        observe_three_beats();
+    }
+    #[cfg(feature = "sdk-replay")]
+    {
+        observe_three_beats();
+        replay::done();
+    }
+}
+
+fn observe_three_beats() {
+    let first = TIMER_EVENTS.load(Relaxed);
+    for _ in 0..3 {
+        // SAFETY: periodic SysTick, neither runtime uses COUNTFLAG.
+        unsafe {
+            if (0xe000_e010 as *const u32).read_volatile() & 7 != 7
+                || (0xe000_e014 as *const u32).read_volatile() != CORE.load(Relaxed) / 1000 - 1
+            {
+                fail(17);
+            }
+        }
+        #[cfg(feature = "sdk-replay")]
+        replay::before_wait();
+        wait();
+        UNOBSERVED.store(0, Relaxed);
+        match hw::receive(&mut Bus) {
+            Ok(Some(_)) => {
+                RX_COUNT.fetch_add(1, Relaxed);
+            }
+            Ok(None) => {}
+            Err(_) => fail(18),
+        }
+        match hw::send(&mut Bus, b'.', 16_384) {
+            Ok(()) => {}
+            Err(hw::Error::TxUncertain) => fail(23),
+            Err(_) => fail(19),
+        }
+    }
+    let events = TIMER_EVENTS.load(Relaxed).wrapping_sub(first);
+    if !(2..=4).contains(&events) || (cfg!(feature = "sdk-replay") && events != 3) {
+        fail(20);
+    }
+}

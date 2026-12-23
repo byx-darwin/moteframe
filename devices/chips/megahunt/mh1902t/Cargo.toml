@@ -1,0 +1,11 @@
+[package]
+name = "mh1902t-chip"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "MH1902T package and pin planning without hardware access"
+
+[lints]
+workspace = true

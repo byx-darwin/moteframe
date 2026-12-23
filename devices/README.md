@@ -1,5 +1,7 @@
 # 设备工程
 
+[兆讯 MH1902T 无蓝牙适配](firmware/mh1902t-bringup/README.md)提供 QFN68 / QFN88 引脚冲突检查、GPIO、UART0 和 TIMM0。裸机与 FreeRTOS 均可链接 SDK 参考布局，并用独立 QEMU 镜像回放启动与中断。实际板型尚未验证。
+
 本目录包含 FR8029D 的 Rust 源码、板级适配和测试，以及 [FR8026D QFN32 的离线移植与构建入口](firmware/fr8026d-bringup/README.md)。FR8029D 固件直接引用仓库根目录的 MoteFrame crates，并使用独立的 Cargo 入口，目标为 Cortex-M33（`thumbv8m.main-none-eabi`）。[FR8029D 板级说明](firmware/fr8029d-bringup/README.md)
 
 设备工作区包含可复用的 BLE 控制器接口 `ble-controller`、Host 适配 `ble-host-trouble`，以及 FR8029D 的芯片驱动和 EVB 板级配置。FreeRTOS 的静态任务和通知桥接由各固件通过 C 头文件接入。[多厂商硬件适配架构](../docs/architecture/hardware-support.md)

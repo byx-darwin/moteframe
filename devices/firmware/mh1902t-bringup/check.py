@@ -1,0 +1,253 @@
+"""Offline MH1902T checks. Execute only the model and explicit APB replay."""
+
+import hashlib
+import json
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parent
+TARGET = "thumbv7m-none-eabi"
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def cargo(action, *args, reject=None):
+    result = subprocess.run(
+        ["cargo", action, "--manifest-path", str(ROOT / "Cargo.toml"), "--frozen",
+         "--target", TARGET, *([] if action == "tree" else ["--release"]), *args],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+    if reject:
+        require(result.returncode and reject in result.stderr,
+                f"Missing guard: {reject}\n{result.stderr}")
+    else:
+        require(result.returncode == 0, result.stderr)
+    return result.stdout
+
+
+RAM = 0x20000000
+RAM_END = RAM + 64 * 1024
+MIN_MSP = 2048
+
+
+def read_symbols(data, sections):
+    """Resolve values, sizes and defining sections from the unstripped ELF32."""
+    symbols = {}
+    for section in sections:
+        if section[1] != 2:  # SHT_SYMTAB
+            continue
+        offset, size, link, _, _, step = section[4:]
+        require(step == 16 and size % step == 0, "Invalid ELF32 symbol table")
+        strings = sections[link]
+        names = data[strings[4]:strings[4] + strings[5]]
+        for pos in range(offset, offset + size, step):
+            index, value, length, _, _, number = struct.unpack_from("<IIIBBH", data, pos)
+            if index and number:
+                name = names[index:names.index(b"\0", index)].decode()
+                symbols[name] = (value, length, number)
+    return symbols
+
+
+def tables(data):
+    require(data[:6] == b"\x7fELF\x01\x01" and struct.unpack_from("<H", data, 18)[0] == 40,
+            "Expected ARM little-endian ELF32")
+    entry, _, table = struct.unpack_from("<III", data, 24)
+    stride, count = struct.unpack_from("<HH", data, 46)
+    sections = [struct.unpack_from("<10I", data, table + i * stride) for i in range(count)]
+    symbols = read_symbols(data, sections)
+    return entry, sections, symbols
+
+
+def check_image(image, freertos=False, *, reference=False):
+    data = image.read_bytes()
+    entry, sections, symbols = tables(data)
+    base_address = 0x01001000 if reference else 0
+    vector_count = 49 if reference else 16
+    require({"__stack_top", "__stack_bottom", "INITIALIZED", "Reset"} <= symbols.keys(),
+            "Missing model symbols")
+    top = symbols["__stack_top"][0]
+    bottom = symbols["__stack_bottom"][0]
+    msp = top - bottom
+    require(RAM <= bottom < top == RAM_END and bottom % 8 == 0 and msp >= MIN_MSP,
+            f"Invalid MSP bounds or insufficient reserve ({msp} B)")
+    load, end = 0, RAM
+    vectors = None
+    for section in sections:
+        _, kind, flags, addr, offset, size = section[:6]
+        if not flags & 2 or not size:
+            continue
+        if addr == base_address:
+            vectors = struct.unpack_from(f"<{vector_count}I", data, offset)
+            require(size == 4 * vector_count and vectors[:2] == (top, entry) and entry == symbols["Reset"][0]
+                    and all(vectors[i] & 1 for i in (1, 3, 11, 14, 15)),
+                    "Invalid exception vectors")
+            if reference:
+                for slot, handler in [(2, "Unexpected"), (3, "HardFault"), (11, "Svc"),
+                                      (14, "PendSv"), (15, "SysTick")]:
+                    require(handler in symbols and vectors[slot] == symbols[handler][0], f"Wrong vector: {handler}")
+                for irq in range(33):
+                    handler = "Timer0" if irq == 9 else "Unexpected"
+                    require(handler in symbols and vectors[irq + 16] == symbols[handler][0]
+                            and vectors[irq + 16] & 1,
+                            f"Wrong external IRQ {irq}")
+        if addr >= RAM:
+            end = max(end, addr + size)
+        if kind != 8:  # SHT_NOBITS has no load bytes
+            load += size
+    require(vectors and end <= bottom, "Missing vectors or static RAM overlaps MSP")
+    tasks = []
+    for name in ("idle_stack", "heartbeat_stack"):
+        require((name in symbols) == freertos, f"Unexpected stack layout for {name}")
+        if freertos:
+            start, size, number = symbols[name]
+            require(sections[number][1] == 8 and RAM <= start < start + size <= end
+                    and start % 8 == 0 and size >= 1024, f"Invalid {name} reserve")
+            tasks.append((start, start + size))
+    tasks.sort()
+    require(not tasks or tasks[0][1] <= tasks[1][0], "Overlapping task stacks")
+
+    address, length, number = symbols["INITIALIZED"]
+    _, kind, _, base, offset, size = sections[number][:6]
+    require(kind == 1 and RAM <= base <= address and length == 4 and address + 4 <= base + size,
+            "Missing initialized data probe")
+    cookie = offset + address - base
+    require(struct.unpack_from("<I", data, cookie)[0] == 0x19020001, "Unexpected startup cookie")
+    print(f"{image.name}: load={load} B static={end - RAM} B MSP={msp} B"
+          f" task stacks={sum(b - a for a, b in tasks)} B sha256={hashlib.sha256(data).hexdigest()}")
+    broken = bytearray(data)
+    broken[cookie] ^= 1
+    return broken
+
+
+def simulate(image, *extra):
+    result = subprocess.run(
+        ["qemu-system-arm", "-M", "mps2-an385", "-nographic", "-monitor", "none",
+         "-serial", "none", "-no-reboot", "-icount", "shift=0,align=off,sleep=off", "-semihosting", "-kernel", str(image), *extra],
+        capture_output=True, timeout=15, check=False,
+    )
+    return result.returncode, (result.stdout + result.stderr).decode(errors="replace").splitlines()
+
+
+def require_init_rejection(result):
+    status, lines = result
+    require(status == 1 and lines == ["FAIL INIT_DATA_ERROR"],
+            f"Expected only INIT_DATA_ERROR, got {status}, {lines}")
+
+
+BINARIES = {"offline-model": "mh1902t-model", "sdk-reference": "mh1902t-reference",
+            "sdk-replay": "mh1902t-replay"}
+
+
+def build(profile, freertos):
+    binary = BINARIES[profile]
+    features = ["--features", profile + (",freertos" if freertos else "")]
+    tree = cargo("tree", *features, "--edges", "normal", "--prefix", "none", "--format", "{p}")
+    require([line.split()[0] for line in tree.splitlines()] ==
+            ["mh1902t-bringup", "mh1902t-chip"], "Unexpected dependency graph: " + tree)
+    cargo("clippy", *features, "--", "-D", "warnings")
+    output = cargo("build", *features, "--message-format=json-render-diagnostics")
+    images = [item["executable"] for item in map(json.loads, output.splitlines())
+              if item.get("executable") and item["target"]["name"] == binary]
+    require(len(images) == 1, "Expected exactly one matching executable")
+    return Path(images[0])
+
+
+def run_profile(freertos):
+    name = "freertos" if freertos else "bare"
+    image = build("offline-model", freertos)
+    print(name, end=" ")
+    broken = check_image(image, freertos)
+    status, lines = simulate(image)
+    require(status == 0 and lines == [f"PASS {name} 3"],
+            f"Failed {name} in QEMU: {lines}")
+    with tempfile.TemporaryDirectory() as directory:
+        corrupt = Path(directory) / "bad-init.elf"
+        corrupt.write_bytes(broken)
+        require_init_rejection(simulate(corrupt))
+    print(f"PASS {name} 3, corrupted startup data rejected")
+
+
+def reference_layout(data, replay):
+    """Check the LMA of every load segment as well as the VMA and ELF symbols."""
+    _, sections, symbols = tables(data)
+    start = 0x01001000
+    require(("REPLAY_CASE" in symbols) == replay, "Wrong reference/replay binary")
+    require(symbols["ReferenceVectors"][0] == start, "Wrong reference VTOR")
+    position = struct.unpack_from("<I", data, 28)[0]
+    stride, count = struct.unpack_from("<HH", data, 42)
+    vector = None
+    for i in range(count):
+        kind, offset, vma, lma, size, memory, _, _ = struct.unpack_from("<8I", data, position + i * stride)
+        if kind != 1:
+            continue
+        require(size <= memory and offset + size <= len(data), "Invalid load size")
+        if size:
+            require(start <= lma < lma + size <= start + 32768, "Reserved or oversized load")
+        if vma < RAM:
+            require(vma == lma and start <= vma < vma + memory <= start + 32768,
+                    "Invalid execution region")
+        else:
+            require(vma + memory <= symbols["__stack_bottom"][0], "Invalid RAM region")
+            if size:
+                require(lma == symbols["__data_load"][0] and vma == symbols["__data_start"][0]
+                        and vma + size == symbols["__data_end"][0], "Invalid data load")
+        if vma == start:
+            require(size >= 196, "Truncated vector table")
+            vector = data[offset:offset + 8]
+    require(vector is not None, "Missing boot segment")
+    return vector
+
+
+def run_replay(data, expected, fault=0):
+    """MPS2 maps 16 KiB at 0x01000000. Bootstrap from two vector words at zero."""
+    vector = reference_layout(data, True)
+    _, sections, symbols = tables(data)
+    require(symbols["__data_load"][0] + symbols["__data_end"][0] - RAM <= 0x01004000,
+            "Replay exceeds MPS2 block RAM")
+    blob = bytearray(data)
+    address, length, index = symbols["REPLAY_CASE"]
+    base, offset = sections[index][3:5]
+    pos = offset + address - base
+    require(length == 4 and struct.unpack_from("<I", blob, pos)[0] == 0x19021000,
+            "Unexpected fault selector")
+    blob[pos] = fault
+    with tempfile.TemporaryDirectory() as directory:
+        image = Path(directory) / "replay.elf"
+        image.write_bytes(blob)
+        boot = Path(directory) / "vectors.bin"
+        boot.write_bytes(vector)
+        # Seed a BSS word before Reset. A skipped clear must be detectable.
+        result = simulate(image, "-device", f"loader,file={boot},addr=0,force-raw=on",
+                          "-device", f"loader,addr={symbols['TIMER_EVENTS'][0]},data=1,data-len=4")
+        require(result == (int(expected != 0), [f"REF {expected:02}"]),
+                f"Replay case {fault}: expected {expected}, got {result}")
+
+
+def run_reference(freertos):
+    name = "freertos" if freertos else "bare"
+    for profile in ("sdk-reference", "sdk-replay"):
+        image = build(profile, freertos)
+        print(profile, name, end=" ")
+        damaged = check_image(image, freertos, reference=True)
+        data = image.read_bytes()
+        reference_layout(data, profile == "sdk-replay")
+        if profile == "sdk-replay":
+            run_replay(data, 0)
+            run_replay(damaged, 9)
+            print(f"PASS {name} reference handoff, IRQ9, three beats and bad init rejection")
+
+
+if __name__ == "__main__":
+    cargo("build", reject="requires offline-model")
+    cargo("build", "--features", "freertos", reject="requires offline-model")
+    cargo("build", "--features", "offline-model,sdk-reference", reject="conflicting MH1902T profiles")
+    cargo("build", "--features", "sdk-reference,sdk-replay", reject="conflicting MH1902T profiles")
+    for rtos in (False, True):
+        run_profile(rtos)
+        run_reference(rtos)

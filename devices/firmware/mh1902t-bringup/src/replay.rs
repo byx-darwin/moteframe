@@ -1,0 +1,122 @@
+//! QEMU only: exercise the reference startup, scheduler and NVIC IRQ9.
+//! CMSDK Timer1 replaces TIMM0. Other APB registers use deterministic shadows.
+use super::{AtomicU32, Register as R, Registers, Relaxed, asm};
+
+pub(super) struct Bus;
+#[unsafe(no_mangle)]
+static REPLAY_CASE: AtomicU32 = AtomicU32::new(0x1902_1000);
+static GATE: AtomicU32 = AtomicU32::new(0);
+static ALT: AtomicU32 = AtomicU32::new(u32::MAX);
+static LINE: AtomicU32 = AtomicU32::new(0);
+static DIV: AtomicU32 = AtomicU32::new(0);
+static PERIOD: AtomicU32 = AtomicU32::new(0);
+static MODE: AtomicU32 = AtomicU32::new(0);
+static TX: AtomicU32 = AtomicU32::new(0);
+static ACK: AtomicU32 = AtomicU32::new(0);
+fn fault() -> u32 {
+    REPLAY_CASE.load(Relaxed) & 255
+}
+
+const TIMER: usize = 0x4000_1000;
+impl Registers for Bus {
+    fn read(&mut self, reg: R) -> u32 {
+        match reg {
+            R::CoreCount if fault() == 1 => 0,
+            R::CoreCount => 25_000,
+            R::BusCount if fault() == 6 => 6_000,
+            R::BusCount => 24_000,
+            R::Gate => GATE.load(Relaxed),
+            R::Alt(_) => ALT.load(Relaxed),
+            R::Line => LINE.load(Relaxed),
+            R::UartData => DIV.load(Relaxed),
+            R::UartHigh => 0,
+            R::Status if fault() == 7 && TX.load(Relaxed) != 0 => 0,
+            R::Status if fault() == 2 => 0,
+            R::Status if fault() == 5 => 0x42,
+            R::Status => 0x40,
+            R::Load => PERIOD.load(Relaxed),
+            R::Control => MODE.load(Relaxed),
+            R::Pending => {
+                // SAFETY: MPS2 Timer1 interrupt status, only IRQ9 reads it.
+                unsafe { ((TIMER + 12) as *const u32).read_volatile() }
+            }
+            R::Eoi => {
+                let pending = self.read(R::Pending) & 1 != 0;
+                if fault() != 8 {
+                    // SAFETY: Timer1 interrupt clear, write one to acknowledge.
+                    unsafe {
+                        ((TIMER + 12) as *mut u32).write_volatile(1);
+                    }
+                }
+                if pending && self.read(R::Pending) & 1 == 0 {
+                    let previous = ACK.fetch_add(1, Relaxed);
+                    if fault() == 9 && previous == 1 {
+                        // SAFETY: suppress the third event in this simulation.
+                        unsafe { (TIMER as *mut u32).write_volatile(0) }
+                    }
+                }
+                0
+            }
+            _ => super::fail(21),
+        }
+    }
+    fn write(&mut self, reg: R, v: u32) {
+        match reg {
+            R::Gate => GATE.store(v, Relaxed),
+            R::Reset if v == 0x20_0001 => {}
+            R::Alt(_) if fault() == 4 => {}
+            R::Alt(_) => ALT.store(v, Relaxed),
+            R::Line => LINE.store(v, Relaxed),
+            R::UartData if LINE.load(Relaxed) == 0x80 => DIV.store(v, Relaxed),
+            R::UartHigh if v == 0 => {}
+            R::UartData if v == 46 => {
+                TX.fetch_add(1, Relaxed);
+            }
+            R::Load => PERIOD.store(v, Relaxed),
+            R::Control => {
+                MODE.store(v, Relaxed);
+                // SAFETY: exclusively owned MPS2 Timer1, 25 MHz vs simulated 24 MHz PCLK.
+                unsafe {
+                    (TIMER as *mut u32).write_volatile(0);
+                    if v == 3 && fault() != 3 {
+                        ((TIMER + 8) as *mut u32).write_volatile(PERIOD.load(Relaxed) / 24 * 25);
+                        (TIMER as *mut u32).write_volatile(9);
+                    }
+                }
+            }
+            _ => super::fail(21),
+        }
+    }
+}
+
+pub(super) fn before_wait() {
+    if fault() == 10 {
+        // SAFETY: stop the simulator tick to exercise the independent IRQ guard.
+        unsafe { (0xe000_e010 as *mut u32).write_volatile(0) }
+    }
+}
+
+pub(super) fn done() -> ! {
+    if TX.load(Relaxed) != 3
+        || DIV.load(Relaxed) != 13
+        || LINE.load(Relaxed) != 3
+        || ALT.load(Relaxed) != 0xffff_fff0
+        || GATE.load(Relaxed) != 0x30_0001
+        || PERIOD.load(Relaxed) != 2_400_000
+        || ACK.load(Relaxed) != 3
+    {
+        super::fail(21);
+    }
+    exit(0)
+}
+
+pub(super) fn exit(code: u32) -> ! {
+    let mut message = *b"REF 00\n\0";
+    message[4] += (code / 10) as u8;
+    message[5] += (code % 10) as u8;
+    // SAFETY: QEMU-only semihosting, live NUL-terminated storage until SYS_WRITE0 returns.
+    unsafe {
+        asm!("bkpt #0xab",inout("r0")4u32=>_,inout("r1")message.as_ptr()=>_,options(nostack));
+        asm!("bkpt #0xab",in("r0")0x18u32,in("r1")if code==0{0x20026u32}else{0x20023u32},options(noreturn));
+    }
+}

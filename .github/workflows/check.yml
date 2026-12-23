@@ -134,6 +134,21 @@ jobs:
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-freertos,ble-gatt-xip
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-freertos,ble-gatt-xip,ble-gatt-event-driven,ble-gatt-dle
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-freertos,ble-gatt-xip,ble-gatt-dle
+      - name: Check MH1902T drivers, SDK reference links and offline IRQ replay
+        env:
+          FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
+        run: |
+          rustup target add thumbv7m-none-eabi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-arm
+          fw=devices/firmware/mh1902t-bringup
+          cargo fmt --manifest-path devices/Cargo.toml -p mh1902t-chip -- --check
+          cargo fmt --manifest-path "$fw/Cargo.toml" -- --check
+          cargo test --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip
+          cargo clippy --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --all-targets -- -D warnings
+          cargo clippy --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --target thumbv7m-none-eabi -- -D warnings
+          python3 -B "$fw/check.py"
+          python3 -B "$fw/check_faults.py" -v
       - name: Check FR8029D HCI Central radio in both runtimes
         working-directory: devices/firmware/fr8029d-bringup
         env:

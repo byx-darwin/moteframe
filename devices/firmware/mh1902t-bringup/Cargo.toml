@@ -1,0 +1,52 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "mh1902t-bringup"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+license = "Apache-2.0"
+
+[[bin]]
+name = "mh1902t-model"
+path = "src/main.rs"
+required-features = ["offline-model"]
+test = false
+bench = false
+
+[[bin]]
+name = "mh1902t-reference"
+path = "src/reference.rs"
+required-features = ["sdk-reference"]
+test = false
+bench = false
+
+[[bin]]
+name = "mh1902t-replay"
+path = "src/replay_main.rs"
+required-features = ["sdk-replay"]
+test = false
+bench = false
+
+[features]
+default = []
+offline-model = []
+sdk-reference = []
+sdk-replay = []
+freertos = []
+
+[dependencies]
+mh1902t-chip = { path = "../../chips/megahunt/mh1902t", version = "=0.1.0" }
+
+[profile.release]
+opt-level = "s"
+codegen-units = 1
+lto = true
+panic = "abort"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "deny"
+expect_used = "deny"

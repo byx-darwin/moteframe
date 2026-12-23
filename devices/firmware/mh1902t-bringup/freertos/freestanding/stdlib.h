@@ -1,0 +1,4 @@
+#ifndef MH1902T_MODEL_FREESTANDING_STDLIB_H
+#define MH1902T_MODEL_FREESTANDING_STDLIB_H
+#include <stddef.h>
+#endif
