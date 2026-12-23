@@ -36,6 +36,11 @@ offline-model = []
 sdk-reference = []
 sdk-replay = []
 freertos = []
+i2c = ["mh1902t-chip/i2c"]
+spi = ["mh1902t-chip/spi"]
+pwm = ["mh1902t-chip/pwm"]
+watchdog = ["mh1902t-chip/watchdog"]
+adc = ["mh1902t-chip/adc"]
 
 [dependencies]
 mh1902t-chip = { path = "../../chips/megahunt/mh1902t", version = "=0.1.0" }

@@ -1,6 +1,15 @@
 //! QEMU only: exercise the reference startup, scheduler and NVIC IRQ9.
 //! CMSDK Timer1 replaces TIMM0. Other APB registers use deterministic shadows.
 use super::{AtomicU32, Register as R, Registers, Relaxed, asm};
+#[cfg(any(
+    feature = "i2c",
+    feature = "spi",
+    feature = "pwm",
+    feature = "watchdog",
+    feature = "adc"
+))]
+#[path = "optional_replay.rs"]
+mod extra;
 
 pub(super) struct Bus;
 #[unsafe(no_mangle)]
@@ -26,6 +35,18 @@ impl Registers for Bus {
             R::BusCount if fault() == 6 => 6_000,
             R::BusCount => 24_000,
             R::Gate => GATE.load(Relaxed),
+            #[cfg(any(
+                feature = "i2c",
+                feature = "spi",
+                feature = "pwm",
+                feature = "watchdog",
+                feature = "adc"
+            ))]
+            R::Extra(_)
+            | R::Alt(super::hw::Port::B)
+            | R::Data(_)
+            | R::Direction(_)
+            | R::Pull(_) => extra::read(reg.address()),
             R::Alt(_) => ALT.load(Relaxed),
             R::Line => LINE.load(Relaxed),
             R::UartData => DIV.load(Relaxed),
@@ -64,6 +85,19 @@ impl Registers for Bus {
         match reg {
             R::Gate => GATE.store(v, Relaxed),
             R::Reset if v == 0x20_0001 => {}
+            #[cfg(any(
+                feature = "i2c",
+                feature = "spi",
+                feature = "pwm",
+                feature = "watchdog",
+                feature = "adc"
+            ))]
+            R::Extra(_)
+            | R::Reset
+            | R::Alt(super::hw::Port::B)
+            | R::SetReset(_)
+            | R::Direction(_)
+            | R::Pull(_) => extra::write(reg.address(), v),
             R::Alt(_) if fault() == 4 => {}
             R::Alt(_) => ALT.store(v, Relaxed),
             R::Line => LINE.store(v, Relaxed),
@@ -97,11 +131,28 @@ pub(super) fn before_wait() {
 }
 
 pub(super) fn done() -> ! {
+    #[cfg(any(
+        feature = "i2c",
+        feature = "spi",
+        feature = "pwm",
+        feature = "watchdog",
+        feature = "adc"
+    ))]
+    extra::check();
     if TX.load(Relaxed) != 3
         || DIV.load(Relaxed) != 13
         || LINE.load(Relaxed) != 3
-        || ALT.load(Relaxed) != 0xffff_fff0
-        || GATE.load(Relaxed) != 0x30_0001
+        || ALT.load(Relaxed)
+            != if cfg!(feature = "pwm") {
+                0xffff_fef0
+            } else {
+                0xffff_fff0
+            }
+        || GATE.load(Relaxed)
+            != 0x30_0001
+                | (u32::from(cfg!(feature = "i2c")) << 18)
+                | (u32::from(cfg!(feature = "spi")) << 8)
+                | (u32::from(cfg!(feature = "adc")) << 30)
         || PERIOD.load(Relaxed) != 2_400_000
         || ACK.load(Relaxed) != 3
     {

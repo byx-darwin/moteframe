@@ -1,6 +1,6 @@
 # MH1902T 无蓝牙移植
 
-目标为《MH1902T 芯片简介 V1.4》§1.2 的 SC300 / ARMv7-M，使用 `thumbv7m-none-eabi`。裸机和 FreeRTOS 共享[芯片驱动](../../chips/megahunt/mh1902t/src/peripherals.rs)及[参考启动流程](src/reference.rs)。运行依赖只有本固件和 MH1902T 芯片包，无 BLE。**当前仅离线验证，三种 ELF 都不能直接用于成品烧录。**
+目标为《MH1902T 芯片简介 V1.4》§1.2 的 SC300 / ARMv7-M，使用 `thumbv7m-none-eabi`。裸机和 FreeRTOS 共享[芯片驱动](../../chips/megahunt/mh1902t/src/peripherals.rs)及[参考启动流程](src/reference.rs)。默认只依赖本固件和 MH1902T 芯片包。可选驱动按需引入依赖，无 BLE。**当前仅离线验证，三种 ELF 都不能直接用于成品烧录。**
 
 | 必选配置（三选一） | 产物 | 验证范围 |
 |---|---|---|
@@ -11,10 +11,29 @@
 ## M1～M3 实现与限制
 
 - M1 启动与时钟。参考 SDK 的 `ModuleDemo/Flash` 链接示例、`startup_mhscpu.s`、`mhscpu.h` 和 `mhscpu_sysctrl.c`。假定引导程序以特权线程模式移交，镜像起点 `0x01001000`，映射区起始 4 KiB 留空，镜像预算 32 KiB，RAM 从 `0x20000000` 起取 64 KiB。[复位入口](src/reference.s)设置 MSP、VTOR，清理遗留中断及睡眠状态，复制数据并清零 BSS。16 个内核向量后保留 33 个外部槽至 DAC，未使用槽进入异常处理。沿用移交时的 PLL，复读 HCLK、PCLK 毫秒计数，拒绝不稳定、越界和波特率误差超过 3% 的配置。只打开所需 APB 门控，复位 UART0 和整个 TIMM0，启动必须独占该定时器模块。
-- M2 外设。对照 `mhscpu_gpio.c`、`mhscpu_uart.c`、`mhscpu_timer.c` 与 `ModuleDemo/SysTick`。GPIO 支持输入、上拉、推挽、原子置位和复位。IODR 高 16 位为实际输入，低 16 位为输出锁存。参考入口只复用 PA0、PA1 为 UART0 RX、TX，115200 8N1，不驱动未知板级负载。每次心跳尝试接收一个字节并计数，发送一个点号，发送前后分别限时检查 TEMT。写后超时禁止自动重发。当前接收仅供低频验证。TIMM0 通道 0 按 PCLK 设置 100 ms 周期，IRQ9 优先级 12，清 EOI 后必须确认挂起位解除，中断内不调用内核。
+- M2 外设。对照 `mhscpu_gpio.c`、`mhscpu_uart.c`、`mhscpu_timer.c` 与 `ModuleDemo/SysTick`。GPIO 支持输入、上拉、推挽、原子置位和复位。IODR 高 16 位为实际输入，低 16 位为输出锁存。基础配置只复用 PA0、PA1 为 UART0 RX、TX，115200 8N1，不驱动未知板级负载。每次心跳尝试接收一个字节并计数，发送一个点号，发送前后分别限时检查 TEMT。写后超时禁止自动重发。当前接收仅供低频验证。TIMM0 通道 0 按 PCLK 设置 100 ms 周期，IRQ9 优先级 12，清 EOI 后必须确认挂起位解除，中断内不调用内核。
 - M3 调度。裸机使用 1 kHz SysTick 和 WFI。FreeRTOS 使用同一 HCLK 计数计算节拍，采用 V11.2.0 GCC/ARM_CM3 和[静态任务桥](../../runtimes/freertos/moteframe_freertos.h)，接管 SVC、PendSV、SysTick，禁用动态分配。心跳任务延时 100 tick，空闲任务执行 WFI。若任务连续 6 次定时器中断未推进则终止。两个计时源同时停摆仍需独立看门狗兜底。
 
 参考入口在失败时写入 `DIAGNOSTIC` 并停止，回放以半主机输出相同编号。真实寄存器入口不使用半主机。
+
+## M4 可选外设
+
+芯片包的五个特性默认关闭，可分别启用。固件的同名特性会启用芯片驱动，并在[参考心跳入口](src/optional.rs)执行下表操作。仅支持 `sdk-reference` 和 `sdk-replay`，与 `offline-model` 混用会拒绝构建。两种运行方式使用相同的驱动和引脚计划，FreeRTOS 下由唯一的应用任务独占，未新增任务、堆或中断。产品可只依赖芯片包，自行选择启动顺序与外部设备地址。
+
+| 特性 | 本次接入范围 | 参考固件启用后的行为 |
+|---|---|---|
+| [i2c](../../chips/megahunt/mh1902t/src/peripherals/i2c.rs) | I²C0 主机，PB0 / PB1，100 kHz，普通 7 位地址 | 参考目标 `0x48`，直接读两字节。需外部上拉，具体器件待确认 |
+| [spi](../../chips/megahunt/mh1902t/src/peripherals/spi.rs) | SPIM0，PB2 时钟、PB3 软件片选、PB4 输出、PB5 输入，模式 0、8 位、最高 1 MHz | 拉低片选，交换一个 `0xFF`，等空闲再释放。接板前确认该命令对目标器件安全 |
+| [pwm](../../chips/megahunt/mh1902t/src/peripherals/pwm.rs) | TIMM0 通道 4，PA4，ALT2 | 连续输出 1 kHz、25% 占空比，不复位 TIMM0，保留通道 0 心跳 |
+| [watchdog](../../chips/megahunt/mh1902t/src/peripherals/watchdog.rs) | CPU 复位模式，按 PCLK 计算重载值 | 其他探测成功后才启用 3 秒看门狗，启动时刷新一次，每三次健康心跳再刷新。拒绝接管已运行的看门狗 |
+| [adc](../../chips/megahunt/mh1902t/src/peripherals/adc.rs) | ADC0 内部 CHARGE_VBAT 通道，125K 档，轮询单次采样 | 按字节读取出厂校准值，减去有符号偏移后限幅至 0～1023，返回码值，未换算为电压。保留 PC0～PC4 调试引脚 |
+
+按原厂 SDK 的 `mhscpu.h`、I²C / SPI / TIM / WDT / ADC 驱动以及 `SPI_Master_Polling`、`Timer_PWM`、`WDT_Polling`、`ADC` 示例核对。PWM 两相分别写入周期拍数减一。SPI 控制寄存器按半字访问，ADC 校准按字节读取。板级移植还需核对时钟、OTP 可读性、电压域和实际负载。
+
+- I²C 自动引入 `moteframe-i2c/controller`，支持写、读、重复起始的写后读，各阶段 1～255 字节。中间阶段出现 STOP 立即终止，最后一个读字节可与 STOP 同时到达。若 STOP 在 FIFO 状态采样之后才出现，在原等待预算内重新检查末字节，不重复发送读命令。失败后丢弃部分数据，显式恢复前拒绝复用。恢复会重置控制器并检查两根线都已释放，不会给被拉低的线路强送时钟。
+- SPI 自动引入 `embedded-hal 1.0.0` 的 `SpiDevice<u8>`。每次事务保留首个错误，退出时尝试释放片选，失败后须重建驱动。两种总线都不重发结果不明的写请求。I²C、SPI 和 ADC 探测每次等待上限为 16,384 次轮询，实际超时长度取决于时钟。
+- 参考探测只在进入心跳时执行一次，结果写入 `I2C_SAMPLE`、`SPI_SAMPLE`、`ADC_SAMPLE`。任一失败立即停止后续初始化。若看门狗已启动，停止喂狗后预期硬件复位，QEMU 只验证寄存器和喂狗判据。
+
 
 ## 接线前检查
 
@@ -46,11 +65,12 @@ set -eu
 fw=devices/firmware/mh1902t-bringup
 export FREERTOS_KERNEL_DIR="${FREERTOS_KERNEL_DIR:-$PWD/devices/target/fr8029d-freertos/kernel}"
 cargo test --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip
+cargo test --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --all-features
 python3 -B "$fw/check.py"
 python3 -B "$fw/check_faults.py" -v
 ```
 
-单独链接裸机参考镜像时可省略内核，只需运行以下命令。FreeRTOS 加 `,freertos`，保留两份 ELF 时分别指定不同的 `CARGO_TARGET_DIR`。
+单独链接裸机参考镜像时可省略内核，只需运行以下命令。单开 I²C 用 `--features sdk-reference,i2c`。五项全开并使用 FreeRTOS 时用 `--features sdk-reference,i2c,spi,pwm,watchdog,adc,freertos`。其他配置切换到 FreeRTOS 加 `,freertos`，保留两份 ELF 时分别指定不同的 `CARGO_TARGET_DIR`。
 
 ```sh
 cargo build --frozen --manifest-path devices/firmware/mh1902t-bringup/Cargo.toml \
@@ -59,7 +79,7 @@ cargo build --frozen --manifest-path devices/firmware/mh1902t-bringup/Cargo.toml
 
 [芯片回归](../../chips/megahunt/mh1902t/tests/resources.rs)共 8 项。另有 5 项[外设回归](../../chips/megahunt/mh1902t/tests/peripherals.rs)，覆盖时钟、引脚保留、输入与锁存电平相反、UART 失败阶段和定时器清中断。引脚用例核对 17 条路线的信号顺序、ALT 和两种封装脚号，遍历 289 种有序申请组合。冲突时核对第一个冲突资源、原有占用和未申请成功的引脚。PWM4、PWM5 分别从 PA 和 PB 两侧先占用通道，连续两次申请另一条路线都应报同一通道冲突。随后应能将备选引脚单独申请为 GPIO。
 
-[回归入口](check.py)检查两版均拒绝未选配置的构建，并拒绝配置冲突，运行依赖限于两个 Rust 包，执行 Clippy 并核对 ELF 向量、静态 RAM 和栈。MSP 必须在 RAM 顶部、按 8 B 对齐且至少预留 2,048 B。FreeRTOS 的两个静态任务栈各至少 1,024 B，地址按 8 B 对齐且互不重叠。
+[回归入口](check.py)检查两版均拒绝未选配置的构建，并拒绝配置冲突，逐配置核对运行依赖，执行 Clippy 并核对 ELF 向量、静态 RAM 和栈。MSP 必须在 RAM 顶部、按 8 B 对齐且至少预留 2,048 B。FreeRTOS 的两个静态任务栈各至少 1,024 B，地址按 8 B 对齐且互不重叠。
 
 通用模型的两版均从复位向量执行，复制初始数据，清除预写非零值的 BSS。模拟时钟 25 MHz，SysTick 使用内核时钟，重装值 24,999。连续 3 次心跳每次相隔 100–101 tick，另由 MPS2 的 APB Timer 0 核对每次间隔为 98–102 ms 模拟时间。QEMU 开启 `-icount`，不使用主机墙钟判断。临时 ELF 的 `INITIALIZED` 改错 1 bit 后，仅退出码 1 且只输出 `FAIL INIT_DATA_ERROR` 才算正确拒绝。
 
@@ -67,9 +87,9 @@ FreeRTOS 各配置每次构建都检查固定提交、暂存区、工作区、�
 
 Clang 优先搜索固定内核的 `include` 和 `portable/GCC/ARM_CM3`。为防止带引号的包含语句先选中本地文件，构建前还会检查固件 `freertos/`、共享桥 `devices/runtimes/freertos/` 和 `freertos/freestanding/`。这些目录只要出现与内核或端口同名的头文件，即使内容相同也会被拒绝。
 
-[故障注入](check_faults.py)只改临时副本，本轮 16 组均通过。两版均拦截 16 B MSP、参考计时器停摆、HardFault 和跳过 BSS 清零。裸机拦截 SysTick 周期翻倍。FreeRTOS 拦截错误时钟配置、任务延时翻倍、心跳任务栈减半和内核检出异常。内核组包括源码修改、额外头文件、暂存区异常及被索引标志隐藏的头文件修改。另有两组分别验证保留文件大小和时间戳的修改，以及在上述 3 个目录分别放入 `task.h` 和 `portmacro.h` 的 6 种冲突。恢复干净输入后均能重新构建。
+[故障注入](check_faults.py)只改临时副本，本轮 17 组均通过。两版均拦截 16 B MSP、参考计时器停摆、HardFault 和跳过 BSS 清零。裸机拦截 SysTick 周期翻倍。FreeRTOS 拦截错误时钟配置、任务延时翻倍、心跳任务栈减半和内核检出异常。内核组包括源码修改、额外头文件、暂存区异常及被索引标志隐藏的头文件修改。另有两组分别验证保留文件大小和时间戳的修改，以及在上述 3 个目录分别放入 `task.h` 和 `portmacro.h` 的 6 种冲突。恢复干净输入后均能重新构建。
 
-在原有 11 组基础上再加 5 组。两版拦截参考入口侵占启动保留区、遗漏 BSS 清零和 IRQ9 指错，并在各自的回放程序中注入下表 10 种故障。FreeRTOS 另测将参考内核时钟错设为 50 MHz，预期诊断 17。每次核对指定故障码和退出状态，超时或其他异常都不能算通过。
+M1～M3 的 5 组参考入口故障覆盖以下情形。两版拦截参考入口侵占启动保留区、遗漏 BSS 清零和 IRQ9 指错，并在各自的回放程序中注入下表 10 种故障。FreeRTOS 另测将参考内核时钟错设为 50 MHz，预期诊断 17。每次核对指定故障码和退出状态，超时或其他异常都不能算通过。
 
 | 回放故障 | 预期诊断 |
 |---|---|
@@ -77,40 +97,79 @@ Clang 优先搜索固定内核的 `include` 和 `portable/GCC/ARM_CM3`。为防�
 | 发送前忙、写后未确认、接收线错 | 19、23、18 |
 | IRQ9 完全缺失、仅漏第三次、EOI 未清、SysTick 停摆 | 20、20、7、22 |
 
+M4 增加 17 项[主机回归](../../chips/megahunt/mh1902t/tests/optional.rs)。新增一组[外设故障回放](src/optional_replay.rs)，在裸机和 FreeRTOS 下各跑以下 8 种故障，逐项断言退出状态和诊断码。
+
+| 故障 | 预期诊断 |
+|---|---|
+| I²C 地址 NACK、首个读字节伴随提前 STOP | 31 |
+| SPI 忙未解除、接收就绪伴随 TXERR | 32 |
+| PWM 高电平计数回读错误 | 33 |
+| 看门狗重载回读错误、运行中模式改变 | 34、36 |
+| ADC 无完成信号 | 35 |
+
 `sdk-replay` 用零地址两字引导向量转入参考程序，模拟 HCLK 25 MHz、PCLK 24 MHz。三次心跳必须有三次有效中断应答，启动清 EOI 不计入。真实入口允许窗口边界有一次相位差，三次心跳检查 2～4 次中断，仅作粗检。两种参考配置禁止同时启用，检查脚本按独立可执行文件名及回放标志核对身份。
 
 ## 本轮离线结果
 
-基于 `ed7d33b` 加本轮 MH1902T 工作区改动，Rust 1.100.1、Apple Clang 21、QEMU 9.2.4、`thumbv7m-none-eabi` release。加载量为已分配且有文件内容的区段合计，含初始数据。静态 RAM 含对齐及任务栈，另留 MSP。栈列均为预留，尚无实测水位。
+基于 `61209b5` 加本轮 M4 工作区改动，Rust 1.100.1、Apple Clang 21、QEMU 9.2.4、`thumbv7m-none-eabi` release。全特性芯片测试 30 项通过。两版各链接 15 种配置，含通用模型 1 种、参考入口及参考回放各 7 种。16 份模型与回放镜像均通过正常启动和异常初始化拒绝检查。14 份参考入口镜像仅做离线链接和静态检查。
 
-| 配置 | 运行方式 | 加载量 | 静态 RAM | 其中任务栈 | 另留 MSP |
-|---|---|---:|---:|---:|---:|
-| `offline-model` | 裸机 | 880 B | 16 B | 0 B | 2,048 B |
-| `sdk-reference` | 裸机 | 1,508 B | 32 B | 0 B | 2,048 B |
-| `sdk-replay` | 裸机 | 2,152 B | 64 B | 0 B | 2,048 B |
-| `offline-model` | FreeRTOS | 3,876 B | 2,368 B | 2,048 B | 2,048 B |
-| `sdk-reference` | FreeRTOS | 4,476 B | 2,384 B | 2,048 B | 2,048 B |
-| `sdk-replay` | FreeRTOS | 5,100 B | 2,416 B | 2,048 B | 2,048 B |
+下表统计 `sdk-reference`。加载量为有文件内容的已分配区段合计，含初始数据，括号内为相对本版五项全关的增量。静态 RAM 含对齐及 FreeRTOS 的两个 1,024 B 任务栈。两版另留 MSP 2,048 B。栈均为预留，尚无实测水位。增量包含参考探测与共用初始化，不能将单项直接相加。
 
-完整 ELF 的 SHA-256（含符号）如下。
+| 功能 | 裸机加载量 B | 裸机静态 RAM B | FreeRTOS 加载量 B | FreeRTOS 静态 RAM B |
+|---|---:|---:|---:|---:|
+| 五项全关 | 1,508 (+0) | 32 | 4,476 (+0) | 2,384 |
+| `i2c` | 4,344 (+2,836) | 32 | 7,308 (+2,832) | 2,384 |
+| `spi` | 4,124 (+2,616) | 32 | 7,080 (+2,604) | 2,384 |
+| `pwm` | 2,836 (+1,328) | 32 | 5,800 (+1,324) | 2,384 |
+| `watchdog` | 2,624 (+1,116) | 32 | 5,580 (+1,104) | 2,384 |
+| `adc` | 3,352 (+1,844) | 32 | 6,280 (+1,804) | 2,384 |
+| 五项全开 | 5,424 (+3,916) | 40 | 8,388 (+3,912) | 2,392 |
+
+完整 ELF 的 SHA-256 含符号。
 
 | 特性 | SHA-256 |
 |---|---|
-| `offline-model` | `29ceeddd4c853ffee26a67ae522b3339228f43464f2a545a9dfc6cf96bc23d4c` |
-| `sdk-reference` | `fb6aaa900dea77e10518ea67ccc05415691f3647b31673ef9eed7e5f34b33bd4` |
-| `sdk-replay` | `632708c45cc6c17ceb66755c4b8e9d9f0a395a0e1ef8dc53395a9ae2893506e3` |
-| `offline-model,freertos` | `8330c62ac10d0ac009edd66a469b01a203ef1875c2708a3a99261c144e899923` |
-| `sdk-reference,freertos` | `8cfe4f8e484b22156c001c60e967e693d62d3a59e55193b90096db1abc29eef9` |
-| `sdk-replay,freertos` | `05fa6b824e84a640432b00966f7709e34994c5a4c66b419a0404ea011f5375a4` |
+| `offline-model` | `a8defff55d99a47d6f25c9afe3e7ff213b6d844acb472a65af8815375dc500a6` |
+| `sdk-reference` | `9bebd52261da4c0866fca8aeeea34573d7922fe3ebd5860709939f7ba61bf738` |
+| `sdk-replay` | `8558071c391c72326082df2c17130b5d531f727ff713e47dd077642f1d626c35` |
+| `sdk-reference,i2c` | `83995969419c633e5a48c49e4e51e0dcfc9f81b0f9a4290edc676dc6a88827f2` |
+| `sdk-replay,i2c` | `ce45df0263876dc4409a2d37477b9fd797a3eb36a8b4d30e595ddbc6843cc4de` |
+| `sdk-reference,spi` | `eec42a44100e3bfb20ac7a7bcaef42098ce00c19e20cae5f7bf27988868f09b3` |
+| `sdk-replay,spi` | `ec9499610a973b342174ef9c5acacd98ce824c4179a664b782e1a2f0c918ecf4` |
+| `sdk-reference,pwm` | `3f5c28cb105bcf23e94834e00f7ec559021e29ba7839cffd6a72dba63b6c78da` |
+| `sdk-replay,pwm` | `1796803a7959e82f8f347a7176beca5e7fd9f2eaeb8ff4e5ea8abf1d67df1c27` |
+| `sdk-reference,watchdog` | `2e92a0a2200894835239b643b191395a254637cfa0cf321ac4e37f68ec8fc88c` |
+| `sdk-replay,watchdog` | `55e5ab386a50f966d0bef9b1cee76347611b8ef8b5e7b669a20230e5e2b97a79` |
+| `sdk-reference,adc` | `e362b8fcd966d14daa33cbadda100fe9bcfe5ba2ee990ae77334c3d917bded3d` |
+| `sdk-replay,adc` | `b7b8409d42547c973cc6308c2eb58eed1e330fe2e943af40eccd02289c12189b` |
+| `sdk-reference,i2c,spi,pwm,watchdog,adc` | `ef111e7a02cd6e0fd3ef3d204fad02b1965c4a26ac02aa13b74a17c1960d1570` |
+| `sdk-replay,i2c,spi,pwm,watchdog,adc` | `520b11462aaf962d6f856cb9442e6e67f3c4235d38d0805d6b5964879d5c1a3e` |
+| `offline-model,freertos` | `d8250d182ac210279f695ae5446d3b5ba31dee076fea4a0d1d6c4a9a55995c6f` |
+| `sdk-reference,freertos` | `df96352764fb221afac2b4d09009b50b0a21ca380044be894ca88304b969f839` |
+| `sdk-replay,freertos` | `975a4afd698e3412c3efcf6b4f1aac6cb96a8ec39c23bf00f71ea0b0e8d4b503` |
+| `sdk-reference,i2c,freertos` | `7ccb48471631886059713860a9b68bf2f36bcc9825e582186b1416c543955214` |
+| `sdk-replay,i2c,freertos` | `5c666ba490686bdc11d6c0254a8575e98f085e445a2a76044e346a0939333010` |
+| `sdk-reference,spi,freertos` | `be18830014e687b31719bbc7357ba7ca40ad413471f70496a24151b7cb27b8ad` |
+| `sdk-replay,spi,freertos` | `1c5182c99f0eb1b2466f4a351a0988a8d67b5cd73b1469f69df859fe03e61d4c` |
+| `sdk-reference,pwm,freertos` | `f2a5ccc4371989b95bfeee505d8af64c31ab266213712f515720cf311328bcd1` |
+| `sdk-replay,pwm,freertos` | `e5ee1eb493785f0ce7cd8934c8e814366f68c8107a9df3957d91c315143ccc78` |
+| `sdk-reference,watchdog,freertos` | `b5843a5d595698288dacc3efc4df3f013b278a2e89eade573dec7df273a00cdd` |
+| `sdk-replay,watchdog,freertos` | `1626c12ceb652895834f3af330446254f3cd7f2014917db119afd29f286b65ac` |
+| `sdk-reference,adc,freertos` | `d41261639e09dd0bfb99b3bb8a90fa1d91a09afdf96493cfbe1401f1f6fab35b` |
+| `sdk-replay,adc,freertos` | `5d4835cafcb24685ee8360211d4207345682abb70a1d908edf4cb566f1cff255` |
+| `sdk-reference,i2c,spi,pwm,watchdog,adc,freertos` | `64b82efddff5de3524af2ae0839b761772d191dbe4990440850d35714755c809` |
+| `sdk-replay,i2c,spi,pwm,watchdog,adc,freertos` | `9e985e43aa57b2ff56391829a05075e8057ff6549e79dafc678c83243343664d` |
 
-仓内构建输入清单的 SHA-256 为 `42dac32c6549c5ca496cb56d390b09b5677c7f558f790774ddb9f08cfc668ac1`。从仓库根目录按以下顺序复核，外部内核单独按上述提交核对。
+仓内构建输入清单的 SHA-256 为 `70672823db6bce71de0caf790d001a7867b3c5457cfa1502be79ec392a748bae`。从仓库根目录按以下顺序复核，外部内核单独按上述提交核对。
 
 ```sh
+export LC_ALL=C
 fw=devices/firmware/mh1902t-bringup
 chip=devices/chips/megahunt/mh1902t
 shasum -a 256 devices/Cargo.toml devices/runtimes/freertos/moteframe_freertos.h \
   "$chip/Cargo.toml" "$chip/src/lib.rs" "$chip/src/peripherals.rs" "$fw/Cargo.toml" "$fw/Cargo.lock" \
-  "$fw/build.rs" "$fw/model.x" "$fw/reference.x" "$fw/src/lib.rs" "$fw/src/main.rs" "$fw/src/reset.s" \
+  "$chip"/src/peripherals/*.rs crates/moteframe-i2c/Cargo.toml crates/moteframe-i2c/src/*.rs Cargo.toml \
+  "$fw/src/optional.rs" "$fw/src/optional_replay.rs" "$fw/build.rs" "$fw/model.x" "$fw/reference.x" "$fw/src/lib.rs" "$fw/src/main.rs" "$fw/src/reset.s" \
   "$fw/src/reference.rs" "$fw/src/reference.s" "$fw/src/replay_main.rs" "$fw/src/replay.rs" \
   "$fw/freertos/FreeRTOSConfig.h" "$fw/freertos/heartbeat.c" \
   "$fw/freertos/freestanding/stdlib.h" "$fw/freertos/freestanding/string.h" | shasum -a 256
@@ -120,4 +179,4 @@ shasum -a 256 devices/Cargo.toml devices/runtimes/freertos/moteframe_freertos.h 
 
 1. 核实成品封装、板图、PA0/PA1 与串口下载复用、DTR/RTS 是否连接复位、IO 电压和可安全驱动的测试点。确认引导移交状态、实际 SRAM 档位与保留区、QSPI 映射、启动头、签名封装和原厂恢复路径。
 2. 在授权的开发板上分别核对时钟计数、UART 波形和收发、GPIO 输入与输出、TIMM0 中断周期、FreeRTOS 上下文切换和运行栈水位。MPS2-AN385 的 Cortex-M3 近似模型无法验证 SC300 实板行为、物理时序或功耗。
-3. 按产品需要再接 I²C、SPI、PWM、看门狗和存储。引脚规划不代表外设已实现。厂商 SDK、产品原理图、私钥和设备转储保留在公开仓库之外。
+3. 验证 I²C 应答与总线释放、SPI 片选和时序、PWM 频率与占空比、看门狗停喂后的复位原因、ADC 读数与参考仪表。SPI1～3、其他 PWM 输出、外部 ADC 和存储仍按产品需要另接。厂商 SDK、产品原理图、私钥和设备转储保留在公开仓库之外。

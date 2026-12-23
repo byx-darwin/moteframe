@@ -695,6 +695,10 @@ dependencies = [
 [[package]]
 name = "mh1902t-chip"
 version = "0.1.0"
+dependencies = [
+ "embedded-hal 1.0.0",
+ "moteframe-i2c",
+]
 
 [[package]]
 name = "moteframe-bd1866"

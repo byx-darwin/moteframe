@@ -8,6 +8,16 @@ use core::{
 };
 use mh1902t_chip::peripherals::{self as hw, Register, Registers};
 
+#[cfg(any(
+    feature = "i2c",
+    feature = "spi",
+    feature = "pwm",
+    feature = "watchdog",
+    feature = "adc"
+))]
+#[path = "optional.rs"]
+mod optional;
+
 #[cfg(feature = "sdk-replay")]
 #[path = "replay.rs"]
 mod replay;
@@ -19,13 +29,23 @@ struct Bus;
 #[cfg(not(feature = "sdk-replay"))]
 impl Registers for Bus {
     fn read(&mut self, r: Register) -> u32 {
-        // SAFETY: the closed register enum supplies aligned MH1902T addresses.
-        unsafe { (r.address() as *const u32).read_volatile() }
+        // SAFETY: the closed register set specifies each alignment and width.
+        unsafe {
+            match r.access() {
+                hw::Access::TrimByte => u32::from((r.address() as *const u8).read_volatile()),
+                hw::Access::Halfword => u32::from((r.address() as *const u16).read_volatile()),
+                hw::Access::Word => (r.address() as *const u32).read_volatile(),
+            }
+        }
     }
     fn write(&mut self, r: Register, v: u32) {
-        // SAFETY: startup owns configuration, task owns UART, ISR alone reads EOI.
+        // SAFETY: startup or the sole task owns these aligned registers.
         unsafe {
-            (r.address() as *mut u32).write_volatile(v);
+            match r.access() {
+                hw::Access::TrimByte => fail(39),
+                hw::Access::Halfword => (r.address() as *mut u16).write_volatile(v as u16),
+                hw::Access::Word => (r.address() as *mut u32).write_volatile(v),
+            }
         }
     }
 }
@@ -213,13 +233,25 @@ static RX_COUNT: AtomicU32 = AtomicU32::new(0);
 
 #[unsafe(no_mangle)]
 extern "C" fn heartbeat(_: *mut core::ffi::c_void) -> ! {
+    #[cfg(any(
+        feature = "i2c",
+        feature = "spi",
+        feature = "pwm",
+        feature = "watchdog",
+        feature = "adc"
+    ))]
+    let _devices = optional::start();
     #[cfg(not(feature = "sdk-replay"))]
     loop {
         observe_three_beats();
+        #[cfg(feature = "watchdog")]
+        _devices.feed();
     }
     #[cfg(feature = "sdk-replay")]
     {
         observe_three_beats();
+        #[cfg(feature = "watchdog")]
+        _devices.feed();
         replay::done();
     }
 }

@@ -14,8 +14,15 @@ class ModelFaults(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.tmp = Path(directory.name)
+        root = Path(directory.name)
+        self.tmp = root / "devices"
         devices = check.ROOT.parents[1]
+        # The optional I2C path dependency inherits the outer workspace version.
+        workspace = (devices.parent / "Cargo.toml").read_text()
+        (root / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["crates/moteframe-i2c"]\n' + workspace[workspace.index("resolver ="):])
+        crate = Path("crates/moteframe-i2c")
+        shutil.copytree(devices.parent / crate, root / crate, ignore=shutil.ignore_patterns("target"))
         self.fw = self.tmp / "firmware" / check.ROOT.name
         for part in ("firmware/" + check.ROOT.name, "chips/megahunt/mh1902t", "runtimes/freertos"):
             shutil.copytree(devices / part, self.tmp / part, ignore=shutil.ignore_patterns("target"))
@@ -33,7 +40,7 @@ class ModelFaults(unittest.TestCase):
 
     def build(self, rtos, reject=None, profile="offline-model"):
         features = profile + (",freertos" if rtos else "")
-        name = check.BINARIES[profile]
+        name = check.BINARIES[profile.split(",")[0]]
         result = subprocess.run(
             ["cargo", "build", "--manifest-path", str(self.fw / "Cargo.toml"), "--frozen",
              "--release", "--features", features, "--target", check.TARGET],
@@ -44,6 +51,17 @@ class ModelFaults(unittest.TestCase):
             return None
         self.assertEqual(result.returncode, 0, result.stderr)
         return self.tmp / "target" / check.TARGET / "release" / name
+
+    def test_optional_faults(self):
+        for rtos in (False, True):
+            data = self.build(rtos, profile=",".join(("sdk-replay", *check.OPTIONS))).read_bytes()
+            check.run_replay(data, 0)
+            # Address NACK, SPI busy, PWM mismatch, WDT reload, ADC timeout, late WDT mode change.
+            # Also reject early STOP or read-clear TXERR even when the FIFO reports ready.
+            for fault, code in [(11, 31), (12, 32), (13, 33), (14, 34), (15, 35), (16, 36),
+                                (17, 31), (18, 32)]:
+                with self.subTest(freertos=rtos, fault=fault):
+                    check.run_replay(data, code, fault)
 
     def test_reference_faults(self):
         for rtos in (False, True):

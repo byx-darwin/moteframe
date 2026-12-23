@@ -21,6 +21,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         _ => return Err("conflicting MH1902T profiles".into()),
     };
+    if script == "model.x"
+        && ["I2C", "SPI", "PWM", "WATCHDOG", "ADC"]
+            .iter()
+            .any(|f| env::var_os(format!("CARGO_FEATURE_{f}")).is_some())
+    {
+        return Err("optional peripherals require sdk-reference or sdk-replay".into());
+    }
     if env::var("TARGET")? != "thumbv7m-none-eabi" {
         return Err("MH1902T requires thumbv7m-none-eabi".into());
     }

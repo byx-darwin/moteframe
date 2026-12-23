@@ -145,6 +145,9 @@ jobs:
           cargo fmt --manifest-path devices/Cargo.toml -p mh1902t-chip -- --check
           cargo fmt --manifest-path "$fw/Cargo.toml" -- --check
           cargo test --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip
+          cargo test --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --all-features
+          cargo clippy --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --all-features --all-targets -- -D warnings
+          cargo clippy --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --all-features --target thumbv7m-none-eabi -- -D warnings
           cargo clippy --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --all-targets -- -D warnings
           cargo clippy --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --target thumbv7m-none-eabi -- -D warnings
           python3 -B "$fw/check.py"

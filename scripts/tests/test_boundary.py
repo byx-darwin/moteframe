@@ -254,7 +254,9 @@ class BoundaryTests(unittest.TestCase):
             chip + "src/lib.rs", chip + "src/peripherals.rs", chip + "tests/peripherals.rs",
             fw + "src/main.rs", fw + "model.x", fw + "check_faults.py", fw + "reference.x",
             fw + "src/reference.s", fw + "src/reference.rs", fw + "src/replay.rs", fw + "src/lib.rs",
-            fw + "src/replay_main.rs",
+            fw + "src/replay_main.rs", fw + "src/optional.rs", fw + "src/optional_replay.rs",
+            chip + "tests/optional.rs",
+            *(chip + "src/peripherals/" + module + ".rs" for module in ("i2c", "spi", "pwm", "watchdog", "adc")),
         ]), [])
         for path in ["sdk/driver.c", "target/model.elf", "boot.bin", "chip.pdf", "private.json"]:
             for prefix in [chip, fw]:

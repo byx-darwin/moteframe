@@ -5,7 +5,19 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "MH1902T package and pin planning without hardware access"
+description = "MH1902T pin planning and optional peripheral transactions"
+
+[features]
+default = []
+i2c = ["dep:moteframe-i2c"]
+spi = ["dep:embedded-hal"]
+pwm = []
+watchdog = []
+adc = []
+
+[dependencies]
+moteframe-i2c = { path = "../../../../crates/moteframe-i2c", version = "=0.2.0", features = ["controller"], optional = true }
+embedded-hal = { version = "=1.0.0", default-features = false, optional = true }
 
 [lints]
 workspace = true

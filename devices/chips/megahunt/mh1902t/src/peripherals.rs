@@ -2,6 +2,32 @@
 //! Clock counts come from SYSCTRL after ROM handoff. Never retune a live PLL.
 use crate::systick_reload;
 
+#[cfg(feature = "adc")]
+pub mod adc;
+#[cfg(feature = "i2c")]
+pub mod i2c;
+#[cfg(feature = "pwm")]
+pub mod pwm;
+#[cfg(feature = "spi")]
+pub mod spi;
+#[cfg(feature = "watchdog")]
+pub mod watchdog;
+
+/// Only this module can construct optional peripheral addresses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Peripheral(u32);
+
+#[cfg(any(
+    feature = "i2c",
+    feature = "spi",
+    feature = "pwm",
+    feature = "adc",
+    feature = "watchdog"
+))]
+const fn reg(address: u32) -> Register {
+    Register::Extra(Peripheral(address))
+}
+
 /// GPIO register banks, independent of bonding and board routing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -19,6 +45,15 @@ pub enum Port {
 /// The closed set of registers used by the reference profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Register {
+    /// An address from an enabled driver. Use `Self::access` for transfer width.
+    #[cfg(any(
+        feature = "i2c",
+        feature = "spi",
+        feature = "pwm",
+        feature = "watchdog",
+        feature = "adc"
+    ))]
+    Extra(Peripheral),
     /// HCLK cycles per millisecond.
     CoreCount,
     /// PCLK cycles per millisecond.
@@ -55,11 +90,44 @@ pub enum Register {
     Pending,
 }
 
+/// Width of an individual bus operation, independent of the Rust value type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// Read-only factory calibration byte. Never issue wider accesses here.
+    TrimByte,
+    /// A 16-bit register adjacent to reserved bits.
+    Halfword,
+    /// A naturally aligned 32-bit register.
+    Word,
+}
+
 impl Register {
-    /// Word-aligned MH1902T address. Never use this map on the MPS2 board.
+    /// Required access width. Direction and side effects are register-specific.
+    #[must_use]
+    pub const fn access(self) -> Access {
+        #[cfg(feature = "adc")]
+        if let Self::Extra(Peripheral(0x4000_800b | 0x4000_800d | 0x4000_800e)) = self {
+            return Access::TrimByte;
+        }
+        #[cfg(feature = "spi")]
+        if let Self::Extra(Peripheral(0x4001_a000)) = self {
+            return Access::Halfword;
+        }
+        Access::Word
+    }
+
+    /// MH1902T address, including byte-wide trim and halfword SPI control. Never use this map on the MPS2 board.
     #[must_use]
     pub const fn address(self) -> u32 {
         match self {
+            #[cfg(any(
+                feature = "i2c",
+                feature = "spi",
+                feature = "pwm",
+                feature = "watchdog",
+                feature = "adc"
+            ))]
+            Self::Extra(p) => p.0,
             Self::CoreCount => 0x4001_f02c,
             Self::BusCount => 0x4001_f030,
             Self::Gate => 0x4001_f004,
@@ -83,9 +151,9 @@ impl Register {
 
 /// Peripheral backend. Read-modify-write operations require exclusive ownership.
 pub trait Registers {
-    /// Perform one 32-bit read.
+    /// Perform one read at `Register::access` width, zero-extended to u32.
     fn read(&mut self, register: Register) -> u32;
-    /// Perform one 32-bit write.
+    /// Write once at `Register::access` width. Never write to a trim byte.
     fn write(&mut self, register: Register, value: u32);
 }
 
@@ -106,6 +174,14 @@ pub enum Error {
     TxUncertain,
     /// Receiver signalled a line or FIFO error.
     RxLine,
+    /// Unsupported period, divisor or poll budget.
+    InvalidConfig,
+    /// Bounded wait expired. A write may already have taken effect.
+    Timeout,
+    /// Hardware reported a transfer fault.
+    Transfer,
+    /// Reinitialization is required before another transfer.
+    RecoveryRequired,
 }
 
 /// Validated clock-derived values for the current boot.
@@ -116,6 +192,30 @@ pub struct Clocks {
     reload: u32,
 }
 impl Clocks {
+    /// Snapshot the current ROM clock counters without changing any peripheral.
+    /// # Errors
+    /// Reject zero, unstable or unsupported clock rates.
+    #[inline]
+    pub fn read(io: &mut impl Registers) -> Result<Self, Error> {
+        let h = io.read(R::CoreCount);
+        let p = io.read(R::BusCount);
+        if !(1..=144_000).contains(&h)
+            || p == 0
+            || p > h
+            || io.read(R::CoreCount) != h
+            || io.read(R::BusCount) != p
+        {
+            return Err(Error::Clock);
+        }
+        let core = h * 1000;
+        let reload = systick_reload(core, 1000).ok_or(Error::Clock)?;
+        Ok(Self {
+            core,
+            bus_ms: p,
+            reload,
+        })
+    }
+
     /// Effective core frequency in Hz.
     #[must_use]
     pub const fn core_hz(self) -> u32 {
@@ -145,29 +245,13 @@ fn update(io: &mut impl Registers, r: R, mask: u32, bits: u32) -> Result<(), Err
 /// Reject unusable clock counters before touching gates and stop on readback failure.
 pub fn initialize(io: &mut impl Registers) -> Result<Clocks, Error> {
     const GATES: u32 = (1 << 21) | (1 << 20) | 1;
-    let h = io.read(R::CoreCount);
-    let p = io.read(R::BusCount);
-    if !(1..=144_000).contains(&h)
-        || p == 0
-        || p > h
-        || io.read(R::CoreCount) != h
-        || io.read(R::BusCount) != p
-    {
-        return Err(Error::Clock);
-    }
-    let core = h * 1000;
-    let reload = systick_reload(core, 1000).ok_or(Error::Clock)?;
-    let bus = p * 1000;
+    let clocks = Clocks::read(io)?;
+    let bus = clocks.bus_ms * 1000;
     let divisor = (bus / 16 + 57_600) / 115_200;
     let nominal = 16 * 115_200 * divisor;
     if divisor == 0 || bus.abs_diff(nominal) > nominal / 100 * 3 {
         return Err(Error::Baud);
     }
-    let clocks = Clocks {
-        core,
-        bus_ms: p,
-        reload,
-    };
     update(io, R::Gate, GATES, GATES)?;
     // Leave GPIO and unrelated APB peripherals out of the write-only reset.
     io.write(R::Reset, (1 << 21) | 1);

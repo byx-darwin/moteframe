@@ -144,12 +144,19 @@ BINARIES = {"offline-model": "mh1902t-model", "sdk-reference": "mh1902t-referenc
             "sdk-replay": "mh1902t-replay"}
 
 
-def build(profile, freertos):
+OPTIONS = ("i2c", "spi", "pwm", "watchdog", "adc")
+
+
+def build(profile, freertos, options=()):
     binary = BINARIES[profile]
-    features = ["--features", profile + (",freertos" if freertos else "")]
+    features = ["--features", ",".join((profile, *options)) + (",freertos" if freertos else "")]
     tree = cargo("tree", *features, "--edges", "normal", "--prefix", "none", "--format", "{p}")
-    require([line.split()[0] for line in tree.splitlines()] ==
-            ["mh1902t-bringup", "mh1902t-chip"], "Unexpected dependency graph: " + tree)
+    expected = ["mh1902t-bringup", "mh1902t-chip"]
+    if "spi" in options:
+        expected.append("embedded-hal")
+    if "i2c" in options:
+        expected.append("moteframe-i2c")
+    require([line.split()[0] for line in tree.splitlines()] == expected, "Unexpected dependency graph: " + tree)
     cargo("clippy", *features, "--", "-D", "warnings")
     output = cargo("build", *features, "--message-format=json-render-diagnostics")
     images = [item["executable"] for item in map(json.loads, output.splitlines())
@@ -229,11 +236,11 @@ def run_replay(data, expected, fault=0):
                 f"Replay case {fault}: expected {expected}, got {result}")
 
 
-def run_reference(freertos):
+def run_reference(freertos, options=()):
     name = "freertos" if freertos else "bare"
     for profile in ("sdk-reference", "sdk-replay"):
-        image = build(profile, freertos)
-        print(profile, name, end=" ")
+        image = build(profile, freertos, options)
+        print(",".join((profile, *options)), name, end=" ")
         damaged = check_image(image, freertos, reference=True)
         data = image.read_bytes()
         reference_layout(data, profile == "sdk-replay")
@@ -248,6 +255,9 @@ if __name__ == "__main__":
     cargo("build", "--features", "freertos", reject="requires offline-model")
     cargo("build", "--features", "offline-model,sdk-reference", reject="conflicting MH1902T profiles")
     cargo("build", "--features", "sdk-reference,sdk-replay", reject="conflicting MH1902T profiles")
+    cargo("build", "--features", "offline-model,i2c", reject="optional peripherals require")
     for rtos in (False, True):
         run_profile(rtos)
         run_reference(rtos)
+        for opts in [*((f,) for f in OPTIONS), OPTIONS]:
+            run_reference(rtos, opts)
