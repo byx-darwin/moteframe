@@ -12,6 +12,9 @@ members = ["tests/product-link"]
 default-members = ["."]
 
 [features]
+resources = ["dep:moteframe-services", "moteframe-services/resources"]
+logging = ["dep:moteframe-services", "moteframe-services/logging"]
+diagnostics = ["dep:moteframe-services", "moteframe-services/diagnostics"]
 freertos = []
 ab-slot = []
 ab-supervisor = ["ab-ota", "fr8029dp-chip/boot-supervisor"]
@@ -46,6 +49,7 @@ ble-peripheral-radio = [
 ]
 
 [dependencies]
+moteframe-services = { path = "../../crates/moteframe-services", version = "=0.1.0", optional = true, default-features = false }
 moteframe-core = { path = "../../../crates/moteframe-core", version = "=0.2.0", optional = true, default-features = false }
 moteframe-display = { path = "../../../crates/moteframe-display", version = "=0.2.0", optional = true, default-features = false }
 fr8029dp-chip = { version = "=0.1.0", path = "../../chips/freqchip/fr802x/fr8029dp", optional = true, default-features = false }

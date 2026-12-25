@@ -373,6 +373,18 @@ mod arm {
         diagnostic(I2C_PROBE_RESULT, 2);
     }
 
+    // Leave the board's existing diagnostic ABI intact. Only terminal codes
+    // enter the optional trace, never handles or payload words.
+    fn report_fault(index: usize, code: u32) {
+        diagnostic(index, code);
+        #[cfg(any(feature = "logging", feature = "diagnostics"))]
+        moteframe_services::BOOT.fail(if index == CLOCK_FAULT {
+            0x4000 | code
+        } else {
+            code
+        });
+    }
+
     const PHASE: usize = 40;
     const WRITES: usize = 41;
     const VALUE_LOW: usize = 42;
@@ -541,7 +553,7 @@ mod arm {
         diagnostic(PHASE, 1);
         #[cfg(any(feature = "wearable-secure-probe", feature = "fr8026d-maintenance"))]
         if smp_entropy::initialize().is_err() {
-            diagnostic(APP_FAULT, 10);
+            report_fault(APP_FAULT, 10);
             diagnostic(PHASE, FAULTED);
             loop {
                 spin_loop();
@@ -612,7 +624,7 @@ mod arm {
             #[cfg(feature = "ble-gatt-ota")]
             // SAFETY: This maintenance image exclusively owns QSPI; acquisition is disabled.
             let Ok(mut ota) = (unsafe { crate::qspi_slots::ota_receiver() }) else {
-                diagnostic(APP_FAULT, 8);
+                report_fault(APP_FAULT, 8);
                 loop {
                     spin_loop();
                 }
@@ -807,7 +819,7 @@ mod arm {
                     critical_section::with(|cs| HOST_DEADLINE.borrow(cs).set(None));
                 }
                 if let Poll::Ready(error) = app.as_mut().poll(&mut context) {
-                    diagnostic(APP_FAULT, app_fault(&error));
+                    report_fault(APP_FAULT, app_fault(&error));
                     break;
                 }
                 // Also sample when the idle Host performs no time queries.
@@ -818,7 +830,7 @@ mod arm {
                 #[cfg(not(feature = "ble-gatt-event-driven"))]
                 let (_, fault) = TIME.sample();
                 if let Some(fault) = fault {
-                    diagnostic(CLOCK_FAULT, fault as u32);
+                    report_fault(CLOCK_FAULT, fault as u32);
                     break;
                 }
                 #[cfg(feature = "touchkey-feedback")]
@@ -869,7 +881,7 @@ mod arm {
                 fr8029d_chip::pwm::set_pa4(false);
             }
         } else {
-            diagnostic(APP_FAULT, 1);
+            report_fault(APP_FAULT, 1);
         }
         diagnostic(PHASE, FAULTED);
         loop {

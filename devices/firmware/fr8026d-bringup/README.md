@@ -1,5 +1,7 @@
 # FR8026D QFN32 SRAM 启动探针
 
+**可选服务离线验收**（`100ac12` 加本次工作区改动）　裸机和 FreeRTOS 的 release 镜像均通过全关、单开和全开预算。原有四个心跳配置及全开服务的 I²C + JEDEC 组合通过 Unicorn 启动回放，FreeRTOS 检查到首任务 SVC。[构建配置、资源增量与 ELF SHA-256](../../crates/moteframe-services/README.md)。本次未上板，实际栈水位和时序待测。
+
 首板验收从两份可由 SWD 装入 SRAM 的固件开始。裸机版在循环中递增心跳。FreeRTOS 版使用 Cortex-M33 内核端口，创建一个静态心跳任务和一个空闲任务。默认镜像保留双 I²C 初始化和只读 Flash 识别，两项都由调试器显式触发。裁剪镜像可单独选择其中一项，或只运行心跳。
 
 ## 产品按需选用

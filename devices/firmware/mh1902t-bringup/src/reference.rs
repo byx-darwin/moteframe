@@ -68,6 +68,8 @@ fn fail(code: u32) -> ! {
     unsafe {
         asm!("cpsid i", options(nostack));
     }
+    #[cfg(any(feature = "logging", feature = "diagnostics"))]
+    moteframe_services::BOOT.fail(code);
     DIAGNOSTIC.store(code, Relaxed);
     #[cfg(feature = "sdk-replay")]
     replay::exit(code);
@@ -159,6 +161,8 @@ fn enable_irq() {
 
 #[unsafe(no_mangle)]
 extern "C" fn reference_main() -> ! {
+    #[cfg(any(feature = "logging", feature = "diagnostics"))]
+    moteframe_services::BOOT.start();
     if INITIALIZED.swap(0, Relaxed) != 0x1902_0001 {
         fail(9);
     }
@@ -171,6 +175,39 @@ extern "C" fn reference_main() -> ! {
             || (0xe000_ed10 as *const u32).read_volatile() & 6 != 0
         {
             fail(11);
+        }
+    }
+    #[cfg(feature = "resources")]
+    {
+        use moteframe_services::resources::Map;
+        const UART0: u32 = 1;
+        const TIMM0: u32 = 2;
+        const SYSTICK: u32 = 4;
+        const I2C: u32 = 8;
+        const SPI: u32 = 16;
+        const PWM_PAD: u32 = 32;
+        const ADC: u32 = 64;
+        const WATCHDOG: u32 = 128;
+        // Only the offline reference wiring. PinPlan separately checks pad aliases.
+        const REQUIRED: u32 = UART0 | TIMM0 | SYSTICK | I2C | SPI | PWM_PAD | ADC | WATCHDOG;
+        let request = UART0
+            | TIMM0
+            | SYSTICK
+            | (u32::from(cfg!(feature = "i2c")) * I2C)
+            | (u32::from(cfg!(feature = "spi")) * SPI)
+            | (u32::from(cfg!(feature = "pwm")) * PWM_PAD)
+            | (u32::from(cfg!(feature = "adc")) * ADC)
+            | (u32::from(cfg!(feature = "watchdog")) * WATCHDOG);
+        #[cfg(feature = "sdk-replay")]
+        let request = if replay::fault() == 40 {
+            request | 256
+        } else {
+            request
+        };
+        static BOARD: Map = Map::new(0, REQUIRED);
+        // The startup owner retains this entire route until reset.
+        if BOARD.claim(0, request).is_err() {
+            fail(40)
         }
     }
     let clocks = match hw::initialize(&mut Bus) {
@@ -241,6 +278,8 @@ extern "C" fn heartbeat(_: *mut core::ffi::c_void) -> ! {
         feature = "adc"
     ))]
     let _devices = optional::start();
+    #[cfg(any(feature = "logging", feature = "diagnostics"))]
+    moteframe_services::BOOT.ready();
     #[cfg(not(feature = "sdk-replay"))]
     loop {
         observe_three_beats();

@@ -87,6 +87,8 @@ mod device {
 
     #[unsafe(no_mangle)]
     extern "C" fn fr29dp_main() -> ! {
+        #[cfg(any(feature = "logging", feature = "diagnostics"))]
+        moteframe_services::BOOT.start();
         // SAFETY: These are aligned read-only observations of privileged CPU
         // and system clock registers on the selected FR802x target.
         let startup = unsafe {
@@ -100,6 +102,25 @@ mod device {
         };
         if let Err(error) = startup.verify() {
             fr29dp_fail(error as u32);
+        }
+        #[cfg(feature = "resources")]
+        {
+            use moteframe_services::resources::Map;
+            const SYSTICK: u32 = 1;
+            const PSRAM: u32 = 2;
+            const RADIO: u32 = 4;
+            const REQUIRED: u32 = SYSTICK | PSRAM | RADIO;
+            let request = SYSTICK
+                | (u32::from(cfg!(feature = "psram")) * PSRAM)
+                | (u32::from(cfg!(any(
+                    feature = "ble-scan",
+                    feature = "ble-peripheral-radio"
+                ))) * RADIO);
+            static BOARD: Map = Map::new(0, REQUIRED);
+            // The startup owner retains this entire route until reset.
+            if BOARD.claim(0, request).is_err() {
+                fr29dp_fail(0x10f);
+            }
         }
         run_heartbeat()
     }
@@ -118,6 +139,8 @@ mod device {
             CSR.write_volatile(0x05);
         }
         startup_status::record(Phase::BareRunning);
+        #[cfg(any(feature = "logging", feature = "diagnostics"))]
+        moteframe_services::BOOT.ready();
         #[cfg(psram_debug_probe)]
         let mut service_psram = psram_command_service();
         #[cfg(any(feature = "ble-gatt-peripheral", feature = "ble-gatt-dual"))]
@@ -155,6 +178,8 @@ mod device {
     #[unsafe(no_mangle)]
     extern "C" fn fr29dp_heartbeat_task(_: *mut core::ffi::c_void) -> ! {
         startup_status::record(Phase::FreeRtosRunning);
+        #[cfg(any(feature = "logging", feature = "diagnostics"))]
+        moteframe_services::BOOT.ready();
         #[cfg(psram_debug_probe)]
         let mut service_psram = psram_command_service();
         #[cfg(any(feature = "ble-gatt-peripheral", feature = "ble-gatt-dual"))]
@@ -311,6 +336,8 @@ mod device {
 
     #[unsafe(no_mangle)]
     extern "C" fn fr29dp_fail(code: u32) -> ! {
+        #[cfg(any(feature = "logging", feature = "diagnostics"))]
+        moteframe_services::BOOT.fail(code);
         startup_status::record(Phase::Fault(code));
         // SAFETY: An unrecoverable fault ends the probe; it has no more tasks.
         unsafe { asm!("cpsid i", options(nomem, nostack)) };

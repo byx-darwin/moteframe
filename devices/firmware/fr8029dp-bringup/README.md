@@ -1,5 +1,7 @@
 # FR8029DP 启动、PSRAM 与 BLE 探针
 
+**可选服务离线验收**（`100ac12` 加本次工作区改动）　裸机和 FreeRTOS 的 release 镜像均通过全关、单开和全开预算。全开服务的参考 A/B 应用与独立产品夹具通过 32 组签名升级回放，覆盖双槽、两种运行时和两种角色。[构建配置、资源增量与 ELF SHA-256](../../crates/moteframe-services/README.md)。本次未上板，实际栈水位和时序待测。
+
 裸机和 FreeRTOS 共用启动入口。独立角色探针装载至片内 SRAM，双角色的离线验收 ELF 采用 Flash 映射布局。固件运行 100 ms 周期心跳，调试器通过 ELF 符号观察进度和栈水位。FR8029D/FR8029DP QFN68 RD V1.2 的参考最小系统使用 24 MHz 晶体、PB6/SWCLK 和 PB7/SWDIO。实际产品板接线以自己的原理图为准。
 
 仅构建心跳或 PSRAM 时，链接范围采用《FR802x_FR803x 参考手册》V1.5 §2.3 给出的 SRAM0 区域，沿用系列 SRAM 探针的上部 24 KiB 布局。

@@ -22,7 +22,7 @@ static PERIOD: AtomicU32 = AtomicU32::new(0);
 static MODE: AtomicU32 = AtomicU32::new(0);
 static TX: AtomicU32 = AtomicU32::new(0);
 static ACK: AtomicU32 = AtomicU32::new(0);
-fn fault() -> u32 {
+pub(super) fn fault() -> u32 {
     REPLAY_CASE.load(Relaxed) & 255
 }
 
@@ -162,6 +162,35 @@ pub(super) fn done() -> ! {
 }
 
 pub(super) fn exit(code: u32) -> ! {
+    #[cfg(feature = "diagnostics")]
+    let code = {
+        let report = moteframe_services::BOOT.snapshot();
+        if report.first != code || (code == 0 && report.stage != 2) {
+            41
+        } else {
+            code
+        }
+    };
+    #[cfg(feature = "logging")]
+    let code = {
+        use moteframe_services::logging::Level;
+        let expected = if code == 0 {
+            (Level::Info, 0, 2)
+        } else {
+            (Level::Error, 0, code as u16)
+        };
+        if moteframe_services::BOOT.recent(0) != Some(expected) {
+            42
+        } else {
+            code
+        }
+    };
+    #[cfg(feature = "resources")]
+    let code = if fault() == 40 && (GATE.load(Relaxed) != 0 || TX.load(Relaxed) != 0) {
+        43
+    } else {
+        code
+    };
     let mut message = *b"REF 00\n\0";
     message[4] += (code / 10) as u8;
     message[5] += (code % 10) as u8;

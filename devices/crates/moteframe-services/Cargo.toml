@@ -1,0 +1,17 @@
+[package]
+workspace = "../.."
+name = "moteframe-services"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = []
+resources = []
+logging = []
+diagnostics = []
+
+[lints]
+workspace = true

@@ -123,6 +123,13 @@ fn write32(address: usize, value: u32) {
 }
 
 fn diagnostic(index: usize, value: u32) {
+    #[cfg(all(
+        feature = "ble-gatt-board",
+        any(feature = "logging", feature = "diagnostics")
+    ))]
+    if index == 2 && value != 0 {
+        moteframe_services::BOOT.fail(value);
+    }
     // SAFETY: The linker reserves 64 words. All producers use constant bounded indices.
     unsafe {
         write_volatile(
@@ -273,6 +280,26 @@ extern "C" fn fr8029d_probe_main(boot_vtor: u32) -> ! {
     diagnostic(1, 1);
     diagnostic(9, boot_vtor);
     diagnostic(0, u32::from_le_bytes(*b"FA1M"));
+    #[cfg(any(feature = "logging", feature = "diagnostics"))]
+    moteframe_services::BOOT.start();
+    #[cfg(feature = "resources")]
+    {
+        use moteframe_services::resources::Map;
+        const RADIO: u32 = 1;
+        const TICK: u32 = 2;
+        const REQUIRED: u32 = RADIO | TICK;
+        static BOARD: Map = Map::new(0, REQUIRED);
+        // The startup owner retains this entire route until reset.
+        if BOARD.claim(0, REQUIRED).is_err() {
+            #[cfg(all(
+                not(feature = "ble-gatt-board"),
+                any(feature = "logging", feature = "diagnostics")
+            ))]
+            moteframe_services::BOOT.fail(0x5253);
+            diagnostic(2, 0x5253);
+            park();
+        }
+    }
     #[cfg(feature = "ble-gatt-board")]
     {
         #[cfg(not(feature = "fr8026d-radio"))]
@@ -351,6 +378,8 @@ extern "C" fn fr8029d_probe_main(boot_vtor: u32) -> ! {
 fn run_gatt_foreground(
     #[cfg(feature = "fr8026d-maintenance")] board: &fr8026d_bringup::product::hardware::Maintenance,
 ) -> ! {
+    #[cfg(any(feature = "logging", feature = "diagnostics"))]
+    moteframe_services::BOOT.ready();
     #[cfg(feature = "fr8026d-radio")]
     let radio = gatt_board_radio::Radio::after_cold_start();
     #[cfg(not(feature = "fr8026d-radio"))]
@@ -385,9 +414,15 @@ extern "C" fn run_ble_task(_parameter: *mut core::ffi::c_void) {
 
 #[cfg(not(feature = "ble-gatt-board"))]
 fn run_advertisement_probe(boot_vtor: u32) -> ! {
+    #[cfg(any(feature = "logging", feature = "diagnostics"))]
+    moteframe_services::BOOT.ready();
     let state = match advertise(boot_vtor) {
         Ok(()) => 6,
-        Err(code) => code,
+        Err(code) => {
+            #[cfg(any(feature = "logging", feature = "diagnostics"))]
+            moteframe_services::BOOT.fail(code);
+            code
+        }
     };
     diagnostic(2, state);
     park()
@@ -395,6 +430,8 @@ fn run_advertisement_probe(boot_vtor: u32) -> ! {
 
 #[panic_handler]
 fn panic(_info: &PanicInfo<'_>) -> ! {
+    #[cfg(any(feature = "logging", feature = "diagnostics"))]
+    moteframe_services::BOOT.fail(0xffff);
     park()
 }
 

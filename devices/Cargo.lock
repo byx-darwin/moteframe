@@ -758,6 +758,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "moteframe-services"
+version = "0.1.0"
+
+[[package]]
 name = "moteframe-sgm41562"
 version = "0.1.0"
 dependencies = [

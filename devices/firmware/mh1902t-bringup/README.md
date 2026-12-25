@@ -1,5 +1,7 @@
 # MH1902T 无蓝牙移植
 
+**可选服务离线验收**（`100ac12` 加本次工作区改动）　裸机和 FreeRTOS 的 release 镜像均通过全关、单开和全开预算。参考启动和 M4 全开均通过 QEMU 回放。故障 40 请求未知资源，确认拒绝时模拟时钟门控值与 UART 发送计数为零，日志与诊断首错一致。另通过 17 项故障回归。[构建配置、资源增量与 ELF SHA-256](../../crates/moteframe-services/README.md)。本次未上板，实际栈水位和时序待测。
+
 目标为《MH1902T 芯片简介 V1.4》§1.2 的 SC300 / ARMv7-M，使用 `thumbv7m-none-eabi`。裸机和 FreeRTOS 共享[芯片驱动](../../chips/megahunt/mh1902t/src/peripherals.rs)及[参考启动流程](src/reference.rs)。默认只依赖本固件和 MH1902T 芯片包。可选驱动按需引入依赖，无 BLE。**当前仅离线验证，三种 ELF 都不能直接用于成品烧录。**
 
 | 必选配置（三选一） | 产物 | 验证范围 |

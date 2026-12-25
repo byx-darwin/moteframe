@@ -85,6 +85,7 @@ ROOT_FILES = {
     "docs/ui-configuration-review-r02.md", "docs/ui-configuration-implementation.md", "docs/ui-configuration.md", "docs/plans/2026-11-02-ui-configuration.md",
 }
 SCRIPTS = {
+    "devices/scripts/firmware_budget.py", "scripts/tests/test_firmware_budget.py",
     "scripts/build_cache.py", "scripts/tests/test_build_cache.py",
     "scripts/check_secrets.py", "scripts/tests/test_secrets.py",
     "scripts/check_boundary.py", "scripts/commit_message.py", "scripts/check_example.py",
@@ -113,6 +114,7 @@ REVIEWED_HANDBOOKS = {
 BINARY_SUFFIXES = {".bin", ".lib", ".a", ".elf", ".hex", ".pdf", ".doc", ".docx", ".png", ".jpg", ".zip", ".7z", ".rar", ".pem", ".key"}
 DEVICE_FIRMWARE = {"fr8026d-bringup", "fr8029d-bringup", "fr8029dp-bringup"}
 SHARED_DEVICE_CRATES = {
+    "moteframe-services",
     "ble-controller", "ble-host-trouble", "moteframe-ota", "moteframe-wearable-protocol",
     "moteframe-bd1866", "moteframe-gh3026",
     "moteframe-gx112", "moteframe-sc7a20", "moteframe-sgm41562",

@@ -57,8 +57,28 @@ pub static fr26_jedec_id: AtomicU32 = AtomicU32::new(0);
 
 /// Reset initialized RAM before entering here. Clock checks are read-only.
 pub fn verify_startup() {
+    #[cfg(any(feature = "logging", feature = "diagnostics"))]
+    moteframe_services::BOOT.start();
     if fr26_phase.load(Relaxed) != INIT || fr26_heartbeat.load(Relaxed) != 0 {
         fr26_fail(0xb001);
+    }
+    #[cfg(feature = "resources")]
+    {
+        use moteframe_services::resources::Map;
+        const SYSTICK: u32 = 1;
+        const I2C_PAIR: u32 = 2;
+        const QSPI: u32 = 4;
+        const ANALOG: u32 = 8;
+        const REQUIRED: u32 = SYSTICK | I2C_PAIR | QSPI | ANALOG;
+        let request = SYSTICK
+            | (u32::from(cfg!(feature = "i2c")) * I2C_PAIR)
+            | (u32::from(cfg!(feature = "jedec")) * QSPI)
+            | (u32::from(cfg!(feature = "battery")) * ANALOG);
+        static BOARD: Map = Map::new(0, REQUIRED);
+        // The startup owner retains this entire route until reset.
+        if BOARD.claim(0, request).is_err() {
+            fr26_fail(0xb004);
+        }
     }
     let (sel, div) = clock_registers();
     if !super::clock::supports_24_mhz(sel, div) {
@@ -100,6 +120,8 @@ impl Probe {
     /// Before requesting JEDEC the operator must exclude DMA, XIP, debugger
     /// memory polling and other QSPI users until completion or confirmed idle.
     pub unsafe fn claim() -> Self {
+        #[cfg(any(feature = "logging", feature = "diagnostics"))]
+        moteframe_services::BOOT.ready();
         Self {
             #[cfg(feature = "i2c")]
             buses: None,
@@ -174,6 +196,8 @@ impl Probe {
 pub extern "C" fn fr26_fail(code: u32) -> ! {
     // SAFETY: Terminal failure in the privileged probe.
     unsafe { asm!("cpsid i", options(nostack)) }
+    #[cfg(any(feature = "logging", feature = "diagnostics"))]
+    moteframe_services::BOOT.fail(code);
     fr26_phase.store(code, Relaxed);
     loop {
         core::hint::spin_loop();

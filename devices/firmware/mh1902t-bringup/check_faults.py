@@ -24,11 +24,12 @@ class ModelFaults(unittest.TestCase):
         crate = Path("crates/moteframe-i2c")
         shutil.copytree(devices.parent / crate, root / crate, ignore=shutil.ignore_patterns("target"))
         self.fw = self.tmp / "firmware" / check.ROOT.name
-        for part in ("firmware/" + check.ROOT.name, "chips/megahunt/mh1902t", "runtimes/freertos"):
+        for part in ("firmware/" + check.ROOT.name, "chips/megahunt/mh1902t",
+                     "crates/moteframe-services", "runtimes/freertos"):
             shutil.copytree(devices / part, self.tmp / part, ignore=shutil.ignore_patterns("target"))
         workspace = (devices / "Cargo.toml").read_text()
         (self.tmp / "Cargo.toml").write_text(
-            '[workspace]\nmembers = ["chips/megahunt/mh1902t"]\n' + workspace[workspace.index("resolver ="):])
+            '[workspace]\nmembers = ["chips/megahunt/mh1902t", "crates/moteframe-services"]\n' + workspace[workspace.index("resolver ="):])
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         self.env["CARGO_TARGET_DIR"] = str(self.tmp / "target")
 

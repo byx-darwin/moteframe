@@ -144,6 +144,7 @@ BINARIES = {"offline-model": "mh1902t-model", "sdk-reference": "mh1902t-referenc
             "sdk-replay": "mh1902t-replay"}
 
 
+SERVICES = ("resources", "logging", "diagnostics")
 OPTIONS = ("i2c", "spi", "pwm", "watchdog", "adc")
 
 
@@ -156,6 +157,8 @@ def build(profile, freertos, options=()):
         expected.append("embedded-hal")
     if "i2c" in options:
         expected.append("moteframe-i2c")
+    if any(feature in options for feature in SERVICES):
+        expected.append("moteframe-services")
     require([line.split()[0] for line in tree.splitlines()] == expected, "Unexpected dependency graph: " + tree)
     cargo("clippy", *features, "--", "-D", "warnings")
     output = cargo("build", *features, "--message-format=json-render-diagnostics")
@@ -247,6 +250,8 @@ def run_reference(freertos, options=()):
         if profile == "sdk-replay":
             run_replay(data, 0)
             run_replay(damaged, 9)
+            if "resources" in options:
+                run_replay(data, 40, 40)
             print(f"PASS {name} reference handoff, IRQ9, three beats and bad init rejection")
 
 
@@ -259,5 +264,8 @@ if __name__ == "__main__":
     for rtos in (False, True):
         run_profile(rtos)
         run_reference(rtos)
+        # Verify the recorder and ownership rejection in both schedulers.
+        run_reference(rtos, SERVICES)
+        run_reference(rtos, OPTIONS + SERVICES)
         for opts in [*((f,) for f in OPTIONS), OPTIONS]:
             run_reference(rtos, opts)

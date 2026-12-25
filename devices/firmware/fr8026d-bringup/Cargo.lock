@@ -444,6 +444,7 @@ dependencies = [
  "embassy-sync",
  "fr8026d-chip",
  "moteframe-ota",
+ "moteframe-services",
  "moteframe-wearable-protocol",
 ]
 
@@ -653,6 +654,10 @@ version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
 ]
+
+[[package]]
+name = "moteframe-services"
+version = "0.1.0"
 
 [[package]]
 name = "moteframe-wearable-protocol"

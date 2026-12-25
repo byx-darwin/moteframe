@@ -99,6 +99,10 @@ independent:
 	cargo test --manifest-path crates/moteframe-assets/Cargo.toml --all-targets --offline --locked
 	cargo test --manifest-path crates/moteframe-input/Cargo.toml --all-targets --offline --locked
 
+.PHONY: firmware-budget
+firmware-budget:
+	@$(PYTHON) -B devices/scripts/firmware_budget.py
+
 supply-chain:
 	cargo deny --offline --locked check --disable-fetch
 	@set -e; for manifest in devices/Cargo.toml devices/firmware/*/Cargo.toml; do \

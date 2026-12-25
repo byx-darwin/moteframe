@@ -503,6 +503,7 @@ dependencies = [
  "moteframe-ble",
  "moteframe-i2c",
  "moteframe-ota",
+ "moteframe-services",
  "moteframe-storage",
  "moteframe-wearable-protocol",
  "p256",
@@ -734,6 +735,10 @@ dependencies = [
  "p256",
  "sha2 0.10.9",
 ]
+
+[[package]]
+name = "moteframe-services"
+version = "0.1.0"
 
 [[package]]
 name = "moteframe-storage"

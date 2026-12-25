@@ -399,6 +399,7 @@ dependencies = [
  "moteframe-core",
  "moteframe-display",
  "moteframe-ota",
+ "moteframe-services",
  "p256",
 ]
 
@@ -600,6 +601,10 @@ dependencies = [
  "p256",
  "sha2 0.10.9",
 ]
+
+[[package]]
+name = "moteframe-services"
+version = "0.1.0"
 
 [[package]]
 name = "nb"

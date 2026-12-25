@@ -31,6 +31,9 @@ test = false
 bench = false
 
 [features]
+resources = ["dep:moteframe-services", "moteframe-services/resources"]
+logging = ["dep:moteframe-services", "moteframe-services/logging"]
+diagnostics = ["dep:moteframe-services", "moteframe-services/diagnostics"]
 default = []
 offline-model = []
 sdk-reference = []
@@ -43,6 +46,7 @@ watchdog = ["mh1902t-chip/watchdog"]
 adc = ["mh1902t-chip/adc"]
 
 [dependencies]
+moteframe-services = { path = "../../crates/moteframe-services", version = "=0.1.0", optional = true, default-features = false }
 mh1902t-chip = { path = "../../chips/megahunt/mh1902t", version = "=0.1.0" }
 
 [profile.release]
