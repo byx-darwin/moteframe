@@ -1,0 +1,14 @@
+{
+  "before": {
+    "version": "synthetic-1",
+    "operations": {
+      "read": {"abi": "u32", "unit": "ticks", "completion": "callback", "context": "isr", "lifetime": "until idle", "errors": "status"}
+    }
+  },
+  "after": {
+    "version": "synthetic-2",
+    "operations": {
+      "read": {"abi": "u32", "unit": "ms", "completion": "callback", "context": "task", "lifetime": null, "errors": "status"}
+    }
+  }
+}

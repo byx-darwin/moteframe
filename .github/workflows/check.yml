@@ -3,11 +3,21 @@ on: [push, pull_request]
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   offline-regression:
+    timeout-minutes: 35
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
       - name: Prepare pinned Rust toolchain
         run: rustup show
       - name: Fetch locked dependencies before offline verification
@@ -20,13 +30,33 @@ jobs:
           echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tgz' | sha256sum --check -
           tar -xzf gitleaks.tgz gitleaks
           echo "$PWD" >> "$GITHUB_PATH"
+      - name: Scan the checked-out sources before building
+        run: make secrets
       - name: Verify locked embedded guides, portable host and Cortex-M33 offline
-        run: make skills check build
+        run: |
+          make skills check build
+          echo "Python 3.11 · guide lock, host tests, portable budgets and Cortex-M33 passed" >> "$GITHUB_STEP_SUMMARY"
+      - name: Prepare pinned policy tools and advisory data
+        run: |
+          cargo install --locked --version 0.19.8 cargo-deny
+          cargo install --locked --version 1.47.0 typos-cli
+          cargo deny fetch db
+          for manifest in devices/Cargo.toml devices/firmware/*/Cargo.toml examples/*/Cargo.toml; do
+            cargo fetch --locked --manifest-path "$manifest"
+          done
+      - name: Check dependency policy and spelling
+        run: |
+          make supply-chain
+          typos --hidden --exclude .git
+          echo "Gitleaks, cargo-deny and typos passed" >> "$GITHUB_STEP_SUMMARY"
 
   device-regression:
+    timeout-minutes: 75
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Prepare pinned Rust toolchain
         run: rustup show
       - name: Fetch locked device dependencies before offline builds
@@ -223,6 +253,14 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/fr80-model"
           "$RUNNER_TEMP/fr80-model/bin/pip" install pyelftools==0.32 unicorn==2.1.4
+      - name: Check independent products and all service budgets offline
+        env:
+          MOTEFRAME_PRODUCT_REVISION: ${{ github.sha }}
+          FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
+        run: |
+          model="$RUNNER_TEMP/fr80-model/bin/python"
+          make external-product PYTHON="$model"
+          make firmware-summary PYTHON="$model" >> "$GITHUB_STEP_SUMMARY"
       - name: Check FR8029DP startup, PSRAM and BLE qualification in both runtimes
         working-directory: devices/firmware/fr8029dp-bringup
         env:
@@ -545,11 +583,22 @@ jobs:
         run: |
           tclsh test_flash_trial.tcl
           python3 -m unittest discover
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Verify guides and execute reviewed host cases on Python 3.14
+        run: |
+          python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates scripts.tests.test_contract_review
+          make guide-tests
+          echo "Python 3.14 · reviewed exact host cases passed" >> "$GITHUB_STEP_SUMMARY"
 
   mac-probe-regression:
+    timeout-minutes: 15
     runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Test Bluetooth acceptance tools offline
         run: |
           swift -D BLE_CONNECT_TESTS devices/scripts/ble_connect.swift

@@ -34,3 +34,23 @@ code. For startup changes follow the [offline prerequisites](../../../devices/fi
 [fault cases](../../../devices/firmware/mh1902t-bringup/check_faults.py).
 `sdk-reference` is link evidence. `sdk-replay` exercises the model.
 Measure real timing separately only within the approved hardware scope.
+
+The offline guide gate requires one passing host test from the framework root.
+
+```sh
+cargo test --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --test peripherals bounded_uart_no_implicit_retry -- --exact
+```
+
+For normalized, public operation contracts compare the two revisions with the
+[review tool](../../../scripts/contract_review.py). From the framework root
+the [synthetic change](../../../scripts/probes/sdk-example.json) requires review
+(exit 1). Check the changed unit and context and the missing lifetime.
+
+```sh
+rc=0
+python3 -B scripts/contract_review.py sdk scripts/probes/sdk-example.json || rc=$?
+test "$rc" = 1
+```
+
+Use [the input rules](../../../docs/standards/README.md#契约与回放) for private
+comparisons. Identical declarations alone do not qualify a vendor binary.

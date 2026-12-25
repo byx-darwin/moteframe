@@ -38,6 +38,8 @@ RUST_FILES = {
 }
 PACKAGE_DOCS = {"moteframe-storage": {"storage-config-snapshot.md"}}
 ROOT_FILES = {
+    "examples/external-services/Cargo.toml", "examples/external-services/Cargo.lock",
+    "examples/external-services/src/main.rs",
     "embedded-skills.lock.json",
     "docs/standards/README.md", "docs/standards/rust-coding.md",
     "docs/standards/runtime-safety.md", "docs/standards/hal-contract.md",
@@ -93,6 +95,9 @@ ROOT_FILES = {
     "docs/ui-configuration-review-r02.md", "docs/ui-configuration-implementation.md", "docs/ui-configuration.md", "docs/plans/2026-11-02-ui-configuration.md",
 }
 SCRIPTS = {
+    "scripts/check_product.py", "scripts/guide_cases.py", "scripts/contract_review.py",
+    "scripts/probes/sdk-example.json", "scripts/probes/replay-example.json",
+    "scripts/tests/test_agent_gates.py", "scripts/tests/test_contract_review.py",
     "scripts/check_skills.py", "scripts/tests/test_skills.py",
     "devices/scripts/firmware_budget.py", "scripts/tests/test_firmware_budget.py",
     "scripts/build_cache.py", "scripts/tests/test_build_cache.py",
@@ -393,7 +398,8 @@ def validate_files(root):
             elif path in worktrees:
                 directories.remove(name)
             elif path.relative_to(root).as_posix() in (
-                {"examples/ui-low-memory/target", "examples/device-foundation/target"} | DEVICE_BUILD_DIRS
+                {"examples/ui-low-memory/target", "examples/device-foundation/target",
+                 "examples/external-services/target"} | DEVICE_BUILD_DIRS
             ):
                 directories.remove(name)
         for name in files:

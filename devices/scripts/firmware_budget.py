@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -42,6 +43,63 @@ def check_ram_sections(sections):
             raise ValueError(f"unbudgeted writable section: {section.name}")
 
 
+def service_paths(graph, options):
+    """Compare the target's resolved normal dependencies with the shipping selection."""
+    stack, paths, providers = [], [], set()
+    unexpected = set()
+    root_services = set()
+    wanted = set(options)
+    for line in graph.splitlines():
+        match = re.fullmatch(r"(\d+)([\w-]+) (v[^|]+)\|([^ ]*)(?: \(\*\))?", line)
+        if not match:
+            raise ValueError("invalid Cargo tree row")
+        depth, name, identity, features = match.groups()
+        level = int(depth)
+        if level > len(stack) or (level == 0 and stack):
+            raise ValueError("invalid dependency depth or multiple roots")
+        stack[level:] = [name]
+        active = set(features.split(",")) if features else set()
+        if level == 0:
+            if len(active & {"ble-gatt-peripheral", "ble-gatt-client", "ble-gatt-dual"}) > 1:
+                raise ValueError("conflicting GATT profiles")
+            root_services = active.intersection(FEATURES)
+        if name == "moteframe-services":
+            path = " -> ".join(stack)
+            if not wanted or active != wanted:
+                unexpected.add(tuple(sorted(active)))
+            paths.append(path)
+            providers.add(identity)
+    if unexpected:
+        raise ValueError(f"unexpected unified service selection {sorted(unexpected)} via {paths}")
+    if not stack or len(providers) != int(bool(wanted)) or root_services != wanted:
+        raise ValueError("missing or conflicting service providers or root features")
+    return paths
+
+
+def resolved_services(tree, env, options):
+    graph = subprocess.check_output(tree + ["-e", "normal", "--prefix", "depth", "--format", "{p}|{f}"],
+                                    cwd=ROOT, env=env, text=True)
+    try:
+        return service_paths(graph, options)
+    except ValueError as exc:
+        if "moteframe-services v" not in graph:
+            raise
+        # Package features are unified. Only the reverse feature tree attributes activation.
+        try:
+            why = subprocess.check_output(tree + ["-e", "normal,features", "-i", "moteframe-services"],
+                                          cwd=ROOT, env=env, text=True, stderr=subprocess.STDOUT)
+        except subprocess.CalledProcessError as failure:
+            why = failure.output
+        raise ValueError(f"{exc}\n{why.replace(str(ROOT), '.')}") from exc
+
+
+def check_symbols(options, board, boot):
+    # Current reference binaries use a single static Map and a shared Monitor.
+    expected = 32 * ("logging" in options) + 16 * ("diagnostics" in options)
+    if boot != expected or board != (12 if "resources" in options else 0):
+        raise ValueError(f"unexpected service symbols: BOARD={board}, BOOT={boot}")
+
+
 def measure(blob, chip, rtos):
     from elftools.elf.elffile import ELFFile
     elf = ELFFile(io.BytesIO(blob))
@@ -49,6 +107,9 @@ def measure(blob, chip, rtos):
         raise ValueError("expected ARM ELF32")
     check_ram_sections(elf.iter_sections())
     symbols = {s.name: s for s in elf.get_section_by_name(".symtab").iter_symbols()}
+    # Rust v0 symbols contain length-prefixed identifiers. Fail closed on drift.
+    board = sum(s["st_size"] for n, s in symbols.items() if n.endswith("5BOARD"))
+    boot = sum(s["st_size"] for n, s in symbols.items() if n.endswith("18moteframe_services4BOOT"))
     top = symbols["__stack_top"]["st_value"]
     bottom = symbols["__stack_bottom"]["st_value"]
     msp = top - bottom
@@ -93,7 +154,7 @@ def measure(blob, chip, rtos):
         cursor += len(payload)
     if not loads or struct.unpack_from("<I", loads[0][1])[0] != top:
         raise ValueError("missing reset vectors or wrong stack pointer")
-    return dict(load=cursor - ORIGIN[chip], static=static, msp=msp, task_stacks=sum(tasks),
+    return dict(board_bytes=board, boot_bytes=boot, load=cursor - ORIGIN[chip], static=static, msp=msp, task_stacks=sum(tasks),
                 separate_stacks=separate, reserved_diagnostics=reserved,
                 storage="SRAM" if ORIGIN[chip] >= 0x20000000 else "Flash",
                 sha256=hashlib.sha256(blob).hexdigest(), payload_sha256=digest.hexdigest())
@@ -116,10 +177,18 @@ def build(chip, rtos, options, directory):
     else:
         cmd = ["cargo", "build", "--frozen", "--release", "--target", target,
                "--manifest-path", str(fw / "Cargo.toml"), "--bin", binary, "--no-default-features"]
-    cmd += ["--features", ",".join(features)]
-    subprocess.run(cmd, cwd=ROOT, env=dict(os.environ, CARGO_TARGET_DIR=directory), check=True)
+    selection = ["--features", ",".join(features)]
+    env = dict(os.environ, CARGO_TARGET_DIR=directory)
+    tree = ["cargo", "tree", "--frozen", "--target", target, "--manifest-path", str(fw / "Cargo.toml"),
+            "-p", chip + "-bringup"]
+    if chip != "fr8029d":
+        tree.append("--no-default-features")
+    paths = resolved_services(tree + selection, env, options)
+    subprocess.run(cmd + selection, cwd=ROOT, env=env, check=True)
     path = Path(directory) / target / "release" / binary
-    return dict(measure(path.read_bytes(), chip, rtos), chip=chip, runtime="freertos" if rtos else "bare",
+    image = measure(path.read_bytes(), chip, rtos)
+    check_symbols(options, image["board_bytes"], image["boot_bytes"])
+    return dict(image, service_paths=paths, services=list(options), chip=chip, runtime="freertos" if rtos else "bare",
                 binary=binary, target=target, features=features, profile="release")
 
 
@@ -148,14 +217,36 @@ def matrix(chips, directory):
                 yield dict(row, delta_load=pair[0]-off[0], delta_static=pair[1]-off[1])
 
 
+def summary(rows, chips):
+    expected = {(chip, runtime, opts) for chip in chips
+                for runtime in ("bare", "freertos") for opts in PROFILES}
+    keys = [(r["chip"], r["runtime"], tuple(r["services"])) for r in rows]
+    if len(keys) != len(expected) or set(keys) != expected:
+        raise ValueError("incomplete or duplicate budget profiles")
+    lines = ["### Firmware budgets (bytes)", "",
+             "| Chip | Runtime | Services | Load (delta) | Static RAM (delta) | MSP | Task stacks | Diagnostics |",
+             "|---|---|---|---:|---:|---:|---:|---:|"]
+    for r in rows:
+        lines.append(f"| {r['chip']} | {r['runtime']} | {','.join(r['services']) or 'off'} | "
+                     f"{r['storage']} {r['load']} ({r['delta_load']:+}) | "
+                     f"{r['static']} ({r['delta_static']:+}) | {r['msp']} | {r['task_stacks']} | {r['reserved_diagnostics']} |")
+    return "\n".join(lines + ["", "Task stacks overlap static RAM except on FR8029D. Reservations only.", ""])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chip", choices=BASE, action="append")
+    parser.add_argument("--summary", action="store_true", help="print the validated Markdown table instead of JSON")
     args = parser.parse_args()
     target = ROOT / "target"
     target.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target, prefix="firmware-budget-") as directory:
         rows = list(matrix(args.chip or BASE, directory))
+    report = summary(rows, args.chip or BASE)
+    if args.summary:
+        print(report)
+        return
+
     def version(*args):
         return subprocess.check_output(args, cwd=ROOT, text=True).strip()
     print(json.dumps(dict(revision=version("git", "rev-parse", "HEAD"),

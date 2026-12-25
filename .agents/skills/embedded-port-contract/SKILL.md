@@ -38,3 +38,12 @@ After reconnect, the stale ACK must leave four packets pending. Two matching
 ACKs for the same token must produce just one completion. These
 models cannot prove DMA quiescence, electrical recovery or cancellation of a
 product callback. Name the required downstream observation for each gap.
+
+From the framework root replay a [synthetic cancellation](../../../scripts/probes/replay-example.json).
+
+```sh
+python3 -B scripts/contract_review.py replay scripts/probes/replay-example.json
+```
+
+Expect two releases and one ignored callback. Removing the first idle event
+must reject release. See [trace rules](../../../docs/standards/README.md#契约与回放).

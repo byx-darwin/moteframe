@@ -78,6 +78,13 @@ class BoundaryTests(unittest.TestCase):
         approved.extend(f"docs/standards/{name}.md" for name in (
             "README", "rust-coding", "runtime-safety", "module-design", "hal-contract", "downstream"
         ))
+        approved.extend([
+            "examples/external-services/Cargo.toml", "examples/external-services/Cargo.lock",
+            "examples/external-services/src/main.rs", "scripts/guide_cases.py", "scripts/check_product.py",
+            "scripts/contract_review.py", "scripts/tests/test_contract_review.py",
+            "scripts/tests/test_agent_gates.py", "scripts/probes/sdk-example.json",
+            "scripts/probes/replay-example.json",
+        ])
         for path in approved:
             self.write(path, "guide")
         self.assertEqual(BOUNDARY.validate_files(self.root), [])
@@ -94,7 +101,8 @@ class BoundaryTests(unittest.TestCase):
             ".agents/skills/embedded-no-std/private.md",
             ".agents/skills/embedded-unreviewed/SKILL.md",
             "docs/plans/2026-12-08-private.md",
-            "docs/standards/private.md",
+            "docs/standards/private.md", "scripts/probes/sdk-private.json",
+            "examples/external-services/src/local.rs", "scripts/other_review.py",
             "embedded-skills.local.json",
             ".agents/skills/embedded-sdk-adapter/sdk.h",
         ]
@@ -180,6 +188,8 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(len(errors), 2)
 
     def test_should_ignore_only_the_reviewed_standalone_example_build_directory(self):
+        self.write("examples/external-services/target/private.bin", "local build")
+        self.assertTrue(BOUNDARY.validate_tracked(["examples/external-services/target/private.bin"]))
         self.write("examples/ui-low-memory/target/private.bin", "local build")
         self.assertEqual(BOUNDARY.validate_files(self.root), [])
         self.write("examples/other/target/private.bin", "unreviewed")

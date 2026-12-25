@@ -1,0 +1,16 @@
+[package]
+name = "external-services"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+rust-version = "1.100.1"
+
+[workspace]
+
+[features]
+default = []
+full = ["dep:moteframe-services"]
+
+[dependencies]
+moteframe-services = { path = "../../devices/crates/moteframe-services", version = "=0.1.0", default-features = false, optional = true, features = ["resources", "logging", "diagnostics"] }

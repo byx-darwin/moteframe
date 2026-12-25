@@ -47,9 +47,18 @@ test:
 doc:
 	RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --all-features --offline --locked
 
-.PHONY: skills
+.PHONY: skills guide-tests external-product firmware-summary
 skills:
 	$(PYTHON) -B scripts/check_skills.py
+
+guide-tests: skills
+	$(PYTHON) -B scripts/guide_cases.py
+
+external-product:
+	$(PYTHON) -B scripts/check_product.py
+
+firmware-summary:
+	@$(PYTHON) -B devices/scripts/firmware_budget.py --summary
 
 boundary:
 	$(PYTHON) scripts/check_boundary.py
@@ -112,6 +121,10 @@ supply-chain:
 	@set -e; for manifest in devices/Cargo.toml devices/firmware/*/Cargo.toml; do \
 		echo "Auditing $$manifest"; \
 		cargo deny --manifest-path "$$manifest" --offline --locked check --config devices/deny.toml --disable-fetch; \
+	done
+	@set -e; for manifest in examples/*/Cargo.toml; do \
+		echo "Auditing $$manifest"; \
+		cargo deny --manifest-path "$$manifest" --offline --locked check --config deny.toml --disable-fetch; \
 	done
 
 secrets:

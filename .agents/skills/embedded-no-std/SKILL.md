@@ -57,3 +57,9 @@ in the final link map. A kernel setting alone does not cover C or Rust.
 
 If an allocator appears only at final link, record the retaining symbol and
 dependency path. Keep any unresolved FFI or runtime assumptions explicit.
+
+The offline guide gate requires one passing host test from the framework root.
+
+```sh
+cargo test --frozen --manifest-path Cargo.toml -p moteframe-core --test faults uncertain_write_blocks_the_next_operation_and_other_chip_selects -- --exact
+```

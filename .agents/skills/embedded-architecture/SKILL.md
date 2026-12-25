@@ -32,3 +32,9 @@ Confirm pointer-selection failure reaches the caller without a read. Return
 the layer map, forbidden dependency, affected consumers and evidence. A real
 route still requires a board-specific test. In a product checkout trace its
 own wiring and final bin rather than extending a public example with private data.
+
+The offline guide gate requires one passing host test from the framework root.
+
+```sh
+cargo test --frozen --manifest-path devices/Cargo.toml -p moteframe-gx112 --test temperature failed_pointer_selection_returns_the_original_error_before_reading -- --exact
+```

@@ -10,9 +10,11 @@ import subprocess
 import sys
 
 if __package__:
-    from .check_boundary import ROOT_FILES
+    from . import guide_cases
+    from .check_boundary import ROOT_FILES, SCRIPTS, allowed_device_source
 else:
-    from check_boundary import ROOT_FILES
+    import guide_cases
+    from check_boundary import ROOT_FILES, SCRIPTS, allowed_device_source
 
 GUIDES = ".agents/skills"
 PLAN = "docs/plans/2026-12-08-embedded-rust-skills.md"
@@ -337,6 +339,29 @@ def verify_lock(root, expected):
         raise ValueError(f"{LOCK}: drift detected, review --print-lock before updating")
 
 
+RESOURCES = (
+    "scripts/guide_cases.py", "scripts/check_product.py", "devices/scripts/firmware_budget.py",
+    "scripts/contract_review.py", "scripts/probes/sdk-example.json", "scripts/probes/replay-example.json",
+    "examples/external-services/Cargo.toml", "examples/external-services/Cargo.lock",
+    "examples/external-services/src/main.rs",
+    "devices/firmware/fr8029dp-bringup/tests/product-link/Cargo.toml",
+    "devices/firmware/fr8029dp-bringup/tests/product-link/build.rs",
+    "devices/firmware/fr8029dp-bringup/tests/product-link/src/main.rs",
+)
+
+
+def resource_hashes(root):
+    hashes = {}
+    for ref in RESOURCES:
+        if ref not in ROOT_FILES | SCRIPTS and not allowed_device_source(ref):
+            raise ValueError("unreviewed guide resource")
+        path = local(root, root, ref)
+        if not path.is_file():
+            raise ValueError("expected a regular guide resource")
+        hashes[ref] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashes
+
+
 def candidate(root, preview=False):
     approved = {Path(p).parent.name for p in ROOT_FILES if p.startswith(GUIDES + "/")}
     hashes, routes = inventory(root, approved)
@@ -360,7 +385,12 @@ def candidate(root, preview=False):
             commands(root, read(root, f"{GUIDES}/{name}/SKILL.md"), packages)
         except (ValueError, IndexError) as error:
             raise ValueError(f"{name}: {error}") from error
-    return {"version": 2, "upstream": REFERENCE, "sha256": hashes, "routes": routes}
+    for case in guide_cases.CASES:
+        text = read(root, f"{GUIDES}/embedded-{case[0]}/SKILL.md")
+        blocks = "\n".join(block for language, block in markdown(text) if language == "sh")
+        guide_cases.check_binding(blocks, guide_cases.argv(case))
+    return {"version": 3, "upstream": REFERENCE, "sha256": hashes, "routes": routes,
+            "resources": resource_hashes(root)}
 
 
 def main():

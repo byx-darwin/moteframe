@@ -192,9 +192,74 @@ test "$rc" = 1
 
 公开回归在仓库根执行 `python3 -B -m unittest discover -s scripts/tests -p test_hardware_review.py`，使用合成输入和仓内源码。退出 2 表示输入、版本或解析失败，不可作通过依据。离线核对不代替板型、实装和电气验证。
 
+## 第四至第六阶段
+
+- 第四阶段用目标依赖树、服务符号、资源增量和受控主机测试核对模块裁剪与示例。静态指南检查不执行测试。
+- 第五阶段验证独立产品与启动失败回收，将工作区密钥扫描、依赖策略和拼写纳入现有三项 CI。
+- 第六阶段用合成记录比较 SDK 和回放异步生命周期。V3 锁定配套资源，按事件和分支取消旧流水线，设置作业超时，分开检查 Python 3.11 和 3.14。见[离线验收入口](../standards/README.md#离线验收入口)。
+
+### V3 离线验收
+
+基于 `23238b3` 的本地候选，Rust 1.100.1，Apple Silicon，FreeRTOS-Kernel V11.2.0。测试使用公开夹具和合成参数，未更改固件。V3 复用 18 份指南与两份索引，另锁定 12 份配套资源。
+
+- 主机与工具。Python 3.11 的全量工具回归通过，Python 3.14 复跑指南与关联反例。五条受控 Rust 测试各执行一次，无跳过。合成 SDK 的单位、回调上下文变化和生命周期未知均被识别。异步回放验证两次归还和一次旧回调丢弃，拒绝提前或重复归还。九份清单的依赖审计、拼写和工作区密钥检查通过。扫描沿用单文件大小上限。
+- 独立产品。默认与显式最小配置均无服务，完整配置在第二或第三步失败后按逆序释放。独立 FR8029DP 产品同时开启 peripheral、dual 被预期的角色检查拒绝。用 `thumbv8m.main-none-eabi`、`gatt`、A 槽、peripheral 链接，裸机 ELF SHA-256 为 `d7e3124a2dd07a3c08e8a06a81f4f5865444d8d3abdb660cbbbe188e5c834495`，增加 freertos 后为 `05ca1ed635d8002944d47aeacccc40498c397bec3fea3399488264adbd24feef`。本地候选检查前后源文件指纹一致，严格模式拒绝未提交改动。
+- 资源。两轮 `make firmware-budget` 的 40 对 ELF 与装载内容 SHA-256 分别一致。服务全关、resources、logging、diagnostics、三项全开五种选择均符合依赖、符号和空间限制。相对全关，三项全开时裸机静态 RAM 增加 56 B，FreeRTOS 增加 64 B。FR8029D 的 256 B 诊断区单列。
+- 覆盖边界。本地验收不包含 GitHub 托管环境、厂商 SDK 自动解析、真实 DMA 停机、栈水位或板上运行。下游仍需固定具体框架提交，复测自己的发布组合。
+
+<details>
+<summary>四款参考芯片的装载内容 SHA-256</summary>
+
+使用 release。FR8026D 和 FR8029DP 用 SRAM 心跳，FR8029D 用 ble-gatt-event-driven 与 ble-gatt-xip，MH1902T 用 sdk-reference。前三款目标为 `thumbv8m.main-none-eabi`，MH1902T 为 `thumbv7m-none-eabi`。FreeRTOS 版在 FR8029D 追加 ble-gatt-freertos，其余追加 freertos。按物理地址升序拼接 ELF 中有文件内容的连续 PT_LOAD 段，对应 JSON 中的 `payload_sha256`。
+
+| 芯片 | 运行时 | 服务 | SHA-256 |
+| --- | --- | --- | --- |
+| fr8026d | bare | off | `ff0324cca8d792dcd3741d8f77b19474b49b9187473c32c0e578dff57ddb93ff` |
+| fr8026d | bare | resources | `f82467b96f3d131f93c05a3e680a0a7e7d29133e38f4d5b7bba8c3c65ef9a42d` |
+| fr8026d | bare | logging | `a3f98e60987f6c13cbaaf0dca5f88db8d736a5464b9b3e825027c1f306772743` |
+| fr8026d | bare | diagnostics | `2ea235dea3618ec05a03bc4f86afa596ba2c5a2214c0d23fd50553e7feabff7d` |
+| fr8026d | bare | resources,logging,diagnostics | `845d37c5c0007aa6ba31b4a0bb8e02e8b53f730dac16d7f52db1e27095f26feb` |
+| fr8026d | freertos | off | `71cc4fe57597d6543dcee3edf339aafdcb2da9a22756f10c12e1e13d9070c94c` |
+| fr8026d | freertos | resources | `b2bc81d9fa9ecaec762797758cabb1c2de8bf9cbfc884990ff923eb37d2df740` |
+| fr8026d | freertos | logging | `ecd725ab6a117d23dd0594da76e30925fd906197ff8c446428baaeb602930cde` |
+| fr8026d | freertos | diagnostics | `0981ff36676cee4c952198488ca1aab9e6db353fe3c27991bbe91528f8b07bed` |
+| fr8026d | freertos | resources,logging,diagnostics | `3e2b31092ed5b1a25034a146620c0678ea05632307a61a2007b29e01860d52bc` |
+| fr8029dp | bare | off | `1aa97ff9a947f4a63bfe7eff94dd0466843e797860e275994eb879e438251584` |
+| fr8029dp | bare | resources | `e9500a729d62b172fac399bf8df8b49fe154dfd22d8ced4a2b07b9d9627564e4` |
+| fr8029dp | bare | logging | `18965cba9c42e807497da5d30abc3c76cf62f69c8515f8bf5cf41039701680e9` |
+| fr8029dp | bare | diagnostics | `73a07d21c853f1af227a0639d3a9fe7b2825c2bcba500b06603253cd1ad44479` |
+| fr8029dp | bare | resources,logging,diagnostics | `147d52ddd041c7845a48e4f9b6296b21bf0ffe9a292a93222c4f338f2e251351` |
+| fr8029dp | freertos | off | `2d831dd3d4c889d79f91224a13a077a3d45577ba4ca75a7cb1a511919b1bebe9` |
+| fr8029dp | freertos | resources | `98b00eb44642b9b950a0ed59e3fecededb6454751fbe44e56b106e62392d5b3c` |
+| fr8029dp | freertos | logging | `58a64b5c80735f799e45dff39bdbb5771bf3e3a6a55ff923381548e3157f91ed` |
+| fr8029dp | freertos | diagnostics | `cdb4af688bb48b01f5b518bf92c7fdfcd08cc5aacc5551e4c9328686223832af` |
+| fr8029dp | freertos | resources,logging,diagnostics | `0c92b9678823a4ce26497687cef331fe826393eacf973e9c8b90fa189bd3ffcb` |
+| fr8029d | bare | off | `537031a2d2a68c63a7a98916e36661c8f2e82f7e810d9e55c5a064462fafff11` |
+| fr8029d | bare | resources | `1443d66de67337461fff7857a1fd2624db3a7383e162bb1954928ac81a107771` |
+| fr8029d | bare | logging | `a4b1ce2499fdc621f3cb1fbbd4e642d37c396e980feb09c8ffecc6010add6539` |
+| fr8029d | bare | diagnostics | `cf5fc5aac64cda4c976ac25667b05c20cc5c516312760d8ff671af67730e3679` |
+| fr8029d | bare | resources,logging,diagnostics | `fdd0eedbad17683f24423d1982484e30b2e52602637ca79ed4061fd870d53b9f` |
+| fr8029d | freertos | off | `f76fe5ed6f6fbc12c0b0c996c4d160c4aafee4612f7933bc806f99f3c6f16cba` |
+| fr8029d | freertos | resources | `9bb17839aeafd6a3965bdfa884d675ef4594d43293bd9261b423a816281b3572` |
+| fr8029d | freertos | logging | `29fb8d50f2294ae1d6c97fdc7361ed152260de673cc6d9291bd65143cb709d9c` |
+| fr8029d | freertos | diagnostics | `afa907666652779ab10c8a038783f40a076ecc8d5c7d2e73ce7223a0cf389c22` |
+| fr8029d | freertos | resources,logging,diagnostics | `e5d74751bf74cc151d5a952c211fe968dc6d26e76ce2aa04839472932bfc0a4b` |
+| mh1902t | bare | off | `bc43ec505335302c37284e17f7856a40b9a26534d9803513b49d3722bd62fc64` |
+| mh1902t | bare | resources | `88dcedef97bcaddbe2ef0c7eca7d54891a7fce0c6e2b457f5073cde004d4634e` |
+| mh1902t | bare | logging | `7ba003957bddbc0f33418d51666f134be8978b42e9487b4ce1201c15d5207ce9` |
+| mh1902t | bare | diagnostics | `3165714cb3787bea68cf8fca07543a7f20749b569c05c48f9ddb6e60f5e22961` |
+| mh1902t | bare | resources,logging,diagnostics | `3446aa095181d9a07270ca21b7636b78577a8f67aa071ef0d392d54a24d3a549` |
+| mh1902t | freertos | off | `3eb98640fcaed384c51be4b945a88a9e920980af7dee280db1ed90481c171b5d` |
+| mh1902t | freertos | resources | `a66ed2cebff0f13abf8f533ac72a419a68a688a8f2992d068495b3e135b92b90` |
+| mh1902t | freertos | logging | `c7cf67422456e0bcb07a3a365448063278e20c319cf48a4fc78ac36523dc95ca` |
+| mh1902t | freertos | diagnostics | `f509a4d11c4baec548d23f6850bec9893bc5746f51b60a7a698b78607d4ebc02` |
+| mh1902t | freertos | resources,logging,diagnostics | `fbb0e3554f42701c70045e796e80db61fbbe8003d7cee51fccfdd0a6164f0a88` |
+
+</details>
+
 ## 维护与验收
 
-在上面的开发规范候选基础上，锁文件格式升级为 V2，保留 18 份指南的字节摘要和上游版本。两张索引按指南名关联任务、标题和触发示例。用 `python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_boundary` 复核，66 项通过。反例覆盖长围栏、未闭合的注释、链接内插入标记、互换台架与日志入口、测试程序参数冒充 Cargo feature、异常路径回显。调换完整行的顺序、有效的 `-- --exact` 和含行内代码的标题均保留。测试采用本地夹具，不执行指南中的设备命令。
+前三阶段的锁文件格式为 V2，保留 18 份指南的字节摘要和上游版本。两张索引按指南名关联任务、标题和触发示例。用 `python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_boundary` 复核，66 项通过。反例覆盖长围栏、未闭合的注释、链接内插入标记、互换台架与日志入口、测试程序参数冒充 Cargo feature、异常路径回显。调换完整行的顺序、有效的 `-- --exact` 和含行内代码的标题均保留。测试采用本地夹具，不执行指南中的设备命令。
 
 - 运行 [Skills 校验器](../../scripts/check_skills.py) 的入口为 `make skills`。参考来源与本地适配分开记录，升级与离线核对见[维护指南](../standards/README.md)。具体行为按每份指南的示例和反例验证，禁止将 Markdown 当成可执行脚本。
 

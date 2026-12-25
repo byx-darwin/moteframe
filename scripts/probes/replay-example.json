@@ -1,0 +1,4 @@
+[
+  ["submit", "A-1"], ["cancel", "A-1"], ["idle", "A-1"], ["release", "A-1"],
+  ["submit", "B-2"], ["ignored", "A-1"], ["complete", "B-2"], ["idle", "B-2"], ["release", "B-2"]
+]

@@ -14,4 +14,4 @@
 
 按[模块指南](../../.agents/skills/embedded-module-manager/SKILL.md)对比全关、单开、典型组合及冲突路径。核对目标依赖树、最终 ELF 与资源增量。模拟第二步初始化失败，验证后续模块未启动，已成功者逆序停止且只停止一次。无法从现有夹具证明的回滚条件列为待验。
 
-**MOD-05 可选**　四颗参考芯片可运行 [`make firmware-budget`](../../devices/crates/moteframe-services/README.md)。区分 SRAM 装载、Flash、静态 RAM、独立栈和诊断区，避免重复计算。产品根据自己的分区与负载设限。
+**MOD-05 可选**　本地按需运行，设备 CI 必查四颗参考芯片的 [`make firmware-budget`](../../devices/crates/moteframe-services/README.md)。区分 SRAM 装载、Flash、静态 RAM、独立栈和诊断区，避免重复计算。产品根据自己的分区与负载设限。

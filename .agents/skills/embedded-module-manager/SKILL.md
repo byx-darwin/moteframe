@@ -47,3 +47,15 @@ ELF evidence separate. In a product checkout repeat for each shipping bin.
 The [budget matrix](../../../devices/scripts/firmware_budget.py) behind
 `make firmware-budget` covers off, individual and all services across both
 runtimes. It removes temporary ELFs and does not include the two-service case.
+
+The offline guide gate requires one passing host test from the framework root.
+
+```sh
+cargo test --frozen --manifest-path devices/Cargo.toml -p moteframe-services --no-default-features --features resources,logging,diagnostics --test services permission_conflict_and_uncertain_release -- --exact
+```
+
+Use [the external product check](../../../scripts/check_product.py) for two
+independent builds and startup rollback. Follow [the prerequisites](../../../docs/standards/README.md#离线验收入口).
+Use the JSON budget report to inspect resolved service paths and retained
+BOARD and BOOT bytes. A path to a disabled service is a failure even if link
+optimization removes its code.

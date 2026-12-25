@@ -1,4 +1,18 @@
 {
+  "resources": {
+    "devices/firmware/fr8029dp-bringup/tests/product-link/Cargo.toml": "6acc345c6eda6d03415ce3c2a8d2d1c3949d0f72d6f8d791ac384267d12d00e9",
+    "devices/firmware/fr8029dp-bringup/tests/product-link/build.rs": "a2b28075c3a4ccfc3692d1279e5650864671a9c2f289e0ea7f82fc5e31d88495",
+    "devices/firmware/fr8029dp-bringup/tests/product-link/src/main.rs": "fe6673dfdad22f92de623b3c9846746ccc6aa0f0ed7bc621668a91c6abf42db6",
+    "devices/scripts/firmware_budget.py": "dc7fae622138bf88f08ce4e7e499dd0cf12d13498ecc4868b74ea33ddd220ea0",
+    "examples/external-services/Cargo.lock": "f5b5ab41b73674e49f6b23735856fddd26569c91240fd17547373272cc22f118",
+    "examples/external-services/Cargo.toml": "7f461be423d16eb73cf1d5414324708cf37b6ee31674d6fcafb180e97cc68760",
+    "examples/external-services/src/main.rs": "84ddc6031504f475630557adc6f34163f848a5be221da0c414b775d078383f3f",
+    "scripts/check_product.py": "7c391d67d0be36c1e6fa15ce28bfb40d252af396f36ea3f1a3ecaefad7053e73",
+    "scripts/contract_review.py": "c752eea556d895314b6a5cb32edbb12fdcd3c9cdd524ed2804086bab68408585",
+    "scripts/guide_cases.py": "61159fa219f733a1f5cdfa275ac23776808bd599fbf97004eecaf13ea274603c",
+    "scripts/probes/replay-example.json": "11a98865cab2d4c079e5e61082fc3afcc62fa8aa768769567f27ff7b32ef6d11",
+    "scripts/probes/sdk-example.json": "174603817a87c6f59196a5fc44151ca586d42afd4b12e4914201a1d3c6897e85"
+  },
   "routes": {
     "embedded-architecture": {
       "example": "GX112 接新板放哪层",
@@ -92,7 +106,7 @@
     }
   },
   "sha256": {
-    "embedded-architecture": "249fc934c89bc57c417c3a984babf8e2c8e563309ae98d24c430420c762178e9",
+    "embedded-architecture": "36c6e2f470634d67897d5c8c23000280792a9a7de9312298e5fff971d9ece31e",
     "embedded-bench-workflow": "f061330a6ce92916cf80db71832f92b03206aeb3add088fe1a6cc1661cfd2f22",
     "embedded-ble-protocol": "3398e705c319313d438c70b7d90c06991f7adbc4da02ab45f93b30604fd3328c",
     "embedded-board-bringup": "18150a1f3a63387c0c2478e89673c4c5c96da76a6f52cf763e8e98245efb9c0a",
@@ -101,13 +115,13 @@
     "embedded-display-input": "324b89abefd90b09360f8b936a8abb1e6ca19e08d94f63bcd978a4723f51df15",
     "embedded-flash-storage": "098392da016f10dc886308c18e3f06f3787388c618ab9bf9ea9adf8f8f6033e8",
     "embedded-log-analysis": "c53a5977c7e9f122ba575baf4e8053069981e54a396278fcc416ad01e8a0322f",
-    "embedded-module-manager": "c1e2584277d17ab726a34837a911fad293184f65c3a0d420e84f45c6a294147e",
-    "embedded-no-std": "a4de0e066b04892be7c0410db3ad6c0e1492ecf5d48eeb132af6535d2497ed34",
+    "embedded-module-manager": "0c1b779db205581100a1c5eb3f00f0c0ca20757cb9682a0aeab2998d3cd46d11",
+    "embedded-no-std": "05677ed117c3eb722c3ff2859ad647a92bdea0da2cf328078767224a6209a800",
     "embedded-ota-recovery": "b9d79723a6734028c10391c0c5bc74e6b998d88b48f9cb29a05f3fc7bc1b6d59",
     "embedded-peripheral-drivers": "634017937f0ce99b9d0a3647381d67b2fd85d6319fbb4b527b27cde28566fdca",
-    "embedded-port-contract": "ccd5d5eac48778ec861e620ef0e41e7949f14f37406b371e94b0c17d0b0c191d",
+    "embedded-port-contract": "1c8f8b61d9102fc2800a687a0e743d3b550f2b66117103aa1be97becc1e69656",
     "embedded-schematic-reader": "d0bb582811a530eb6475c46c0f7c99a9f2c925069ca37c11433328e89285cfd0",
-    "embedded-sdk-adapter": "e489819c2538180d152f78688a2507791682d2429c76d595c2b4458656df05b0",
+    "embedded-sdk-adapter": "3251d9efa14a80cc8486ab2107e4b12201e0c63f3ab8c8fccb2f1d7dab2c0383",
     "embedded-spec-reader": "d108283b2376d369c2a83242f7b7c2c4ce3a6e7429973b4139c285674fce0cda",
     "embedded-verification": "fea5b6909493e51d04386254548877256b8fff332c58cbfe8be38821f3487fe3"
   },
@@ -123,5 +137,5 @@
     "repository": "https://github.com/MCAI-Labs/embedded-skills",
     "revision": "6e0a961dd246687a889caa9a1dc42374cf5630bf"
   },
-  "version": 2
+  "version": 3
 }

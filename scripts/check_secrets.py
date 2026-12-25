@@ -11,7 +11,7 @@ from check_boundary import registered_project_worktrees
 def scan(directory, config, ignore_root):
     subprocess.run(["gitleaks", "dir", ".", "--config", str(config), "--gitleaks-ignore-path",
                     str(ignore_root), "--redact", "--no-banner", "--max-target-megabytes", "1",
-                    "--timeout", "60"], cwd=directory, check=True)
+                    "--timeout", "180"], cwd=directory, check=True)
 
 
 def main():

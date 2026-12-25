@@ -18,5 +18,27 @@ MoteFrame 自行维护 18 个入口。四项新增指南和增强版 `embedded-n
 
 1. 改规则时同步检查项目入口、[设计与验收矩阵](../plans/2026-12-08-embedded-rust-skills.md)、调用者和受影响的示例。外部升级先对比固定提交的原文、许可和变更，只更新明确采用的部分及校验器里的来源版本。
 2. 在根目录执行 `make skills`。本地 `make check` 和 CI 的离线回归也会执行此检查。校验器只读取指南，调用固定清单的 `cargo metadata --no-deps --frozen`。检查目录、元数据、索引、本地链接、简单命令的脚本入口、Cargo 包、测试和 feature。两份索引均使用连续表格和行内链接，任务、链接标题与触发示例用纯文本，链接中不插入代码或注释。校验器忽略代码围栏、行内代码及 HTML 注释中的入口，遇到未闭合的围栏或注释时停止。只将首个独立 `--` 之前的参数作为 Cargo 选项，检查目标的 required-features 与测试文件顶部简单的 feature 条件。动态变量、复杂条件编译、实际执行用例数、设备权限与资源门槛另做核对。不会执行文档里的命令。
-3. 已审阅的指南内容变更后，在根目录用 `python3 -B scripts/check_skills.py --print-lock` 预览。核对受影响的名称、来源、摘要和任务对应关系，再将输出保存为 `embedded-skills.lock.json`。禁止手改散列跳过审阅。锁文件格式 V2 在 `routes` 中按指南名记录 AGENTS 的任务、链接标题和设计稿的触发示例。行顺序可变，调换链接或变更任务时须核对对应关系。发现错配先改索引，避免直接重建锁文件掩盖问题。摘要及参考版本不能证明来源真实性。规范原文版本由 MoteFrame 提交标识。
+3. 已审阅的指南内容变更后，在根目录用 `python3 -B scripts/check_skills.py --print-lock` 预览。核对受影响的名称、来源、摘要和任务对应关系，再将输出保存为 `embedded-skills.lock.json`。禁止手改散列跳过审阅。锁文件格式 V3 在 `resources` 中按仓库相对路径记录配套脚本、合成输入、主机样例与 ARM 产品夹具的 SHA-256，保留 V2 在 `routes` 中按指南名记录 AGENTS 的任务、链接标题和设计稿的触发示例的规则。行顺序可变，调换链接或变更任务时须核对对应关系。发现错配先改索引，避免直接重建锁文件掩盖问题。摘要及参考版本不能证明来源真实性。规范原文版本由 MoteFrame 提交标识。
 4. 重跑 `make skills boundary python-tests` 及受影响示例。新增文件逐项加入公开白名单并补拒绝测试。报告通过项、未覆盖项和下游迁移影响。
+
+## 离线验收入口
+
+从 MoteFrame 根目录运行。预取锁定依赖和公告库后离线检查。使用项目固定 Rust、Python 3.11 以上。ARM 额外需要 thumbv8m.main-none-eabi、thumbv7m-none-eabi、Clang、pyelftools 0.32 和指向 FreeRTOS-Kernel V11.2.0 检出的 `FREERTOS_KERNEL_DIR`。用 `make 目标 PYTHON=/path/to/python` 选择解释器。
+
+| 入口 | 通过条件 |
+| --- | --- |
+| `make skills` | 18 个指南、两份索引、上游版本和 V3 配套资源摘要匹配。只做静态检查。 |
+| `make guide-tests` | 先核对版本锁，再从[固定列表](../../scripts/guide_cases.py)逐一运行五条主机命令。每条只允许指定测试通过一次。未命中、跳过、失败均阻断。 |
+| `make external-product` | [独立消费者](../../scripts/check_product.py)复制公开夹具到临时目录，使用本次检出的框架源。核对 HEAD 和非忽略源文件摘要前后一致。主机[样例](../../examples/external-services/src/main.rs)逐项校验默认、显式最小和完整依赖、格式、Clippy、第二或第三步失败后的局部回收及逆序停止。另将 FR8029DP product-link 单独链接为 A 槽仅从机裸机及 FreeRTOS，检查任务符号，在同一独立产品同时启用 peripheral 与 dual 须命中特定拒绝。 |
+| `make firmware-budget` 或 `make firmware-summary` | 分别输出 JSON 或 Markdown。四款芯片各测裸机和 FreeRTOS，服务全关、三项单开、全开共 40 份 ELF。校验目标普通依赖路径、服务 feature、BOARD 与 BOOT 保留字节及资源预算。异常时结合反向 feature 树定位开启来源，表格单列诊断区和栈预留。基准依赖当前链接器和 Rust 符号格式，变更时重新审阅。 |
+| `make check build` | 主机与可移植目标检查，含 Python 反例回归。 |
+| `make supply-chain secrets` 和 `typos --hidden --exclude .git` | 审计根、设备、固件、示例的锁定依赖图。按仓内策略扫描工作区及拼写，密钥扫描沿用 1 MiB 文件上限，每个工作区扫描超时为 180 秒，未扫完按失败处理。 |
+
+独立产品主机样例使用自己的锁文件。默认报告候选提交和工作区指纹。CI 设置 `MOTEFRAME_PRODUCT_REVISION` 为本次检出的完整提交号，严格模式下版本不符、存在修改或未跟踪源文件均失败。ARM 夹具以框架锁文件为输入，临时工作区允许离线裁剪未用包，逐项核对保留包的名称、版本、来源与校验和后冻结构建。开发中的检出属于候选，产品正式采用时按 [DS-01](downstream.md#版本与边界) 固定提交。不要在产品检查期间并发修改源文件。上述检查不运行设备、不证明实机时序或栈水位。
+
+## 契约与回放
+
+[契约工具](../../scripts/contract_review.py)只读不超过 1 MiB 的普通 JSON。私有输入保存在产品侧，仅传脱敏后的公开标识，禁止使用设备身份或凭据。以下命令从框架根运行。
+
+- `python3 -B scripts/contract_review.py sdk scripts/probes/sdk-example.json` 比较[两版规范化记录](../../scripts/probes/sdk-example.json)。按操作名核对 ABI、单位、完成点、上下文、生命周期和错误语义。缺字段或 null 记为未知，增删操作也检查存在一侧的字段。相同返回 0，有增删、变化或未知返回 1，示例预期 1。输入无效返回 2且不打印原始内容。未解析原厂文件。
+- `python3 -B scripts/contract_review.py replay scripts/probes/replay-example.json` 按序检查[单缓冲区事件](../../scripts/probes/replay-example.json)。每项为事件名与唯一会话代次标识。submit 申请，complete、cancel、timeout 三选一，idle 表示已观察到物理停机。终态和 idle 均具备才可 release 一次。旧回调被明确丢弃时记 ignored。示例要求两次释放、一次丢弃。未释放、复用旧票据或提前释放均失败。不能从超时推断 DMA 已停止。
