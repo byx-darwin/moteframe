@@ -95,6 +95,7 @@ ROOT_FILES = {
     "docs/ui-configuration-review-r02.md", "docs/ui-configuration-implementation.md", "docs/ui-configuration.md", "docs/plans/2026-11-02-ui-configuration.md",
 }
 SCRIPTS = {
+    "scripts/delivery.py", "scripts/profile_budget.py", "scripts/tests/test_delivery.py",
     "scripts/check_product.py", "scripts/guide_cases.py", "scripts/contract_review.py",
     "scripts/probes/sdk-example.json", "scripts/probes/replay-example.json",
     "scripts/tests/test_agent_gates.py", "scripts/tests/test_contract_review.py",

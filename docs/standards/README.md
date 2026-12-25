@@ -18,7 +18,7 @@ MoteFrame 自行维护 18 个入口。四项新增指南和增强版 `embedded-n
 
 1. 改规则时同步检查项目入口、[设计与验收矩阵](../plans/2026-12-08-embedded-rust-skills.md)、调用者和受影响的示例。外部升级先对比固定提交的原文、许可和变更，只更新明确采用的部分及校验器里的来源版本。
 2. 在根目录执行 `make skills`。本地 `make check` 和 CI 的离线回归也会执行此检查。校验器只读取指南，调用固定清单的 `cargo metadata --no-deps --frozen`。检查目录、元数据、索引、本地链接、简单命令的脚本入口、Cargo 包、测试和 feature。两份索引均使用连续表格和行内链接，任务、链接标题与触发示例用纯文本，链接中不插入代码或注释。校验器忽略代码围栏、行内代码及 HTML 注释中的入口，遇到未闭合的围栏或注释时停止。只将首个独立 `--` 之前的参数作为 Cargo 选项，检查目标的 required-features 与测试文件顶部简单的 feature 条件。动态变量、复杂条件编译、实际执行用例数、设备权限与资源门槛另做核对。不会执行文档里的命令。
-3. 已审阅的指南内容变更后，在根目录用 `python3 -B scripts/check_skills.py --print-lock` 预览。核对受影响的名称、来源、摘要和任务对应关系，再将输出保存为 `embedded-skills.lock.json`。禁止手改散列跳过审阅。锁文件格式 V3 在 `resources` 中按仓库相对路径记录配套脚本、合成输入、主机样例与 ARM 产品夹具的 SHA-256，保留 V2 在 `routes` 中按指南名记录 AGENTS 的任务、链接标题和设计稿的触发示例的规则。行顺序可变，调换链接或变更任务时须核对对应关系。发现错配先改索引，避免直接重建锁文件掩盖问题。摘要及参考版本不能证明来源真实性。规范原文版本由 MoteFrame 提交标识。
+3. 已审阅的指南内容变更后，在根目录用 `python3 -B scripts/check_skills.py --print-lock` 预览。核对受影响的名称、来源、摘要和任务对应关系，再将输出保存为 `embedded-skills.lock.json`。禁止手改散列跳过审阅。锁文件格式 V4 沿用 V3，在 `resources` 中按仓库相对路径记录配套脚本、合成输入、主机样例与 ARM 产品夹具的 SHA-256，保留 V2 在 `routes` 中按指南名记录 AGENTS 的任务、链接标题和设计稿的触发示例的规则。V4 还锁定每行必查项、两条回归标识和解析、验收、日志工具。行顺序可变，调换链接或变更任务时须核对对应关系。发现错配先改索引，避免直接重建锁文件掩盖问题。摘要及参考版本不能证明来源真实性。规范原文版本由 MoteFrame 提交标识。
 4. 重跑 `make skills boundary python-tests` 及受影响示例。新增文件逐项加入公开白名单并补拒绝测试。报告通过项、未覆盖项和下游迁移影响。
 
 ## 离线验收入口
@@ -27,9 +27,9 @@ MoteFrame 自行维护 18 个入口。四项新增指南和增强版 `embedded-n
 
 | 入口 | 通过条件 |
 | --- | --- |
-| `make skills` | 18 个指南、两份索引、上游版本和 V3 配套资源摘要匹配。只做静态检查。 |
-| `make guide-tests` | 先核对版本锁，再从[固定列表](../../scripts/guide_cases.py)逐一运行五条主机命令。每条只允许指定测试通过一次。未命中、跳过、失败均阻断。 |
-| `make external-product` | [独立消费者](../../scripts/check_product.py)复制公开夹具到临时目录，使用本次检出的框架源。核对 HEAD 和非忽略源文件摘要前后一致。主机[样例](../../examples/external-services/src/main.rs)逐项校验默认、显式最小和完整依赖、格式、Clippy、第二或第三步失败后的局部回收及逆序停止。另将 FR8029DP product-link 单独链接为 A 槽仅从机裸机及 FreeRTOS，检查任务符号，在同一独立产品同时启用 peripheral 与 dual 须命中特定拒绝。 |
+| `make skills` | 18 个指南、两份索引、上游版本和 V4 配套资源摘要匹配。只做静态检查。 |
+| `make guide-tests` | 先核对版本锁，再从[固定列表](../../scripts/guide_cases.py)验证 18 个指南各两项，共 22 条精确 Rust 测试、14 条指定 Python 测试。每条只允许指定测试通过一次。未命中、跳过、失败均阻断。 |
+| `make external-product` | [独立消费者](../../scripts/check_product.py)复制公开夹具到临时目录，使用本次检出的框架源。核对 HEAD 和非忽略源文件摘要前后一致。主机[样例](../../examples/external-services/src/main.rs)逐项校验默认、显式最小和完整依赖、格式、Clippy、第二或第三步失败后的局部回收及逆序停止。还要保留首错，隔离未停稳资源，拒绝重复停止造成的二次释放和退订后的回调。另将 FR8029DP product-link 单独链接为 A 槽仅从机裸机及 FreeRTOS，检查任务符号，在同一独立产品同时启用 peripheral 与 dual 须命中特定拒绝。 |
 | `make firmware-budget` 或 `make firmware-summary` | 分别输出 JSON 或 Markdown。四款芯片各测裸机和 FreeRTOS，服务全关、三项单开、全开共 40 份 ELF。校验目标普通依赖路径、服务 feature、BOARD 与 BOOT 保留字节及资源预算。异常时结合反向 feature 树定位开启来源，表格单列诊断区和栈预留。基准依赖当前链接器和 Rust 符号格式，变更时重新审阅。 |
 | `make check build` | 主机与可移植目标检查，含 Python 反例回归。 |
 | `make supply-chain secrets` 和 `typos --hidden --exclude .git` | 审计根、设备、固件、示例的锁定依赖图。按仓内策略扫描工作区及拼写，密钥扫描沿用 1 MiB 文件上限，每个工作区扫描超时为 180 秒，未扫完按失败处理。 |
@@ -42,3 +42,22 @@ MoteFrame 自行维护 18 个入口。四项新增指南和增强版 `embedded-n
 
 - `python3 -B scripts/contract_review.py sdk scripts/probes/sdk-example.json` 比较[两版规范化记录](../../scripts/probes/sdk-example.json)。按操作名核对 ABI、单位、完成点、上下文、生命周期和错误语义。缺字段或 null 记为未知，增删操作也检查存在一侧的字段。相同返回 0，有增删、变化或未知返回 1，示例预期 1。输入无效返回 2且不打印原始内容。未解析原厂文件。
 - `python3 -B scripts/contract_review.py replay scripts/probes/replay-example.json` 按序检查[单缓冲区事件](../../scripts/probes/replay-example.json)。每项为事件名与唯一会话代次标识。submit 申请，complete、cancel、timeout 三选一，idle 表示已观察到物理停机。终态和 idle 均具备才可 release 一次。旧回调被明确丢弃时记 ignored。示例要求两次释放、一次丢弃。未释放、复用旧票据或提前释放均失败。不能从超时推断 DMA 已停止。
+
+## 第七至第九阶段
+
+在仓库根执行。固件源码、配置、厂商 SDK 和设备保持原状。流程只消费已审阅的脚本与合成数据。
+
+| 入口 | 验收依据 |
+| --- | --- |
+| `make sdk-switch` | 需要 rustup、仓库指定的 Rust 工具链和主机 cc。临时工程使用同一个构建缓存和两个同名头文件，A、B 的 C 对象摘要必须不同。故意混用 A 头与 B 的 ABI 必须命中特定编译错误。切回 A 后核对运行输出和原始对象摘要。 |
+| `make peripheral-summary` | 使用设备 CI 的 Python、FreeRTOS 与 ARM 工具链。MH1902T 裸机和 FreeRTOS 各构建全关、五项单开及全开。逐项核对两层 Cargo 开关、总线依赖、参考引脚和 ELF，另查优化后的 LLVM IR 是否按配置保留 PWM 和看门狗启动路径。 |
+| `python3 -B scripts/profile_budget.py signed "$lab"` | 读取 [CI](../../.github/workflows/check.yml) 同一轮 FR8029D 签名候选目录，A 槽第 2 代、两种角色和运行时。 |
+| `python3 -B scripts/profile_budget.py digest "$images"` | FR8029D 预置摘要候选，A 槽短包、长包、仅从机与主从。 |
+| `python3 -B scripts/profile_budget.py dp "$dp_images"` | FR8029DP 产品链接夹具，A 槽第 17 代 GATT，仅从机与主从。 |
+| `python3 -B scripts/guide_cases.py --ota signed` | 从对应构建步骤继承镜像目录变量。signed、digest、manifest 分别用 FR29_AB_TEST_IMAGES，dp 用 FR29DP_AB_TEST_IMAGES。四组依次执行 2、2、1、1 条，清单测试使用两组不同镜像。以准确名称、一次通过、零跳过判定，缺镜像不能算通过。 |
+
+[预算脚本](../../scripts/profile_budget.py)按各自运行时和构建配置核对 Flash 连续装载区、静态 RAM、MSP、任务栈预留和 ELF 摘要。无线镜像逐字节比对已打包载荷，目录来自当前作业，不能混用其他提交。短长包比同一预置摘要接收器，主从比同组仅从机，外设比全关。签名版同时改变校验、维护功能和分包，不能把跨组差值全部归因于验签。任务栈在 D 上单独保留，在 DP、MH 上已计入静态 RAM。栈水位、时序和吞吐须实测。
+
+核对 ELF 与打包内容、运行时栈预留和诊断区。FR8029D 预置摘要版还用公开 CI 夹具核对对端镜像摘要及维护地址，防止短包配置互换。DP 的任务栈已计入静态 RAM，不重复相加。符号、参考引脚和 IR 检查依赖当前布局及工具链，变更后须重新评审。它们不证明外设时序或运行时栈余量。
+
+用 Rust 1.100.1 的参考值控制回归。无线配置允许 Flash 增长 1024 B、静态 RAM 增长 128 B，同时限制槽长 216 KiB、静态 RAM 为 D 4096 B 或 DP 40960 B。MH 允许增长 256 B、64 B 并限制为 9216 B、2560 B。这些是框架样例的回归阈值，产品仍按自己的分区设限。工具链或布局变更时先对照链接结果再调整阈值。链接器本身的限制仍然生效。

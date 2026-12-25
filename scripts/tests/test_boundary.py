@@ -81,6 +81,7 @@ class BoundaryTests(unittest.TestCase):
         approved.extend([
             "examples/external-services/Cargo.toml", "examples/external-services/Cargo.lock",
             "examples/external-services/src/main.rs", "scripts/guide_cases.py", "scripts/check_product.py",
+            "scripts/delivery.py", "scripts/profile_budget.py", "scripts/tests/test_delivery.py",
             "scripts/contract_review.py", "scripts/tests/test_contract_review.py",
             "scripts/tests/test_agent_gates.py", "scripts/probes/sdk-example.json",
             "scripts/probes/replay-example.json",
@@ -103,7 +104,7 @@ class BoundaryTests(unittest.TestCase):
             "docs/plans/2026-12-08-private.md",
             "docs/standards/private.md", "scripts/probes/sdk-private.json",
             "examples/external-services/src/local.rs", "scripts/other_review.py",
-            "embedded-skills.local.json",
+            "embedded-skills.local.json", "scripts/probes/private-policy.json", "scripts/private_sdk.h",
             ".agents/skills/embedded-sdk-adapter/sdk.h",
         ]
         for path in rejected:

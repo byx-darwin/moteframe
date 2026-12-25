@@ -1,5 +1,8 @@
 """Run only reviewed, exact host tests. Markdown is never passed to a shell."""
 from pathlib import Path
+import argparse
+import sys
+import unittest
 import re
 import subprocess
 
@@ -39,14 +42,117 @@ def verify(name, output):
         raise ValueError(f"{name}: expected exactly one passing test, no skips")
 
 
+# The first five bindings remain literal commands in the original guides.
+# Each pair exercises the expected behavior and a rejection or fault.
+RUST = (
+    ("peripheral-drivers", "devices/Cargo.toml", "moteframe-gx112", "temperature",
+     "extended_samples_use_the_format_bit_in_the_temperature_word", ()),
+    ("board-bringup", "devices/Cargo.toml", "fr8026d-chip", "radio",
+     "single_reference_populates_both_phy_banks_without_truncation", ("--features", "radio")),
+    ("ble-protocol", "devices/Cargo.toml", "ble-controller", "controller",
+     "test_should_reject_stale_work_and_invalidate_inflight_on_disconnect", ()),
+    ("flash-storage", "Cargo.toml", "moteframe-storage", "deferred",
+     "read_failure_after_commit_stays_pending_then_confirms_without_rewriting", ()),
+    ("ota-recovery", "devices/Cargo.toml", "moteframe-ota", "receiver",
+     "incomplete_finish_is_rejected_before_a_permissive_installer_can_accept", ()),
+    ("display-input", "Cargo.toml", "moteframe-ui", "damage",
+     "test_should_reject_short_scratch_and_stop_on_service_failure", ()),
+)
+COMPANIONS = {
+    "architecture": "normal_samples_keep_the_sign_and_sixteenth_degree_resolution",
+    "module-manager": "bounded_and_filtered",
+    "port-contract": "test_should_retry_full_fifo_and_credit_only_matching_air_ack",
+    "sdk-adapter": "sdk_clock_gates_mux_and_divisor",
+    "no-std": "selected_operation_flush_release_fault_matrix",
+    "peripheral-drivers": "failed_sample_read_discards_partial_data_and_propagates_the_bus_error",
+    "board-bringup": "cold_start_requires_undivided_24_mhz_and_apb0",
+    "ble-protocol": "completes_one_host_packet_after_both_radio_fragments_are_acknowledged",
+    "flash-storage": "active_changes_immediately_and_only_latest_is_written",
+    "ota-recovery": "tiny_target_accepts_a_multi_page_write_once_in_single_page_windows",
+    "display-input": "test_should_find_exact_damage_without_a_framebuffer",
+}
+PYTHON = {
+    "schematic-reader": ("hardware_review.Extract", "header_and_mcu_same_row_are_separate",
+                         "ambiguous_pin_is_not_guessed"),
+    "datasheet-extractor": ("hardware_review.Extract", "rotated_labels_and_shared_pad",
+                            "hardware_review.Selection.test_split_dp_suffix_not_used_as_d"),
+    "circuit-check": ("hardware_review.Compare", "alternatives_do_not_conflict_until_selected",
+                      "wrong_bond_mux_or_connector_blocks"),
+    "spec-reader": ("product_spec.ProductSpec", "trace_preserves_zero_notes_and_column_order",
+                    "formula_is_not_a_verified_value"),
+    "bench-workflow": ("bench.Gate", "restore_and_verify_after_transfer",
+                       "restore_even_when_install_fails_or_interrupted"),
+    "log-analysis": ("bench.Replay", "mac_error_needs_board_decision",
+                     "missing_and_duplicate_counter_are_not_zero"),
+    "verification": ("firmware_budget.BudgetTest", "absolute_and_relative_limits",
+                     "unaccounted_ram_is_rejected"),
+}
+
+
+def coverage():
+    result = {}
+    for guide, _, package, target, name, _ in CASES + RUST:
+        result["embedded-" + guide] = [f"{package}/{target}/{n}" for n in (name, COMPANIONS[guide])]
+    for guide, (suite, *names) in PYTHON.items():
+        result["embedded-" + guide] = [
+            "scripts.tests.test_" + (n if "." in n else f"{suite}.test_{n}") for n in names
+        ]
+    if (len(result) != len(CASES + RUST) + len(PYTHON)
+            or any(len(set(pair)) != 2 for pair in result.values())):
+        raise ValueError("duplicate or incomplete guide pair")
+    return result
+
+
+LAYOUT = "release_packager_matches_device_layout_for_all_roles_and_slots"
+OTA = {
+    "signed": (LAYOUT, "signed_role_images_resume_and_roll_back_in_each_slot"),
+    "digest": ("built_images_upgrade_in_both_directions", "built_role_images_update_and_roll_back_in_each_slot"),
+    "manifest": (LAYOUT,),
+    "dp": ("actual_role_slot_images_resume_and_confirm_or_roll_back",),
+}
+
+
+def run_case(name, command, cwd):
+    result = subprocess.run(command, cwd=cwd, text=True, stdout=subprocess.PIPE, timeout=300)
+    if result.returncode:
+        print(result.stdout, file=sys.stderr)
+        raise SystemExit(f"{name}: Cargo failed ({result.returncode})")
+    verify(name, result.stdout)
+    print(f"{name}: 1 passed, 0 skipped")
+
+
+def ota(group):
+    # The tests themselves load and validate every required image/manifest.
+    dp = group == "dp"
+    package, target = ("fr8029dp", "ab_ota") if dp else ("fr8029d", "ota_ab")
+    feature = "ab-ota" if dp else "ota-ab" if group == "digest" else "ota-release-auth"
+    for name in OTA[group]:
+        run_case(name, ["cargo", "test", "--frozen", "--features", feature, "--test", target,
+                        name, "--", "--ignored", "--exact"],
+                 ROOT / "devices/firmware" / (package + "-bringup"))
+
+
 def main():
-    for case in CASES:
-        result = subprocess.run(argv(case), cwd=ROOT, text=True, stdout=subprocess.PIPE, timeout=300)
-        name = case[4]
-        if result.returncode:
-            raise SystemExit(f"{name}: Cargo failed ({result.returncode})")
-        verify(name, result.stdout)
-        print(f"{case[0]}: 1 passed, 0 skipped ({name})")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--ota", choices=OTA)
+    args = parser.parse_args()
+    if args.ota:
+        return ota(args.ota)
+    pairs = coverage()
+    for case in CASES + RUST:
+        for name in (case[4], COMPANIONS[case[0]]):
+            run_case(name, argv((*case[:4], name, case[5])), ROOT)
+    sys.path.insert(0, str(ROOT))
+    for guide in PYTHON:
+        for name in pairs["embedded-" + guide]:
+            suite = unittest.defaultTestLoader.loadTestsFromName(name)
+            result = unittest.TestResult()
+            suite.run(result)
+            if (result.testsRun != 1 or not result.wasSuccessful() or result.skipped
+                    or result.expectedFailures or result.unexpectedSuccesses):
+                raise SystemExit(f"{name}: expected one successful offline case: {result.errors + result.failures}")
+            print(f"{name}: 1 passed, 0 skipped")
+    print(f"{len(pairs)} guides, {2 * len(pairs)} offline cases")
 
 
 if __name__ == "__main__":

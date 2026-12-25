@@ -19,8 +19,8 @@ class GuideTests(unittest.TestCase):
         self.skill.parent.mkdir(parents=True)
         self.skill.write_text("---\nname: embedded-example\ndescription: Compare budgets.\n---\n\n# Demo\n")
         self.index = self.root / "AGENTS.md"
-        self.index.write_text("| Task | Guide |\n| --- | --- |\n"
-                              "| Task | [demo](.agents/skills/embedded-example/SKILL.md) |\n")
+        self.index.write_text("| Task | Guide | Required checks |\n| --- | --- | --- |\n"
+                              "| Task | [demo](.agents/skills/embedded-example/SKILL.md) | reject conflict |\n")
         self.approved = {"embedded-example"}
 
     def inventory(self):

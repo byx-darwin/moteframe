@@ -15,3 +15,7 @@
 按[模块指南](../../.agents/skills/embedded-module-manager/SKILL.md)对比全关、单开、典型组合及冲突路径。核对目标依赖树、最终 ELF 与资源增量。模拟第二步初始化失败，验证后续模块未启动，已成功者逆序停止且只停止一次。无法从现有夹具证明的回滚条件列为待验。
 
 **MOD-05 可选**　本地按需运行，设备 CI 必查四颗参考芯片的 [`make firmware-budget`](../../devices/crates/moteframe-services/README.md)。区分 SRAM 装载、Flash、静态 RAM、独立栈和诊断区，避免重复计算。产品根据自己的分区与负载设限。
+
+## 选择检查
+
+[检查器](../../scripts/delivery.py)的 startup 接收模块表和已解析选项。requires 检查必选依赖，after 对已选节点排序，needs 所需的 provides 必须来自更早的依赖，excludes 指定互斥项，pins 使用唯一物理资源标识。两个消费者共享一个服务时由服务持有资源。检查器拒绝冲突或启动环，不替 Cargo 自动启用模块。MH1902T 使用公开参考路由，产品需另交真实引脚与复用关系。可选特性和链接标记按[预算矩阵](README.md#第七至第九阶段)覆盖，LTO 消除符号后不能只靠搜索函数名断言裁剪成功。

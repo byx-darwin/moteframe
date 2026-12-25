@@ -65,6 +65,12 @@ class Gate(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 workflow.run(Path(tmp), lambda: self.fail("device access"))
 
+    def test_restore_and_verify_after_transfer(self):
+        calls = []
+        with workflow.transaction(calls.append, lambda: calls.append("verify")):
+            calls.append("transfer")
+        self.assertEqual(calls, ["install", "transfer", "restore", "verify"])
+
     def test_restore_even_when_install_fails_or_interrupted(self):
         for fail in ["install", "transfer"]:
             calls = []

@@ -57,6 +57,13 @@ guide-tests: skills
 external-product:
 	$(PYTHON) -B scripts/check_product.py
 
+.PHONY: sdk-switch peripheral-summary
+sdk-switch:
+	$(PYTHON) -B scripts/delivery.py
+
+peripheral-summary:
+	@$(PYTHON) -B scripts/profile_budget.py mh
+
 firmware-summary:
 	@$(PYTHON) -B devices/scripts/firmware_budget.py --summary
 

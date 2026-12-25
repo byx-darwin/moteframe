@@ -152,8 +152,8 @@ def guide_index(root, source, approved):
     text = read(root, source)
     lines = check_links(root, root / source, text).splitlines()
     plan = source == PLAN
-    header = "| Skill 与触发示例 | 适用层、输入与操作 | 关键失败场景与验收 |" if plan else "| Task | Guide |"
-    width = 3 if plan else 2
+    header = "| Skill 与触发示例 | 适用层、输入与操作 | 关键失败场景与验收 |" if plan else "| Task | Guide | Required checks |"
+    width = 3
     prefix = "../../" if plan else ""
     if lines.count(header) != 1:
         raise ValueError(f"{source}: expected one visible guide table")
@@ -184,7 +184,7 @@ def guide_index(root, source, approved):
         else:
             if example or not label.strip():
                 raise ValueError(f"{source}: invalid guide label for {name}")
-            routes[name] = {"task": cells[0], "label": label}
+            routes[name] = {"task": cells[0], "label": label, "checks": cells[2]}
     if routes.keys() != approved:
         raise ValueError(f"{source}: must link each approved guide exactly once")
     return routes
@@ -340,6 +340,12 @@ def verify_lock(root, expected):
 
 
 RESOURCES = (
+    "scripts/delivery.py", "scripts/profile_budget.py", "scripts/check_skills.py",
+    "devices/scripts/hardware_review.py", "devices/scripts/product_spec.py",
+    "devices/scripts/bench_workflow.py", "devices/scripts/bench_stage2.py", "devices/scripts/bench_logs.py",
+    "scripts/tests/test_bench.py", "scripts/tests/test_hardware_review.py",
+    "scripts/tests/test_product_spec.py", "scripts/tests/test_firmware_budget.py",
+    "scripts/tests/test_delivery.py",
     "scripts/guide_cases.py", "scripts/check_product.py", "devices/scripts/firmware_budget.py",
     "scripts/contract_review.py", "scripts/probes/sdk-example.json", "scripts/probes/replay-example.json",
     "examples/external-services/Cargo.toml", "examples/external-services/Cargo.lock",
@@ -389,7 +395,12 @@ def candidate(root, preview=False):
         text = read(root, f"{GUIDES}/embedded-{case[0]}/SKILL.md")
         blocks = "\n".join(block for language, block in markdown(text) if language == "sh")
         guide_cases.check_binding(blocks, guide_cases.argv(case))
-    return {"version": 3, "upstream": REFERENCE, "sha256": hashes, "routes": routes,
+    pairs = guide_cases.coverage()
+    if pairs.keys() != approved:
+        raise ValueError("missing guide acceptance pair")
+    for guide, tests in pairs.items():
+        routes[guide]["tests"] = tests
+    return {"version": 4, "upstream": REFERENCE, "sha256": hashes, "routes": routes,
             "resources": resource_hashes(root)}
 
 

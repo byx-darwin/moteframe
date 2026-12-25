@@ -12,26 +12,26 @@ Confirm the requested checkout, branch and worktree status. Preserve unrelated c
 
 Read the matching entry and relevant [standards](docs/standards/README.md) when needed. For a narrow lookup go straight to the owning source. Examples assume a framework checkout unless specified.
 
-| Task | Guide |
-| --- | --- |
-| Place code across portable, chip, board and product layers | [Architecture](.agents/skills/embedded-architecture/SKILL.md) |
-| Select Cargo features and check startup order and size | [Modules](.agents/skills/embedded-module-manager/SKILL.md) |
-| Transfer buffers, cancellation and ownership across interfaces | [Port contracts](.agents/skills/embedded-port-contract/SKILL.md) |
-| Compare vendor SDK versions and migrate a backend | [SDK adapter](.agents/skills/embedded-sdk-adapter/SKILL.md) |
-| Portable dependencies, allocation, unsafe and Rust FFI | [no_std](.agents/skills/embedded-no-std/SKILL.md) |
-| I²C or SPI device transactions | [Peripheral drivers](.agents/skills/embedded-peripheral-drivers/SKILL.md) |
-| S1 · Trace schematic nets, connectors and jumper options | [Schematic reader](.agents/skills/embedded-schematic-reader/SKILL.md) |
-| S2 · Extract product requirements, acceptance plans and open decisions | [Product specifications](.agents/skills/embedded-spec-reader/SKILL.md) |
-| S3 · Extract exact-package pinout and chip capabilities | [Datasheet extractor](.agents/skills/embedded-datasheet-extractor/SKILL.md) |
-| S4 · Check wiring, mux and active pin ownership | [Circuit check](.agents/skills/embedded-circuit-check/SKILL.md) |
-| Chip, board, startup and runtime integration | [Board bring-up](.agents/skills/embedded-board-bringup/SKILL.md) |
-| Image budgets and measurement evidence | [Verification](.agents/skills/embedded-verification/SKILL.md) |
-| GATT, sessions and roles | [BLE protocol](.agents/skills/embedded-ble-protocol/SKILL.md) |
-| Deferred configuration and durable recovery | [Flash storage](.agents/skills/embedded-flash-storage/SKILL.md) |
-| Update reception, trial boot and rollback | [OTA recovery](.agents/skills/embedded-ota-recovery/SKILL.md) |
-| Rendering, transfer and touch mapping | [Display and input](.agents/skills/embedded-display-input/SKILL.md) |
-| Authorized hardware campaigns and recovery | [Bench workflow](.agents/skills/embedded-bench-workflow/SKILL.md) |
-| Offline replay and cross-checking traces | [Log analysis](.agents/skills/embedded-log-analysis/SKILL.md) |
+| Task | Guide | Required checks |
+| --- | --- | --- |
+| Place code across portable, chip, board and product layers | [Architecture](.agents/skills/embedded-architecture/SKILL.md) | Layer dependencies and one rejected boundary |
+| Select Cargo features and check startup order and size | [Modules](.agents/skills/embedded-module-manager/SKILL.md) | Resolved providers, reverse stop order and ELF deltas |
+| Transfer buffers, cancellation and ownership across interfaces | [Port contracts](.agents/skills/embedded-port-contract/SKILL.md) | Single terminal result, late callback and physical idle |
+| Compare vendor SDK versions and migrate a backend | [SDK adapter](.agents/skills/embedded-sdk-adapter/SKILL.md) | ABI, units, same-name headers and A/B/A rollback |
+| Portable dependencies, allocation, unsafe and Rust FFI | [no_std](.agents/skills/embedded-no-std/SKILL.md) | Target graph, allocations and unsafe boundary |
+| I²C or SPI device transactions | [Peripheral drivers](.agents/skills/embedded-peripheral-drivers/SKILL.md) | Transaction order, units and first bus failure |
+| S1 · Trace schematic nets, connectors and jumper options | [Schematic reader](.agents/skills/embedded-schematic-reader/SKILL.md) | Net endpoints, connector orientation and ambiguity |
+| S2 · Extract product requirements, acceptance plans and open decisions | [Product specifications](.agents/skills/embedded-spec-reader/SKILL.md) | Source cell, open decisions and evidence status |
+| S3 · Extract exact-package pinout and chip capabilities | [Datasheet extractor](.agents/skills/embedded-datasheet-extractor/SKILL.md) | Exact package, bonded pins and empty mux cells |
+| S4 · Check wiring, mux and active pin ownership | [Circuit check](.agents/skills/embedded-circuit-check/SKILL.md) | Selected routes, aliases and conflicts |
+| Chip, board, startup and runtime integration | [Board bring-up](.agents/skills/embedded-board-bringup/SKILL.md) | Clock source, exception owner and both runtime links |
+| Image budgets and measurement evidence | [Verification](.agents/skills/embedded-verification/SKILL.md) | Matched ELF, static RAM and separate measured watermarks |
+| GATT, sessions and roles | [BLE protocol](.agents/skills/embedded-ble-protocol/SKILL.md) | Per-session ownership and reconnect with stale events |
+| Deferred configuration and durable recovery | [Flash storage](.agents/skills/embedded-flash-storage/SKILL.md) | Last committed value after interruption and readback |
+| Update reception, trial boot and rollback | [OTA recovery](.agents/skills/embedded-ota-recovery/SKILL.md) | Exact image tests, confirmation and failure rollback |
+| Rendering, transfer and touch mapping | [Display and input](.agents/skills/embedded-display-input/SKILL.md) | Scratch bound, partial writes and input mapping |
+| Authorized hardware campaigns and recovery | [Bench workflow](.agents/skills/embedded-bench-workflow/SKILL.md) | Explicit scope, verified backup and independent restore |
+| Offline replay and cross-checking traces | [Log analysis](.agents/skills/embedded-log-analysis/SKILL.md) | Run identity, counter completeness and correlated timestamps |
 
 ## Verification
 

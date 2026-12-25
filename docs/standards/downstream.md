@@ -15,6 +15,18 @@
 
 **DS-03 建议**　用[独立消费者](../../examples/ui-low-memory/README.md)检查最小组合，公开回归只使用合成样例。下游引用依赖不会自动执行框架的集成测试。单列框架回归、产品链接和实板结论。
 
+## 本地产品索引
+
+用 Python 3.11 及以上在框架根运行 `python3 -B scripts/delivery.py --index "$INDEX" --bin demo`。索引与产品 Cargo.toml、Cargo.lock 同目录，支持显式声明的 bin。框架升级时追加 `--previous "$OLD_INDEX"` 比较上一版，禁止丢失覆盖或静默撤销加强项。框架或锁文件变动时更新 DS-02 与沿用例外的证据标识。索引仅存产品侧。工具从本地 Git 的对应提交读取条款，两版提交都必须可用。旧索引也必须完整，历史例外可以已经到期，新版必须在有效期内。变更既有范围或撤换加强约束须转为有新证据的已复审例外。
+
+JSON 顶层填写 revision（框架 HEAD 完整提交号）、bin、lock_sha256（产品锁文件摘要）和 rules。rules 至少包括 DS-01、DS-02，以及产品实际采用的条款。以下为单项格式。
+
+```json
+{"DS-02":{"source":"downstream.md","mode":"inherit","scope":"demo","evidence":"migration-01"}}
+```
+
+strengthen 模式增加 constraint。exception 需 reason、protection、approval、reviewed（本次框架提交）、expires（到期日，YYYY-MM-DD）与 exit。仅用短标识引用决定和证据，禁止放凭据。到期当天起或复审版本不符时检查失败。工具验证声明、编号与文件归属，不能证实实际依赖指向、批准真实性或二进制兼容性。仍须核实产品依赖树、功能开关、独立产品构建和迁移回归。
+
 ## Framework evidence
 
 The following operational rules retain the framework's acceptance and archival requirements. Downstream projects supply their own hardware baseline and evidence location.

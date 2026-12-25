@@ -34,7 +34,7 @@ jobs:
         run: make secrets
       - name: Verify locked embedded guides, portable host and Cortex-M33 offline
         run: |
-          make skills check build
+          make skills check build sdk-switch
           echo "Python 3.11 · guide lock, host tests, portable budgets and Cortex-M33 passed" >> "$GITHUB_STEP_SUMMARY"
       - name: Prepare pinned policy tools and advisory data
         run: |
@@ -196,6 +196,10 @@ jobs:
             cargo clippy --locked --offline --release --target thumbv8m.main-none-eabi \
               --bin fr8029d-ble-adv --features "$features" -- -D warnings
           done
+      - name: Prepare Cortex-M33 model tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/fr80-model"
+          "$RUNNER_TEMP/fr80-model/bin/pip" install pyelftools==0.32 unicorn==2.1.4
       - name: Link signed FR8029D Peripheral and dual-role images in both slots
         working-directory: devices/firmware/fr8029d-bringup
         env:
@@ -238,6 +242,7 @@ jobs:
                   artifact="$lab/$runtime-$slot-$role"
                   if [ "$generation" = 1 ]; then artifact="$artifact-old"; fi
                   FR29_RELEASE_SEQUENCE="$generation" sh build-radio.sh --role "$role" --offline --features "$features,boot-slot-$slot$extra"
+                  if [ "$slot-$generation" = a-2 ]; then cp "$elf" "$artifact.elf"; fi
                   python3 -B tools/pack_boot_v2.py ota-payload "$slot" "$elf" > "$artifact.bin"
                   python3 -B tools/pack_boot_v2.py release-manifest "$elf" "$FR29_RELEASE_CLASS" "$generation" > "$artifact.manifest"
                   openssl dgst -sha256 -sign "$lab/test.pem" -out "$artifact.der" "$artifact.manifest"
@@ -245,14 +250,8 @@ jobs:
               done
             done
           done
-          FR29_AB_TEST_IMAGES="$lab" cargo test --locked --offline --features ota-release-auth \
-            --test ota_ab -- \
-            release_packager_matches_device_layout_for_all_roles_and_slots \
-            signed_role_images_resume_and_roll_back_in_each_slot --ignored
-      - name: Prepare Cortex-M33 model tools
-        run: |
-          python3 -m venv "$RUNNER_TEMP/fr80-model"
-          "$RUNNER_TEMP/fr80-model/bin/pip" install pyelftools==0.32 unicorn==2.1.4
+          FR29_AB_TEST_IMAGES="$lab" python3 -B ../../../scripts/guide_cases.py --ota signed
+          "$RUNNER_TEMP/fr80-model/bin/python" -B ../../../scripts/profile_budget.py signed "$lab" >> "$GITHUB_STEP_SUMMARY"
       - name: Check independent products and all service budgets offline
         env:
           MOTEFRAME_PRODUCT_REVISION: ${{ github.sha }}
@@ -260,6 +259,7 @@ jobs:
         run: |
           model="$RUNNER_TEMP/fr80-model/bin/python"
           make external-product PYTHON="$model"
+          make peripheral-summary PYTHON="$model" >> "$GITHUB_STEP_SUMMARY"
           make firmware-summary PYTHON="$model" >> "$GITHUB_STEP_SUMMARY"
       - name: Check FR8029DP startup, PSRAM and BLE qualification in both runtimes
         working-directory: devices/firmware/fr8029dp-bringup
@@ -344,6 +344,7 @@ jobs:
                     --bin "$binary" --features "$profile"
                   dp_elf="$dp_target/thumbv8m.main-none-eabi/gatt/$binary"
                   dp_stem="$dp_images/$role-$runtime-$slot-$sequence"
+                  if [ "$slot-$sequence" = A-17 ]; then cp "$dp_elf" "$dp_stem.elf"; fi
                   python3 tools/stack_watermark.py "$dp_elf" --nm nm > "$dp_stem.stack.json"
                   "$dp_target/debug/fr8029dp-ab-pack" ota-candidate "$slot" "$runtime_name" "${role#ble-gatt-}" \
                     "$sequence" "$dp_elf" "$FR29DP_RELEASE_PUBLIC_KEY" "$dp_stem"
@@ -353,8 +354,8 @@ jobs:
               done
             done
           done
-          FR29DP_AB_TEST_IMAGES="$dp_images" cargo test --locked --offline --features ab-ota \
-            --test ab_ota actual_role_slot_images_resume_and_confirm_or_roll_back -- --ignored --nocapture
+          FR29DP_AB_TEST_IMAGES="$dp_images" python3 -B ../../../scripts/guide_cases.py --ota dp
+          "$RUNNER_TEMP/fr80-model/bin/python" -B ../../../scripts/profile_budget.py dp "$dp_images" >> "$GITHUB_STEP_SUMMARY"
           export FR29DP_RELEASE_SEQUENCE=18
           central_features='^(ble-controller|ble-host-trouble|trouble-host) [^|]+[|]([^,]+,)*(central|scan)(,|[[:space:]]|$)|^(fr8029dp-chip|fr802x-common) [^|]+[|]([^,]+,)*radio-(scan|initiator)(,|[[:space:]]|$)'
           {
@@ -511,13 +512,15 @@ jobs:
               for role in peripheral dual; do
                 FR29_OTA_AB_ELF="$images/$runtime-$other.elf" \
                   sh build-radio.sh --role "$role" --offline --features "boot-slot-$slot$extra"
+                if [ "$slot" = a ]; then cp "$elf" "$images/$runtime-$slot-$role.elf"; fi
                 python3 tools/pack_boot_v2.py ota-payload "$slot" "$elf" > "$images/$runtime-$slot-$role.bin"
                 python3 tools/pack_boot_v2.py release-manifest "$elf" 46523830323944204556422074657374 2 > "$images/$runtime-$slot-$role.manifest"
               done
             done
           done
-          FR29_AB_TEST_IMAGES="$images" cargo test --locked --features ota-ab --test ota_ab -- --ignored
-          FR29_AB_TEST_IMAGES="$images" cargo test --locked --offline --features ota-release-auth --test ota_ab release_packager_matches -- --ignored
+          FR29_AB_TEST_IMAGES="$images" python3 -B ../../../scripts/guide_cases.py --ota digest
+          "$RUNNER_TEMP/fr80-model/bin/python" -B ../../../scripts/profile_budget.py digest "$images" >> "$GITHUB_STEP_SUMMARY"
+          FR29_AB_TEST_IMAGES="$images" python3 -B ../../../scripts/guide_cases.py --ota manifest
       - name: Validate event-driven SRAM images and interrupt vectors
         working-directory: devices/firmware/fr8029d-bringup
         run: |
@@ -588,7 +591,7 @@ jobs:
           python-version: '3.14'
       - name: Verify guides and execute reviewed host cases on Python 3.14
         run: |
-          python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates scripts.tests.test_contract_review
+          python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates scripts.tests.test_contract_review scripts.tests.test_delivery
           make guide-tests
           echo "Python 3.14 · reviewed exact host cases passed" >> "$GITHUB_STEP_SUMMARY"
 

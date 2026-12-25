@@ -3,106 +3,209 @@
     "devices/firmware/fr8029dp-bringup/tests/product-link/Cargo.toml": "6acc345c6eda6d03415ce3c2a8d2d1c3949d0f72d6f8d791ac384267d12d00e9",
     "devices/firmware/fr8029dp-bringup/tests/product-link/build.rs": "a2b28075c3a4ccfc3692d1279e5650864671a9c2f289e0ea7f82fc5e31d88495",
     "devices/firmware/fr8029dp-bringup/tests/product-link/src/main.rs": "fe6673dfdad22f92de623b3c9846746ccc6aa0f0ed7bc621668a91c6abf42db6",
+    "devices/scripts/bench_logs.py": "e38b726a2b036f0e322bb79814777a4775a49edab151928c50dcb661b6b0721c",
+    "devices/scripts/bench_stage2.py": "cf3d712fb31116a4cccaaf60e3681548101dc0f1271e80f2455b3f7fe87319ef",
+    "devices/scripts/bench_workflow.py": "7abf8896461d7f05e253aa1edbfecb7df0b3326f287308e78fd5759bdf8bd35c",
     "devices/scripts/firmware_budget.py": "dc7fae622138bf88f08ce4e7e499dd0cf12d13498ecc4868b74ea33ddd220ea0",
+    "devices/scripts/hardware_review.py": "f368d7510e763b8ba55262cd199dfa9c3467b18b0abaa55e86bfa35fa9cca519",
+    "devices/scripts/product_spec.py": "0484ced207dc4d41f477710881384766027bcc0c279c5217fc17ab7fc43db8b2",
     "examples/external-services/Cargo.lock": "f5b5ab41b73674e49f6b23735856fddd26569c91240fd17547373272cc22f118",
     "examples/external-services/Cargo.toml": "7f461be423d16eb73cf1d5414324708cf37b6ee31674d6fcafb180e97cc68760",
-    "examples/external-services/src/main.rs": "84ddc6031504f475630557adc6f34163f848a5be221da0c414b775d078383f3f",
+    "examples/external-services/src/main.rs": "326165476deae20c1315c45ded0439f6e54c74b859f6d11ea33127cd9ff6e97c",
     "scripts/check_product.py": "7c391d67d0be36c1e6fa15ce28bfb40d252af396f36ea3f1a3ecaefad7053e73",
+    "scripts/check_skills.py": "f5dc0feeac03a487b41f0d311e621a7cfe550dbaecb6cf35c015b35f6b66aeef",
     "scripts/contract_review.py": "c752eea556d895314b6a5cb32edbb12fdcd3c9cdd524ed2804086bab68408585",
-    "scripts/guide_cases.py": "61159fa219f733a1f5cdfa275ac23776808bd599fbf97004eecaf13ea274603c",
+    "scripts/delivery.py": "cfb02b2f2ef1f558e37e2ce7697f870fba7f94e8e14d05a35f2078ce353dea66",
+    "scripts/guide_cases.py": "8306ee7c2a7a9cb0951eebcaabc03d6f11c4d4387e41092898e49afc80370b9c",
     "scripts/probes/replay-example.json": "11a98865cab2d4c079e5e61082fc3afcc62fa8aa768769567f27ff7b32ef6d11",
-    "scripts/probes/sdk-example.json": "174603817a87c6f59196a5fc44151ca586d42afd4b12e4914201a1d3c6897e85"
+    "scripts/probes/sdk-example.json": "174603817a87c6f59196a5fc44151ca586d42afd4b12e4914201a1d3c6897e85",
+    "scripts/profile_budget.py": "c000130965bb721a10e0a5b95cec72038837e96b71b2dfae88c08ce0ed668d8a",
+    "scripts/tests/test_bench.py": "0f2bf1e92ce855e2414fd73908f1a752785f0cd9676ba52a7e258c9c83eb4556",
+    "scripts/tests/test_delivery.py": "380bfc48c2aed34781037bb9465f97042e474e03a1d3458b974a59cb498d6021",
+    "scripts/tests/test_firmware_budget.py": "9a2c722d8059d25c5d84d3c5c7df90a923dc2437ff05a94789da3b074b90fcb1",
+    "scripts/tests/test_hardware_review.py": "82bfad16cd97b641151d6296881510fd18ffe52203c7a0e7645066a54a3bf5da",
+    "scripts/tests/test_product_spec.py": "ec14b8d046913d6dda9f72f3e5985b97b717e55d9947d2521de87ffa2a82f367"
   },
   "routes": {
     "embedded-architecture": {
+      "checks": "Layer dependencies and one rejected boundary",
       "example": "GX112 接新板放哪层",
       "label": "Architecture",
-      "task": "Place code across portable, chip, board and product layers"
+      "task": "Place code across portable, chip, board and product layers",
+      "tests": [
+        "moteframe-gx112/temperature/failed_pointer_selection_returns_the_original_error_before_reading",
+        "moteframe-gx112/temperature/normal_samples_keep_the_sign_and_sixteenth_degree_resolution"
+      ]
     },
     "embedded-bench-workflow": {
+      "checks": "Explicit scope, verified backup and independent restore",
       "example": "离线回放通过后上板验收",
       "label": "Bench workflow",
-      "task": "Authorized hardware campaigns and recovery"
+      "task": "Authorized hardware campaigns and recovery",
+      "tests": [
+        "scripts.tests.test_bench.Gate.test_restore_and_verify_after_transfer",
+        "scripts.tests.test_bench.Gate.test_restore_even_when_install_fails_or_interrupted"
+      ]
     },
     "embedded-ble-protocol": {
+      "checks": "Per-session ownership and reconnect with stale events",
       "example": "重连后读写、订阅、20 B Notify",
       "label": "BLE protocol",
-      "task": "GATT, sessions and roles"
+      "task": "GATT, sessions and roles",
+      "tests": [
+        "ble-controller/controller/test_should_reject_stale_work_and_invalidate_inflight_on_disconnect",
+        "ble-controller/controller/completes_one_host_packet_after_both_radio_fragments_are_acknowledged"
+      ]
     },
     "embedded-board-bringup": {
+      "checks": "Clock source, exception owner and both runtime links",
       "example": "同一板型支持裸机和 FreeRTOS",
       "label": "Board bring-up",
-      "task": "Chip, board, startup and runtime integration"
+      "task": "Chip, board, startup and runtime integration",
+      "tests": [
+        "fr8026d-chip/radio/single_reference_populates_both_phy_banks_without_truncation",
+        "fr8026d-chip/radio/cold_start_requires_undivided_24_mhz_and_apb0"
+      ]
     },
     "embedded-circuit-check": {
+      "checks": "Selected routes, aliases and conflicts",
       "example": "I²C0 和 USB 能否一起用",
       "label": "Circuit check",
-      "task": "S4 · Check wiring, mux and active pin ownership"
+      "task": "S4 · Check wiring, mux and active pin ownership",
+      "tests": [
+        "scripts.tests.test_hardware_review.Compare.test_alternatives_do_not_conflict_until_selected",
+        "scripts.tests.test_hardware_review.Compare.test_wrong_bond_mux_or_connector_blocks"
+      ]
     },
     "embedded-datasheet-extractor": {
+      "checks": "Exact package, bonded pins and empty mux cells",
       "example": "哪些引脚实际引出",
       "label": "Datasheet extractor",
-      "task": "S3 · Extract exact-package pinout and chip capabilities"
+      "task": "S3 · Extract exact-package pinout and chip capabilities",
+      "tests": [
+        "scripts.tests.test_hardware_review.Extract.test_rotated_labels_and_shared_pad",
+        "scripts.tests.test_hardware_review.Selection.test_split_dp_suffix_not_used_as_d"
+      ]
     },
     "embedded-display-input": {
+      "checks": "Scratch bound, partial writes and input mapping",
       "example": "缩小绘制缓冲且保留触摸交互",
       "label": "Display and input",
-      "task": "Rendering, transfer and touch mapping"
+      "task": "Rendering, transfer and touch mapping",
+      "tests": [
+        "moteframe-ui/damage/test_should_reject_short_scratch_and_stop_on_service_failure",
+        "moteframe-ui/damage/test_should_find_exact_damage_without_a_framebuffer"
+      ]
     },
     "embedded-flash-storage": {
+      "checks": "Last committed value after interruption and readback",
       "example": "采集结束后保存最后一版配置",
       "label": "Flash storage",
-      "task": "Deferred configuration and durable recovery"
+      "task": "Deferred configuration and durable recovery",
+      "tests": [
+        "moteframe-storage/deferred/read_failure_after_commit_stays_pending_then_confirms_without_rewriting",
+        "moteframe-storage/deferred/active_changes_immediately_and_only_latest_is_written"
+      ]
     },
     "embedded-log-analysis": {
+      "checks": "Run identity, counter completeness and correlated timestamps",
       "example": "把 Mac 错误和板端记录对齐",
       "label": "Log analysis",
-      "task": "Offline replay and cross-checking traces"
+      "task": "Offline replay and cross-checking traces",
+      "tests": [
+        "scripts.tests.test_bench.Replay.test_mac_error_needs_board_decision",
+        "scripts.tests.test_bench.Replay.test_missing_and_duplicate_counter_are_not_zero"
+      ]
     },
     "embedded-module-manager": {
+      "checks": "Resolved providers, reverse stop order and ELF deltas",
       "example": "关闭日志后还有没有占用",
       "label": "Modules",
-      "task": "Select Cargo features and check startup order and size"
+      "task": "Select Cargo features and check startup order and size",
+      "tests": [
+        "moteframe-services/services/permission_conflict_and_uncertain_release",
+        "moteframe-services/services/bounded_and_filtered"
+      ]
     },
     "embedded-no-std": {
+      "checks": "Target graph, allocations and unsafe boundary",
       "example": "把可移植总线逻辑抽成库",
       "label": "no_std",
-      "task": "Portable dependencies, allocation, unsafe and Rust FFI"
+      "task": "Portable dependencies, allocation, unsafe and Rust FFI",
+      "tests": [
+        "moteframe-core/faults/uncertain_write_blocks_the_next_operation_and_other_chip_selects",
+        "moteframe-core/faults/selected_operation_flush_release_fault_matrix"
+      ]
     },
     "embedded-ota-recovery": {
+      "checks": "Exact image tests, confirmation and failure rollback",
       "example": "漏一块，重连后能否续传或回退",
       "label": "OTA recovery",
-      "task": "Update reception, trial boot and rollback"
+      "task": "Update reception, trial boot and rollback",
+      "tests": [
+        "moteframe-ota/receiver/incomplete_finish_is_rejected_before_a_permissive_installer_can_accept",
+        "moteframe-ota/receiver/tiny_target_accepts_a_multi_page_write_once_in_single_page_windows"
+      ]
     },
     "embedded-peripheral-drivers": {
+      "checks": "Transaction order, units and first bus failure",
       "example": "给可穿戴设备接 GX112",
       "label": "Peripheral drivers",
-      "task": "I²C or SPI device transactions"
+      "task": "I²C or SPI device transactions",
+      "tests": [
+        "moteframe-gx112/temperature/extended_samples_use_the_format_bit_in_the_temperature_word",
+        "moteframe-gx112/temperature/failed_sample_read_discards_partial_data_and_propagates_the_bus_error"
+      ]
     },
     "embedded-port-contract": {
+      "checks": "Single terminal result, late callback and physical idle",
       "example": "超时后能归还缓冲区吗",
       "label": "Port contracts",
-      "task": "Transfer buffers, cancellation and ownership across interfaces"
+      "task": "Transfer buffers, cancellation and ownership across interfaces",
+      "tests": [
+        "ble-controller/controller/full_tx_queue_disconnect_and_late_ack_cannot_complete_a_new_write",
+        "ble-controller/controller/test_should_retry_full_fifo_and_credit_only_matching_air_ack"
+      ]
     },
     "embedded-schematic-reader": {
+      "checks": "Net endpoints, connector orientation and ambiguity",
       "example": "J7 接哪两个 GPIO",
       "label": "Schematic reader",
-      "task": "S1 · Trace schematic nets, connectors and jumper options"
+      "task": "S1 · Trace schematic nets, connectors and jumper options",
+      "tests": [
+        "scripts.tests.test_hardware_review.Extract.test_header_and_mcu_same_row_are_separate",
+        "scripts.tests.test_hardware_review.Extract.test_ambiguous_pin_is_not_guessed"
+      ]
     },
     "embedded-sdk-adapter": {
+      "checks": "ABI, units, same-name headers and A/B/A rollback",
       "example": "升级 SDK 如何对照旧行为",
       "label": "SDK adapter",
-      "task": "Compare vendor SDK versions and migrate a backend"
+      "task": "Compare vendor SDK versions and migrate a backend",
+      "tests": [
+        "mh1902t-chip/peripherals/bounded_uart_no_implicit_retry",
+        "mh1902t-chip/peripherals/sdk_clock_gates_mux_and_divisor"
+      ]
     },
     "embedded-spec-reader": {
+      "checks": "Source cell, open decisions and evidence status",
       "example": "从产品定义提取需求与待确认项",
       "label": "Product specifications",
-      "task": "S2 · Extract product requirements, acceptance plans and open decisions"
+      "task": "S2 · Extract product requirements, acceptance plans and open decisions",
+      "tests": [
+        "scripts.tests.test_product_spec.ProductSpec.test_trace_preserves_zero_notes_and_column_order",
+        "scripts.tests.test_product_spec.ProductSpec.test_formula_is_not_a_verified_value"
+      ]
     },
     "embedded-verification": {
+      "checks": "Matched ELF, static RAM and separate measured watermarks",
       "example": "判断长包新增后 RAM 或栈是否超预算",
       "label": "Verification",
-      "task": "Image budgets and measurement evidence"
+      "task": "Image budgets and measurement evidence",
+      "tests": [
+        "scripts.tests.test_firmware_budget.BudgetTest.test_absolute_and_relative_limits",
+        "scripts.tests.test_firmware_budget.BudgetTest.test_unaccounted_ram_is_rejected"
+      ]
     }
   },
   "sha256": {
@@ -137,5 +240,5 @@
     "repository": "https://github.com/MCAI-Labs/embedded-skills",
     "revision": "6e0a961dd246687a889caa9a1dc42374cf5630bf"
   },
-  "version": 3
+  "version": 4
 }
