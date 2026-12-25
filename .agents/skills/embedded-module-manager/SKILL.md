@@ -1,0 +1,49 @@
+---
+name: embedded-module-manager
+description: Add, disable or review optional firmware services, Cargo feature dependencies, startup order, rollback and linked resource cost.
+---
+
+# Verify a feature selection
+
+Identify the final bin, runtime, manifest, lockfile, defaults and baseline
+ELF. Apply [module rules](../../../docs/standards/module-design.md).
+Use [verification](../embedded-verification/SKILL.md) for measurement alone.
+
+Trace each enabled feature to its provider and inspect the target's normal
+dependencies. If another edge restores a disabled default, report that path.
+Keep startup ordering separate from Cargo selection. Identify who cleans up
+a partially initialized module, which successful dependencies stop in reverse
+order and what remains quarantined if recovery fails.
+
+For [services](../../../devices/crates/moteframe-services/README.md), from
+the framework root compare the FR8026D bare heartbeat graphs, then exercise
+ownership and logging together on the host.
+
+```sh
+cargo tree --frozen --manifest-path devices/firmware/fr8026d-bringup/Cargo.toml --target thumbv8m.main-none-eabi --no-default-features -e normal,features
+cargo tree --frozen --manifest-path devices/firmware/fr8026d-bringup/Cargo.toml --target thumbv8m.main-none-eabi --no-default-features --features resources -e normal,features
+cargo test --frozen --manifest-path devices/Cargo.toml -p moteframe-services --no-default-features --features resources,logging,diagnostics --test services
+```
+
+The services dependency should appear only in the second tree. A conflicting
+claim must leave the original route intact. To measure the effect of logging
+with the other two services enabled, link the same bare bin twice from the
+framework root. Preserve separate output directories for symbol comparison.
+
+```sh
+set -eu
+out=$(mktemp -d)
+echo "$out"
+cargo build --frozen --manifest-path devices/firmware/fr8026d-bringup/Cargo.toml --release --target thumbv8m.main-none-eabi --bin fr8026d-bare --no-default-features --features resources,diagnostics,logging --target-dir "$out/on"
+cargo build --frozen --manifest-path devices/firmware/fr8026d-bringup/Cargo.toml --release --target thumbv8m.main-none-eabi --bin fr8026d-bare --no-default-features --features resources,diagnostics --target-dir "$out/off"
+```
+
+In each output read `thumbv8m.main-none-eabi/release/fr8026d-bare`. Compare
+the span from the start of .data through the end of .bss, then inspect the
+retained symbols, load span and separate stack reservations. Report the
+difference as enabled minus disabled. Keep the graphs, rollback tests and
+ELF evidence separate. In a product checkout repeat for each shipping bin.
+
+The [budget matrix](../../../devices/scripts/firmware_budget.py) behind
+`make firmware-budget` covers off, individual and all services across both
+runtimes. It removes temporary ELFs and does not include the two-service case.

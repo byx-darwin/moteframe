@@ -67,12 +67,17 @@ class BoundaryTests(unittest.TestCase):
 
     def test_only_reviewed_embedded_guides_and_plan_can_ship(self):
         skills = (
+            "architecture", "module-manager", "port-contract", "sdk-adapter",
             "no-std", "peripheral-drivers", "board-bringup", "verification",
             "ble-protocol", "flash-storage", "ota-recovery", "display-input",
             "bench-workflow", "log-analysis", "schematic-reader", "spec-reader", "datasheet-extractor", "circuit-check",
         )
         approved = [f".agents/skills/embedded-{name}/SKILL.md" for name in skills]
-        approved.append("docs/plans/2026-12-08-embedded-rust-skills.md")
+        approved.extend(["docs/plans/2026-12-08-embedded-rust-skills.md", "embedded-skills.lock.json",
+                         "scripts/check_skills.py", "scripts/tests/test_skills.py"])
+        approved.extend(f"docs/standards/{name}.md" for name in (
+            "README", "rust-coding", "runtime-safety", "module-design", "hal-contract", "downstream"
+        ))
         for path in approved:
             self.write(path, "guide")
         self.assertEqual(BOUNDARY.validate_files(self.root), [])
@@ -89,6 +94,9 @@ class BoundaryTests(unittest.TestCase):
             ".agents/skills/embedded-no-std/private.md",
             ".agents/skills/embedded-unreviewed/SKILL.md",
             "docs/plans/2026-12-08-private.md",
+            "docs/standards/private.md",
+            "embedded-skills.local.json",
+            ".agents/skills/embedded-sdk-adapter/sdk.h",
         ]
         for path in rejected:
             self.write(path, "private")

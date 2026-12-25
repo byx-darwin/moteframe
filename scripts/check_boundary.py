@@ -38,6 +38,14 @@ RUST_FILES = {
 }
 PACKAGE_DOCS = {"moteframe-storage": {"storage-config-snapshot.md"}}
 ROOT_FILES = {
+    "embedded-skills.lock.json",
+    "docs/standards/README.md", "docs/standards/rust-coding.md",
+    "docs/standards/runtime-safety.md", "docs/standards/hal-contract.md",
+    "docs/standards/module-design.md", "docs/standards/downstream.md",
+    ".agents/skills/embedded-architecture/SKILL.md",
+    ".agents/skills/embedded-module-manager/SKILL.md",
+    ".agents/skills/embedded-port-contract/SKILL.md",
+    ".agents/skills/embedded-sdk-adapter/SKILL.md",
     "docs/plans/2026-12-08-embedded-rust-skills.md",
     "docs/plans/2026-12-16-moteframe-test-matrix.md",
     ".agents/skills/embedded-schematic-reader/SKILL.md",
@@ -85,6 +93,7 @@ ROOT_FILES = {
     "docs/ui-configuration-review-r02.md", "docs/ui-configuration-implementation.md", "docs/ui-configuration.md", "docs/plans/2026-11-02-ui-configuration.md",
 }
 SCRIPTS = {
+    "scripts/check_skills.py", "scripts/tests/test_skills.py",
     "devices/scripts/firmware_budget.py", "scripts/tests/test_firmware_budget.py",
     "scripts/build_cache.py", "scripts/tests/test_build_cache.py",
     "scripts/check_secrets.py", "scripts/tests/test_secrets.py",

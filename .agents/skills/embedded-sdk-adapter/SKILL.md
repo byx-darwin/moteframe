@@ -1,0 +1,36 @@
+---
+name: embedded-sdk-adapter
+description: Port a vendor SDK behavior to a MoteFrame backend or compare SDK revisions for ABI, startup, clock, interrupt and build compatibility.
+---
+
+# Compare a vendor contract with the Rust port
+
+Identify chip package, board revision, pinned SDK and patches, Rust target,
+toolchain and permitted operations. Use [bring-up](../embedded-board-bringup/SKILL.md)
+for board wiring and final links. Keep supplier files and product details
+private. Inspect build scripts, runners and post-link commands before use.
+A default vendor build may download to a device.
+
+Map old and candidate behavior for reset vectors, clock units, IRQ clearing,
+callback context, buffer ownership, ABI and image layout. Trace which startup
+path owns SysTick and exceptions in bare metal and FreeRTOS. Record unsupported
+capabilities and an explicit rollback to the previous revision and configuration.
+Isolate outputs and preserve the original SDK checkout.
+
+For [MH1902T](../../../devices/firmware/mh1902t-bringup/README.md), compare
+the reference path to the [host fixture](../../../devices/chips/megahunt/mh1902t/tests/peripherals.rs).
+From the framework root use the chip defaults and no BLE.
+
+```sh
+cargo test --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --test peripherals
+cargo build --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --no-default-features --lib --release --target thumbv7m-none-eabi
+```
+
+Check that a bad clock leaves pins untouched and a stalled UART never repeats
+a write. Deliver the contract differences, failed or missing observations and
+evidence per runtime. The host fixture and ARM library do not execute vendor
+code. For startup changes follow the [offline prerequisites](../../../devices/firmware/mh1902t-bringup/README.md#离线复现),
+[checks](../../../devices/firmware/mh1902t-bringup/check.py) and
+[fault cases](../../../devices/firmware/mh1902t-bringup/check_faults.py).
+`sdk-reference` is link evidence. `sdk-replay` exercises the model.
+Measure real timing separately only within the approved hardware scope.

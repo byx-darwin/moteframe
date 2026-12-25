@@ -3,7 +3,7 @@ TARGET ?= thumbv8m.main-none-eabi
 
 .PHONY: check fmt format lint test doc boundary python-tests build example memory ui-config core-compat i2c-compat portable assets-input device-foundation ui-low-memory packages independent supply-chain secrets hooks-install hooks
 
-check: fmt lint test doc boundary python-tests example memory ui-config ui-low-memory core-compat i2c-compat portable assets-input device-foundation packages independent
+check: fmt lint test doc boundary skills python-tests example memory ui-config ui-low-memory core-compat i2c-compat portable assets-input device-foundation packages independent
 
 # Limit debug changes to ordinary Cargo jobs. Resource checks verify the
 # original compiler environment and use their own fixed release profiles.
@@ -46,6 +46,10 @@ test:
 
 doc:
 	RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --all-features --offline --locked
+
+.PHONY: skills
+skills:
+	$(PYTHON) -B scripts/check_skills.py
 
 boundary:
 	$(PYTHON) scripts/check_boundary.py

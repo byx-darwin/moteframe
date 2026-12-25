@@ -1,10 +1,10 @@
 # MoteFrame 嵌入式 Rust Skills 设计与评审
 
-十四项指南已纳入 MoteFrame，供框架贡献者、板级移植者和下游固件开发者使用。按下表的任务选择指南，点名称查看操作步骤。仓内测试覆盖软件行为，产品交付还需核对实际板型和候选镜像的验收记录。
+十八项指南已纳入 MoteFrame，供框架贡献者、板级移植者和下游固件开发者使用。按下表的任务选择指南，点名称查看操作步骤。仓内测试覆盖软件行为，产品交付还需核对实际板型和候选镜像的验收记录。
 
 ## 维护位置与使用者
 
-[AGENTS.md](../../AGENTS.md#find-the-relevant-embedded-guide) 提供任务索引及全仓的授权、保密、验证和归档规则。各指南位于 `.agents/skills/<name>/SKILL.md`，由 MoteFrame 维护。每份指南用 `name` 和 `description` 标识任务，正文说明所需输入、操作、失败场景和验收依据。具体命令以对应版本的仓库脚本为准。
+[AGENTS.md](../../AGENTS.md#find-the-relevant-embedded-guide) 提供任务索引及全仓的授权、保密、验证和归档规则。各指南位于 `.agents/skills/<name>/SKILL.md`，由 MoteFrame 维护。[通用规范](../standards/README.md)按任务选读。每份指南用 `name` 和 `description` 标识任务，正文说明所需输入、操作、失败场景和验收依据。具体命令以对应版本的仓库脚本为准。
 
 | 谁在使用 | 开始前确认 | 应交付的结果 |
 |---|---|---|
@@ -14,11 +14,15 @@
 
 上游回归在产品锁定版本的 MoteFrame 检出运行。例如在本文验证的提交上，从仓库根运行下方 D 命令，使用 GX112 自己的 temperature 测试。产品验收进入自己的工作区，使用自己的 Cargo.lock、板级装配测试和发布 bin。Cargo 不会在消费依赖时自动运行依赖的集成测试。下方 U 给出了独立消费者的可复跑例子。上游能链接 FR8029D 只能作为移植参照。未来 rust-lib-template 有嵌入式生成入口时，再按固定 MoteFrame tag 或提交引用或分发指南，保留许可、来源及可解析的链接。公开回归只用公开输入、合成载荷和测试夹具。硬件资料在本地读取，原件和提取结果不入库。私有转储、产品身份和真实凭据留在受控归档。
 
-## 十四项范围与验收矩阵
+## 十八项范围与验收矩阵
 
 | Skill 与触发示例 | 适用层、输入与操作 | 关键失败场景与验收 |
 |---|---|---|
-| [embedded-no-std](../../.agents/skills/embedded-no-std/SKILL.md)「把可移植总线逻辑抽成库」 | 公共 crate。输入目标、允许的依赖与分配策略。把主机工具和测试依赖留在 host 侧，检查源码中的 std、alloc 和全局分配器，查看目标 normal/features 依赖树。参考 [core](../../crates/moteframe-core/src/lib.rs)。 | 主机测试通过但设备 feature 拉入 std。执行 N 的 host 测试、目标构建并检查依赖来源。无堆要求还需审查活动代码和最终镜像的分配路径，单靠 no_std 或 cargo tree 不能证明无堆。 |
+| [embedded-architecture](../../.agents/skills/embedded-architecture/SKILL.md)「GX112 接新板放哪层」 | 按调用方向标出器件、总线、芯片、板级、产品责任。 | 防止厂商类型进入可移植接口。运行边界检查和 GX112 首错回放。 |
+| [embedded-module-manager](../../.agents/skills/embedded-module-manager/SKILL.md)「关闭日志后还有没有占用」 | 对照消费者默认项、依赖树、启停和 ELF。 | 另一路重新启用依赖。比较 FR8026D 两份目标树，检查服务冲突和资源预算。 |
+| [embedded-port-contract](../../.agents/skills/embedded-port-contract/SKILL.md)「超时后能归还缓冲区吗」 | 记录完成点、所有权、取消与恢复。 | SPI 故障后拒绝复用，资源隔离直到明确恢复。异步晚到另验。 |
+| [embedded-sdk-adapter](../../.agents/skills/embedded-sdk-adapter/SKILL.md)「升级 SDK 如何对照旧行为」 | 固定源码与工具链，核对 ABI、时钟、中断和回退入口。 | MH1902T 时钟错误时不改引脚，串口异常不重发。主机模拟与原厂执行分列。 |
+| [embedded-no-std](../../.agents/skills/embedded-no-std/SKILL.md)「把可移植总线逻辑抽成库」 | 公共 crate。输入目标、允许的依赖与分配策略。把主机工具和测试依赖留在 host 侧，检查 FFI 和 unsafe 前提、临界区范围、源码中的 std、alloc 和全局分配器，查看目标 normal/features 依赖树。参考 [core](../../crates/moteframe-core/src/lib.rs)。 | 主机测试通过但设备 feature 拉入 std。执行 N 的 host 测试、目标构建并检查依赖来源。无堆要求还需审查活动代码和最终镜像的分配路径，单靠 no_std 或 cargo tree 不能证明无堆。 |
 | [embedded-peripheral-drivers](../../.agents/skills/embedded-peripheral-drivers/SKILL.md)「给可穿戴设备接 GX112」 | 器件驱动。输入料号、手册、地址规则、总线事务与输出单位。GX112 先写温度寄存器指针，再单独读两字节，按格式位还原带符号的 1/16 °C。SPI 器件则按其 CS、flush 和释放要求设计夹具。参考 [GX112 事务测试](../../devices/crates/moteframe-gx112/tests/temperature.rs)。 | 指针写 NACK 后必须返回原错误，不能继续读或上报旧值。D 检查正负、扩展格式和半次读取失败。实板另验地址脚、上拉、电压与实际读数。 |
 | [embedded-schematic-reader](../../.agents/skills/embedded-schematic-reader/SKILL.md)「J7 接哪两个 GPIO」 | S1 从板图提取位号、管脚、网络和条件连接，保留图页与未知项。 | 同行的两个电路不能直接相连。区分 J7、U7 和 J2，跳线状态待现场确认。 |
 | [embedded-spec-reader](../../.agents/skills/embedded-spec-reader/SKILL.md)「从产品定义提取需求与待确认项」 | S2 按工作表、单元格和附件位置保留出处。区分需求、计划与验证结论。 | 不把附件行判作空白，不把测试条件当作额定值。[离线核对](#产品规格书解析) |
@@ -47,7 +51,7 @@ ARM=thumbv8m.main-none-eabi
 
 # N — 主机错误路径与 ARM 库
 cargo test --locked --offline --manifest-path "$ROOT" -p moteframe-core --test faults
-cargo tree --locked --offline --manifest-path "$ROOT" -p moteframe-core --target "$ARM" -e normal,features
+cargo tree --locked --offline --manifest-path "$ROOT" -p moteframe-core --target "$ARM" --no-default-features -e normal,features
 cargo build --locked --offline --manifest-path "$ROOT" -p moteframe-core --lib --no-default-features --release --target "$ARM"
 
 # D、L — 器件事务、穿戴协议会话与通道
@@ -94,6 +98,29 @@ done
 | OTA ② 活动连接错序或提前结束 | 跳过一块发送后续 DATA，或长度未满就 FINISH，接收器返回 Invalid 并终止活动传输。旧 RESUME 应被拒绝。 | 两种错误分别核对安装日志代数与已确认槽不变，再重新 BEGIN，从零传完并 FINISH，才新增一代安装记录。见[接收器](../../devices/crates/moteframe-ota/src/lib.rs)及[A/B 模型](../../devices/firmware/fr8029d-bringup/tests/ota_ab.rs)。 |
 
 三条跨模块任务按上表分工。板级指南负责产生可链接镜像，验证指南负责解释资源及物理观测。BLE 只把已接收的数据与会话状态交给存储或 OTA。这样配置持久化、安装策略和测量方法各有一个维护入口。
+
+## 开发规范与指南回归
+
+以 `c08f648af21cb3b7f1e220e4ccccaedb9d3553ea` 加本次指南及检查工具为候选。使用锁定依赖，分别在框架根目录执行上表四项新增指南与 `embedded-no-std` 的示例。主机测试共通过 25 次，其中资源管理的两个用例各跑了两种配置。
+
+| 任务 | 本轮离线证据 | 仍需单独验证 |
+| --- | --- | --- |
+| 架构 | GX112 的 4 项用例通过，指针选择失败时没有继续读。 | 实板电气与读数 |
+| 模块 | FR8026D 最小目标依赖树没有服务库，开启 resources 后出现。三项服务组合的 5 项用例通过。 | 其他服务组合及产品启停顺序 |
+| 端口 | 共享 SPI、恢复和仅启用资源管理的用例共 8 项通过。另有 1 项 BLE 旧 ACK 用例通过，旧事件没有减少新队列，重复确认只完成一次。 | 异步 DMA 停止及晚到回调 |
+| SDK 适配 | MH1902T 外设模拟 5 项通过，最小芯片库在 thumbv7m-none-eabi 上完成 release 构建。 | 原厂代码执行与实板时序 |
+| Rust 运行库 | core 故障用例 2 项通过，目标普通依赖仅含 embedded-hal。core 最小库和三项服务组合库在 thumbv8m.main-none-eabi 上完成 release 构建。 | 最终产品 ELF、分配器与外部调用约束 |
+
+仅比较 FR8026D 裸机 `fr8026d-bare`，Rust 1.100.1，release，thumbv8m.main-none-eabi，关闭默认项，固定 resources、diagnostics。按 PT_LOAD 装载范围及 .data 起点到 .bss 末尾核对 ELF。关闭 logging 后装载减少 308 B，静态 RAM 减少 32 B，与 BOOT 符号从 48 B 降至 16 B 相符。此镜像装入 SRAM，以下两列分开报告，栈预留不代表运行水位。
+
+| logging | SRAM 装载 B | 静态 RAM B | MSP 预留 B | ELF SHA-256 |
+| --- | ---: | ---: | ---: | --- |
+| 开 | 1260 | 68 | 2048 | `5eabcf72539c40526cff80d81597c984072263d6295a76aa6f2c550bf9b351a1` |
+| 关 | 952 | 36 | 2048 | `5258f77d9912b37a967415f9b66b879ee136be13ace96e27d20a9d5e2d0eef83` |
+
+另核对 OTA 条件编译，receiver、release、ota_ab 分别通过 9、4、11 项。ota_ab 的 4 项外部 ARM 镜像和签名夹具测试按原条件跳过，未纳入通过数。
+
+在只含候选公开文件的副本中用空 Cargo 缓存运行 `make skills`。分别改动正文、测试目标、索引路径、文档链接、上游版本、OTA 测试所需 feature、来源许可和索引链接的可见性，八次均拒绝，恢复原件后通过。检查器用固定清单查询 Cargo 元数据，不会调用示例脚本。动态 shell 分支、硬件行为和远端 CI 结果不由该检查器判定。
 
 ## 离线验证基线
 
@@ -167,6 +194,10 @@ test "$rc" = 1
 
 ## 维护与验收
 
+在上面的开发规范候选基础上，锁文件格式升级为 V2，保留 18 份指南的字节摘要和上游版本。两张索引按指南名关联任务、标题和触发示例。用 `python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_boundary` 复核，66 项通过。反例覆盖长围栏、未闭合的注释、链接内插入标记、互换台架与日志入口、测试程序参数冒充 Cargo feature、异常路径回显。调换完整行的顺序、有效的 `-- --exact` 和含行内代码的标题均保留。测试采用本地夹具，不执行指南中的设备命令。
+
+- 运行 [Skills 校验器](../../scripts/check_skills.py) 的入口为 `make skills`。参考来源与本地适配分开记录，升级与离线核对见[维护指南](../standards/README.md)。具体行为按每份指南的示例和反例验证，禁止将 Markdown 当成可执行脚本。
+
 - 更新指南时，核对目录名和 `name`、任务描述、[入口索引](../../AGENTS.md#find-the-relevant-embedded-guide)及上表的相对链接。按受影响的 N、D、B、V、L、S、O、U 入口复跑示例，同时检查对应的失败场景。两项台架指南在仓库根运行 `python3 -B -m unittest discover -s scripts/tests -p test_bench.py`。真实记录回放和受控台架操作按[预置摘要 B→A](../../devices/firmware/fr8029d-bringup/README.md#t3-pinned-ba)分开执行。
-- [公开文件检查](../../scripts/check_boundary.py)按完整路径放行本设计和十四份指南。[边界回归](../../scripts/tests/test_boundary.py)覆盖未评审指南、额外文件及指南符号链接。在仓库根执行 `python3 -B -m unittest discover -s scripts/tests -p test_boundary.py` 和 `make boundary`。
+- [公开文件检查](../../scripts/check_boundary.py)按完整路径放行本设计和十八份指南。[边界回归](../../scripts/tests/test_boundary.py)覆盖未评审指南、额外文件及指南符号链接。在仓库根执行 `python3 -B -m unittest discover -s scripts/tests -p test_boundary.py` 和 `make boundary`。
 - 下游集成时验证固定版本的链接和任务选择。自动加载取决于使用方的宿主配置。实板接线、BLE 会话、启动回退、栈水位、时序、功耗、真实掉电和面板表现，按硬件及镜像单列。

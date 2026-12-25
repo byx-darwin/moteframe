@@ -1,0 +1,127 @@
+{
+  "routes": {
+    "embedded-architecture": {
+      "example": "GX112 接新板放哪层",
+      "label": "Architecture",
+      "task": "Place code across portable, chip, board and product layers"
+    },
+    "embedded-bench-workflow": {
+      "example": "离线回放通过后上板验收",
+      "label": "Bench workflow",
+      "task": "Authorized hardware campaigns and recovery"
+    },
+    "embedded-ble-protocol": {
+      "example": "重连后读写、订阅、20 B Notify",
+      "label": "BLE protocol",
+      "task": "GATT, sessions and roles"
+    },
+    "embedded-board-bringup": {
+      "example": "同一板型支持裸机和 FreeRTOS",
+      "label": "Board bring-up",
+      "task": "Chip, board, startup and runtime integration"
+    },
+    "embedded-circuit-check": {
+      "example": "I²C0 和 USB 能否一起用",
+      "label": "Circuit check",
+      "task": "S4 · Check wiring, mux and active pin ownership"
+    },
+    "embedded-datasheet-extractor": {
+      "example": "哪些引脚实际引出",
+      "label": "Datasheet extractor",
+      "task": "S3 · Extract exact-package pinout and chip capabilities"
+    },
+    "embedded-display-input": {
+      "example": "缩小绘制缓冲且保留触摸交互",
+      "label": "Display and input",
+      "task": "Rendering, transfer and touch mapping"
+    },
+    "embedded-flash-storage": {
+      "example": "采集结束后保存最后一版配置",
+      "label": "Flash storage",
+      "task": "Deferred configuration and durable recovery"
+    },
+    "embedded-log-analysis": {
+      "example": "把 Mac 错误和板端记录对齐",
+      "label": "Log analysis",
+      "task": "Offline replay and cross-checking traces"
+    },
+    "embedded-module-manager": {
+      "example": "关闭日志后还有没有占用",
+      "label": "Modules",
+      "task": "Select Cargo features and check startup order and size"
+    },
+    "embedded-no-std": {
+      "example": "把可移植总线逻辑抽成库",
+      "label": "no_std",
+      "task": "Portable dependencies, allocation, unsafe and Rust FFI"
+    },
+    "embedded-ota-recovery": {
+      "example": "漏一块，重连后能否续传或回退",
+      "label": "OTA recovery",
+      "task": "Update reception, trial boot and rollback"
+    },
+    "embedded-peripheral-drivers": {
+      "example": "给可穿戴设备接 GX112",
+      "label": "Peripheral drivers",
+      "task": "I²C or SPI device transactions"
+    },
+    "embedded-port-contract": {
+      "example": "超时后能归还缓冲区吗",
+      "label": "Port contracts",
+      "task": "Transfer buffers, cancellation and ownership across interfaces"
+    },
+    "embedded-schematic-reader": {
+      "example": "J7 接哪两个 GPIO",
+      "label": "Schematic reader",
+      "task": "S1 · Trace schematic nets, connectors and jumper options"
+    },
+    "embedded-sdk-adapter": {
+      "example": "升级 SDK 如何对照旧行为",
+      "label": "SDK adapter",
+      "task": "Compare vendor SDK versions and migrate a backend"
+    },
+    "embedded-spec-reader": {
+      "example": "从产品定义提取需求与待确认项",
+      "label": "Product specifications",
+      "task": "S2 · Extract product requirements, acceptance plans and open decisions"
+    },
+    "embedded-verification": {
+      "example": "判断长包新增后 RAM 或栈是否超预算",
+      "label": "Verification",
+      "task": "Image budgets and measurement evidence"
+    }
+  },
+  "sha256": {
+    "embedded-architecture": "249fc934c89bc57c417c3a984babf8e2c8e563309ae98d24c430420c762178e9",
+    "embedded-bench-workflow": "f061330a6ce92916cf80db71832f92b03206aeb3add088fe1a6cc1661cfd2f22",
+    "embedded-ble-protocol": "3398e705c319313d438c70b7d90c06991f7adbc4da02ab45f93b30604fd3328c",
+    "embedded-board-bringup": "18150a1f3a63387c0c2478e89673c4c5c96da76a6f52cf763e8e98245efb9c0a",
+    "embedded-circuit-check": "fbb7be476282617230daebb0429c02ace9300de95a213fb675320c32ba944a2f",
+    "embedded-datasheet-extractor": "e9300530d820c0237e717e1685f33d35fb84d0eb7953aec2286c8a53660ca947",
+    "embedded-display-input": "324b89abefd90b09360f8b936a8abb1e6ca19e08d94f63bcd978a4723f51df15",
+    "embedded-flash-storage": "098392da016f10dc886308c18e3f06f3787388c618ab9bf9ea9adf8f8f6033e8",
+    "embedded-log-analysis": "c53a5977c7e9f122ba575baf4e8053069981e54a396278fcc416ad01e8a0322f",
+    "embedded-module-manager": "c1e2584277d17ab726a34837a911fad293184f65c3a0d420e84f45c6a294147e",
+    "embedded-no-std": "a4de0e066b04892be7c0410db3ad6c0e1492ecf5d48eeb132af6535d2497ed34",
+    "embedded-ota-recovery": "b9d79723a6734028c10391c0c5bc74e6b998d88b48f9cb29a05f3fc7bc1b6d59",
+    "embedded-peripheral-drivers": "634017937f0ce99b9d0a3647381d67b2fd85d6319fbb4b527b27cde28566fdca",
+    "embedded-port-contract": "ccd5d5eac48778ec861e620ef0e41e7949f14f37406b371e94b0c17d0b0c191d",
+    "embedded-schematic-reader": "d0bb582811a530eb6475c46c0f7c99a9f2c925069ca37c11433328e89285cfd0",
+    "embedded-sdk-adapter": "e489819c2538180d152f78688a2507791682d2429c76d595c2b4458656df05b0",
+    "embedded-spec-reader": "d108283b2376d369c2a83242f7b7c2c4ce3a6e7429973b4139c285674fce0cda",
+    "embedded-verification": "fea5b6909493e51d04386254548877256b8fff332c58cbfe8be38821f3487fe3"
+  },
+  "upstream": {
+    "license": "Apache-2.0",
+    "references": {
+      "embedded-architecture": "skills/common/embedded-architecture/SKILL.md",
+      "embedded-module-manager": "skills/common/embedded-module-manager/SKILL.md",
+      "embedded-no-std": "skills/rust/embedded-rust-runtime/SKILL.md",
+      "embedded-port-contract": "skills/common/embedded-port-contract/SKILL.md",
+      "embedded-sdk-adapter": "skills/common/embedded-sdk-adapter/SKILL.md"
+    },
+    "repository": "https://github.com/MCAI-Labs/embedded-skills",
+    "revision": "6e0a961dd246687a889caa9a1dc42374cf5630bf"
+  },
+  "version": 2
+}

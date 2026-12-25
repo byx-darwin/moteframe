@@ -20,8 +20,8 @@ jobs:
           echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tgz' | sha256sum --check -
           tar -xzf gitleaks.tgz gitleaks
           echo "$PWD" >> "$GITHUB_PATH"
-      - name: Portable host and Cortex-M33 regression
-        run: make check build
+      - name: Verify locked embedded guides, portable host and Cortex-M33 offline
+        run: make skills check build
 
   device-regression:
     runs-on: ubuntu-latest
