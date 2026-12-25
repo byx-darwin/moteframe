@@ -59,9 +59,9 @@ jobs:
           persist-credentials: false
       - name: Prepare pinned Rust toolchain
         run: rustup show
-      - name: Fetch locked device dependencies before offline builds
+      - name: Fetch locked guide and device dependencies before offline builds
         run: |
-          for manifest in devices/Cargo.toml devices/firmware/*/Cargo.toml; do
+          for manifest in Cargo.toml devices/Cargo.toml devices/firmware/*/Cargo.toml; do
             cargo fetch --locked --manifest-path "$manifest"
           done
       - name: Cross-compile the shared protocol and OTA engine
