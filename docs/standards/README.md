@@ -70,3 +70,15 @@ MoteFrame 自行维护 18 个入口。四项新增指南和增强版 `embedded-n
 - `make sdk-switch` 运行[主机探针](../../scripts/sdk_probe.py)。C 端分别使用 `-O0` 与 `-O2 -DNDEBUG`，对应 Rust Debug 与 Release。分别核对 C 静态库版本、结构体大小、对齐和字段偏移，再由 Rust 调 C、C 回调 Rust 一次。旧头文件必须在编译时报错，新头配旧库必须在传递结构体前被拒。两次 A 的对象摘要和输出必须一致。
 - `make sdk-sanitize` 为同一 C 夹具开启 ASan 和 UBSan，使用 Clang 链接，禁用泄漏检测。仅检查实际执行的受检测代码。CI 预装 nightly-2026-05-12、miri 和 rust-src 并准备 sysroot 后，`make callback-miri` 在临时无依赖工程中离线解释 [Rust 回调](../../scripts/probes/ffi.rs)，使用严格指针来源检查，不调用 C。工具缺失时专项失败。正式固件工具链不变。
 - `make power-replay` 回放[共享电源示例](../../scripts/probes/power-example.json)和反例。私有记录可用 `python3 -B scripts/contract_review.py power "$TRACE"`，输入沿用契约工具边界。每条记录表示一条电源轨从 on 到 off 的完整观测，单 DMA 通道，每个唯一会话最多一次传输。open、dma、complete、idle、stop、ignored 后接冒号和会话标识。本示例要求先记录 complete 或 stop，再用 idle 确认物理停稳后复用通道。stop 取消未完成事务。先观察到停稳的轨迹另用缓冲区回放检查。arm 后允许插入 irq，随后必须有 sleep 或 blocked。每个 irq 各需一次 ack。睡眠期间的 irq 发起恢复，restore_failed 后保持保护，restored 后才允许消费唤醒并恢复业务。仅在无人使用、无占用且无待处理唤醒时允许 off。实际电压和时序另测。
+
+## 第十三至第十五阶段
+
+从框架根运行 `make assurance`，已纳入 `make check`。V5 延续原有任务与用例，另锁定工作流、Makefile、检查脚本、资源所有权实现和合成输入。
+
+| 阶段 | 检查 | 证据边界 |
+| --- | --- | --- |
+| 13 | [设备依赖方向和公共消费者](../../scripts/assurance.py)、[地址区间](../../devices/scripts/firmware_budget.py) | Cargo 全部声明边与目标解析分别检查。预算另跑上表五组，缺 ELF 不能得出资源结论。 |
+| 14 | [CI 执行](../../.github/workflows/check.yml)与[下游版本](downstream.md#发布组合) | 作业末尾逐项核对必需步骤的 outcome，五组预算、SDK、联合回放及 Miri 还须有成功输出。步骤跳过、失败或缺输出均失败。整项作业被取消或未触发时须核对实际提交的三个作业结果。 |
+| 15 | [联合回放](../../scripts/probes/joint-example.json)、公开 API、所有权 | `make power-replay` 运行电源及联合样例。用 `python3 -B -m unittest scripts.tests.test_assurance` 复核反例。Miri 和原生 Debug、Release 共用资源占用检查，C 端仍单独用消毒器。 |
+
+单条联合记录用 `python3 -B scripts/contract_review.py joint "$TRACE"`。按 [模块规则](module-design.md#事件队列)和[共享会话](runtime-safety.md#联合回放)解释事件。工具只验证记录自洽性，不能推断缺失的电气观测。

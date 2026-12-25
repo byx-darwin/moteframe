@@ -1,0 +1,8 @@
+[
+  "start", "rejected:init", "ready", "post:x", "post:y", "rejected:z",
+  "dispatch:x", "open:A", "dma:A", "done:x", "dispatch:y", "done:y",
+  "timeout:A", "arm", "blocked", "idle:A", "release:A", "stop:A",
+  "open:B", "dma:B", "ignored:A", "complete:B",
+  "idle:B", "release:B", "stop:B", "arm", "sleep",
+  "irq", "restore_failed", "restored", "ack", "stopping", "rejected:late", "off"
+]

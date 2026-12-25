@@ -340,6 +340,9 @@ def verify_lock(root, expected):
 
 
 RESOURCES = (
+    ".github/workflows/check.yml", "Makefile", "devices/crates/moteframe-services/src/resources.rs",
+    "scripts/assurance.py", "scripts/tests/test_assurance.py",
+    "scripts/probes/joint-example.json", "scripts/probes/consumer.rs",
     "scripts/acceptance.py", "scripts/sdk_probe.py", "scripts/tests/test_acceptance.py",
     "scripts/probes/ffi.c", "scripts/probes/ffi.rs", "scripts/probes/power-example.json",
     "scripts/tests/test_agent_gates.py", "scripts/tests/test_boundary.py",

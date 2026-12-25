@@ -107,3 +107,19 @@ The following operational rules retain the framework's acceptance and archival r
 ```
 
 产品从同一最终 ELF 提取 Flash 装载、静态 RAM、主栈和任务栈预留字节。分别比较上限与基准加允许增长，任一超限均失败，栈还必须满足最小预留。不把已含在静态 RAM 内的任务栈再次相加。产品自行核对链接布局、ELF 摘要和运行水位。检查器仅验证两份声明，不读取产品 ELF 或上传数据。
+
+## 发布组合
+
+**DS-04 必须**　退出例外须有与原例外不同的验收证据。发布、升级及回滚都检查实际依赖。回滚使用目标版本的干净框架检出、产品清单、锁文件、索引与规范，传入变更前索引比较，更新本次复验依据。历史记录不能替代本轮决定。
+
+独立产品在索引顶层加入 profile。从固定提交的框架根运行 `python3 -B scripts/delivery.py --index "$INDEX" --bin demo --resolved --previous "$OLD_INDEX"`。首次验收省略 previous。示例字段如下，产品按实际 bin 和目标填写。
+
+```json
+{"profile":{"target":"thumbv8m.main-none-eabi","features":["full"],"framework":{"moteframe-services":["diagnostics","logging","resources"]}}}
+```
+
+使用内置目标、独立单包及显式 bin。关闭隐式默认项，列出实际启用的全部本包 feature（需要默认项时显式列入 default 及其展开项），同时列出普通目标依赖中根工作区及设备工作区的全部框架包和特性。数组升序去重。仅接受本次干净检出路径或指向官方仓库完整提交的 HTTPS rev 依赖。使用离线冻结的 Cargo metadata 和普通依赖树，开发依赖不能充当交付依赖，特性视图不一致时停止核对。检查不构建产品或执行产品代码。提供 profile 自动启用核对，升级不能移除。仅旧索引格式仍可检查声明，不能作为发布凭据。
+
+回退时在保留两版历史的新版检查器中追加 `--framework "$TARGET_CHECKOUT" --rollback "$TARGET_INDEX"`。previous 指向退回前的版本，rollback 指向曾验收的目标版本，index 是本轮复验记录。提交、bin 和锁摘要须匹配历史目标。旧索引缺 profile 时补录实际选择。DS-02 证据不能复用两份历史记录的标识。若目标版本缺少当前条款或无法保留加强约束，停止自动验收，先评审迁移方案。工具只比较标识，不认证验收行为。
+
+使用同一受控 Cargo 环境，拒绝产品或框架目录及其祖先另设的 Cargo 配置，统一使用已审查的 Cargo 主目录。只核对普通依赖，排除宿主过程宏。检查器无法核实发布命令的额外参数、环境覆盖或硬件表现。

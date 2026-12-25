@@ -25,6 +25,112 @@ ORIGIN = {"fr8026d": 0x20002000, "fr8029dp": 0x20002000,
           "fr8029d": 0x10002000, "mh1902t": 0x01001000}
 
 
+# Reviewed reference layouts only. XIP and SRAM images may have separate
+# load and runtime addresses. No physical aliases in these linker profiles.
+WINDOWS = {
+    "mh1902t": (0x20000000, 0x20010000, 32*1024),
+    "fr8026d": (0x20005000, 0x20008000, 12*1024),
+    "fr8029dp": (0x20005000, 0x20008000, 12*1024),
+    "fr8029d": (0x20003000, 0x20018000, 232*1024),
+}
+
+
+def disjoint(spans, aliases=()):
+    """Normalize complete alias windows and reject wrapped or intersecting byte ranges."""
+    areas = []
+    for start, size in spans:
+        if start < 0 or size < 0 or start + size > 1 << 32:
+            raise ValueError("address outside ARM32")
+        if not size:
+            continue
+        for first, end, physical in aliases:
+            if start < end and first < start + size:
+                if not first <= start <= start + size <= end:
+                    raise ValueError("partial alias")
+                start += physical - first
+                if start < 0 or start + size > 1 << 32:
+                    raise ValueError("invalid alias")
+                break
+        areas.append((start, start + size))
+    cursor = 0
+    for start, end in sorted(areas):
+        if start < cursor:
+            raise ValueError("overlapping physical regions")
+        cursor = end
+
+
+def layout(elf, chip, origin, symbols, tasks):
+    """Check load segments, run sections, then nested stacks as separate ledgers."""
+    low, high, size = WINDOWS[chip]
+    if origin != ORIGIN[chip]:
+        if (chip, origin) not in {("fr8029d", 0x10006000), ("fr8029dp", 0x10080000)}:
+            raise ValueError("unreviewed image origin")
+        size = 216 * 1024
+        if chip == "fr8029dp":
+            low, high = 0x20002000, 0x2000d800
+    image_end = origin + size
+    load, run, mappings = [], [], []
+    for seg in elf.iter_segments():
+        if seg["p_type"] != "PT_LOAD":
+            continue
+        addr, count = seg["p_paddr"], seg["p_filesz"]
+        dst, length = seg["p_vaddr"], seg["p_memsz"]
+        if count:
+            if not origin <= addr < addr + count <= image_end or len(seg.data()) != count:
+                raise ValueError("outside image or truncated load")
+            load.append((addr, count))
+        if length:
+            if not (low <= dst < dst+length <= high or
+                    (addr == dst and origin <= dst < dst+length <= image_end)):
+                raise ValueError("unexpected run address")
+            run.append((dst, length))
+            mappings.append((dst, length, count, seg["p_offset"]))
+        if count > length:
+            raise ValueError("load exceeds run segment")
+    disjoint(load)
+    disjoint(run)
+    bottom, top = (symbols[k]["st_value"] for k in ("__stack_bottom", "__stack_top"))
+    if not low <= bottom < top <= high:
+        raise ValueError("invalid MSP window")
+    reserved = [(bottom, top-bottom)]
+    sections = list(reserved)
+    names = set()
+    for sec in elf.iter_sections():
+        if not sec["sh_flags"] & 2:
+            continue
+        if sec.name in names:
+            raise ValueError("duplicate allocated section")
+        names.add(sec.name)
+        begin, length = sec["sh_addr"], sec["sh_size"]
+        if not length:
+            continue
+        if sec.name in {".data", ".bss", ".freertos_stacks", ".diagnostics"}:
+            if not low <= begin < begin + length <= high:
+                raise ValueError("section outside RAM")
+        elif not origin <= begin < begin + length <= image_end:
+            raise ValueError("unaccounted runtime section")
+        empty = sec["sh_type"] == "SHT_NOBITS"
+        if empty != (sec.name in {".bss", ".freertos_stacks", ".diagnostics"}):
+            raise ValueError("wrong section initialization")
+        if sec.name in {".freertos_stacks", ".diagnostics"}:
+            reserved.append((begin, length))
+        else:
+            matches = [(begin-addr, count, offset) for addr, mem, count, offset in mappings
+                       if addr <= begin and begin + length <= addr + mem]
+            if len(matches) != 1:
+                raise ValueError("section outside segment")
+            displacement, count, offset = matches[0]
+            if empty:
+                if displacement < count:
+                    raise ValueError("unexpected load into BSS")
+            elif displacement + length > count or offset + displacement != sec["sh_offset"]:
+                raise ValueError("section not backed by load bytes")
+        sections.append((begin, length))
+    disjoint(run + reserved)
+    disjoint(sections)
+    disjoint([(symbols[k]["st_value"], symbols[k]["st_size"]) for k in tasks])
+
+
 def check_budget(sample, reference, limits, growth):
     for pair in (sample, reference, limits, growth):
         if len(pair) != 2 or any(type(n) is not int or n < 0 for n in pair):
@@ -132,6 +238,7 @@ def measure(blob, chip, rtos):
         raise ValueError("unexpected task stack layout")
     if separate and not (end <= task_section["sh_addr"] <= bottom - separate):
         raise ValueError("task stacks overlap static RAM or MSP")
+    layout(elf, chip, ORIGIN[chip], symbols, names if rtos else ())
     area = task_section if separate else bss
     for name in names if rtos else ():
         offset = symbols[name]["st_value"] - area["sh_addr"]

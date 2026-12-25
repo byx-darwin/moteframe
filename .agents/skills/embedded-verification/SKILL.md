@@ -40,3 +40,5 @@ for power. Bind observations to a run ID and flashed image digest as well
 as the ELF digest. Follow the [archive rules](../../../AGENTS.md).
 
 Verify the [independent profile inventory](../../../scripts/acceptance.py) before interpreting deltas. Downstream users compare declarations against [product limits](../../../docs/standards/downstream.md#产品资源预算) and separately verify the measured ELF.
+
+Inspect load and run intervals separately. Reject overlapping task stacks. Require both the CI step result and the matching budget output for each image group. See [execution checks](../../../docs/standards/README.md#第十三至第十五阶段).

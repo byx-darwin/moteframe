@@ -186,3 +186,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    from assurance import receipt
+    if len(sys.argv) == 1:
+        receipt("guides")

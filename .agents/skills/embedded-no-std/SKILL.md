@@ -65,3 +65,5 @@ cargo test --frozen --manifest-path Cargo.toml -p moteframe-core --test faults u
 ```
 
 Reject transitive alloc and std features. Check mandatory operations outside debug assertions in both profiles. Use [the Miri probe](../../../docs/standards/README.md#第十至第十二阶段) to check the Rust callback separately from the Clang-instrumented C fixture.
+
+Use `make assurance` for public API and error behavior. Check real resource leases under native execution and Miri, including uncertainty and reacquisition. See [execution checks](../../../docs/standards/README.md#第十三至第十五阶段).

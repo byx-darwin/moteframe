@@ -106,14 +106,21 @@ def sdk_switch(mode="native"):
         (work / "Cargo.toml").write_text('[workspace]\n[package]\nname="switch-probe"\n'
                                         'version="0.1.0"\nedition="2024"\n')
         shutil.copyfile(PROBES / "ffi.rs", work / "src/main.rs")
+        shutil.copyfile(ROOT / "devices/crates/moteframe-services/src/resources.rs",
+                        work / "src/resources.rs")
         if mode == "miri":
             env["MIRIFLAGS"] = "-Zmiri-strict-provenance"
             result = subprocess.run(["rustup", "run", "nightly-2026-05-12", "cargo", "miri", "run", "--offline"],
                                     cwd=work, env=env, capture_output=True, text=True, timeout=300)
             outcome(result, expected="1 100 1", profile="miri")
-            print("Miri verified the Rust callback only")
+            print("Miri verified Rust callback and resource ownership")
         else:
             native(work, env, mode == "sanitize")
+    if __package__:
+        from .assurance import receipt
+    else:
+        from assurance import receipt
+    receipt(mode)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ from datetime import date
 import graphlib
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -61,12 +62,14 @@ def policies(revision="HEAD"):
         return subprocess.check_output(["git", *args], cwd=ROOT, text=True,
                                        stderr=subprocess.DEVNULL, timeout=30)
 
+    return policy_map((Path(entry), git("show", revision + ":" + entry))
+                      for entry in git("ls-tree", "-r", "--name-only", revision, "--", "docs/standards").splitlines()
+                      if Path(entry).parent == Path("docs/standards") and entry.endswith(".md"))
+
+
+def policy_map(documents):
     result = {}
-    for entry in git("ls-tree", "-r", "--name-only", revision, "--", "docs/standards").splitlines():
-        path = Path(entry)
-        if path.parent != Path("docs/standards") or path.suffix != ".md":
-            continue
-        text = git("show", revision + ":" + entry)
+    for path, text in documents:
         for key in re.findall(r"^(?:## |\| |(?:- )?\*\*)([A-Z]+-\d\d)\b", text, re.M):
             if key in result:
                 raise ValueError("ambiguous policy")
@@ -85,8 +88,24 @@ def check_index(record, revision, lock, binary, rules, today):
         raise ValueError("review framework revision, product lock and bin")
 
 
+def selection(profile):
+    if (not isinstance(profile, dict) or set(profile) != {"target", "features", "framework"}
+            or not isinstance(profile["framework"], dict) or not profile["framework"]):
+        raise ValueError("missing release selection")
+    label(profile["target"])
+    for name in profile["framework"]:
+        label(name)
+    for flags in [profile["features"], *profile["framework"].values()]:
+        if not isinstance(flags, list) or sorted(set(map(label, flags))) != flags:
+            raise ValueError("expected sorted unique feature names")
+
+
 def validate_record(record, today=None, rules=None):
-    if (not isinstance(record, dict) or set(record) != {"revision", "lock_sha256", "bin", "rules"}
+    required = {"revision", "lock_sha256", "bin", "rules"}
+    if isinstance(record, dict) and "profile" in record:
+        selection(record["profile"])
+        required.add("profile")
+    if (not isinstance(record, dict) or set(record) != required
             or not re.fullmatch("[0-9a-f]{40}", label(record["revision"]))
             or not re.fullmatch("[0-9a-f]{64}", label(record["lock_sha256"]))
             or not isinstance(record["rules"], dict) or not {"DS-01", "DS-02"} <= record["rules"].keys()):
@@ -120,9 +139,14 @@ def upgrade(old, new):
     validate_record(new)
     if old["bin"] != new["bin"] or not old["rules"].keys() <= new["rules"].keys():
         raise ValueError("review missing product or policy coverage")
-    changed = any(old[key] != new[key] for key in ("revision", "lock_sha256"))
+    if "profile" in old and "profile" not in new:
+        raise ValueError("cannot remove release selection")
+    changed = any(old.get(key) != new.get(key) for key in ("revision", "lock_sha256", "profile"))
     for key, rule in old["rules"].items():
         replacement = new["rules"][key]
+        if (rule["mode"] == "exception" and replacement["mode"] != "exception"
+                and rule["evidence"] == replacement["evidence"]):
+            raise ValueError("exception closure requires new evidence")
         if replacement["mode"] == "exception":
             # Approval and evidence must both track a new or changed decision.
             fields = ("mode", "source", "scope", "expires", "reason", "protection", "exit")
@@ -139,8 +163,109 @@ def upgrade(old, new):
                 raise ValueError("scope or constraint changes require a newly reviewed exception")
 
 
-def downstream(path, binary, previous=None):
-    """Read only the selected local index and adjacent product manifest and lock."""
+def check_rollback(original, current):
+    validate_record(original)
+    validate_record(current)
+    if any(original[field] != current[field] for field in ("revision", "lock_sha256", "bin")):
+        raise ValueError("rollback target differs")
+    if "profile" in original and original["profile"] != current.get("profile"):
+        raise ValueError("rollback profile differs")
+    upgrade(original, current)
+    if original["rules"]["DS-02"]["evidence"] == current["rules"]["DS-02"]["evidence"]:
+        raise ValueError("rollback requires fresh verification")
+
+
+def check_config(*directories):
+    # Cargo discovers configuration from cwd, not from --manifest-path.
+    home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
+    for directory in directories:
+        for parent in (directory.resolve(), *directory.resolve().parents):
+            for name in ("config", "config.toml"):
+                path = parent / ".cargo" / name
+                if path.parent.resolve() != home and (path.exists() or path.is_symlink()):
+                    raise ValueError("unreviewed Cargo configuration")
+
+
+def normal_dependencies(node, packages):
+    for edge in node["deps"]:
+        target = edge["pkg"]
+        if (any(k["kind"] is None for k in edge["dep_kinds"])
+                and not any("proc-macro" in t["kind"] for t in packages[target]["targets"])):
+            yield target
+
+
+def resolved(record, manifest, framework=ROOT):
+    """Resolve one standalone product. Never execute a build script or product binary."""
+    check_config(ROOT, framework, manifest.parent)
+    profile = record["profile"]
+    target = profile["target"]
+    if target not in subprocess.check_output(["rustc", "--print", "target-list"], cwd=ROOT,
+                                             text=True, timeout=30).splitlines():
+        raise ValueError("unknown target")
+    args = ["cargo", "metadata", "--format-version", "1", "--frozen", "--filter-platform", target,
+            "--manifest-path", str(manifest.resolve()), "--no-default-features"]
+    if profile["features"]:
+        args += ["--features", ",".join(profile["features"])]
+    meta = json.loads(subprocess.check_output(args, cwd=ROOT, stderr=subprocess.DEVNULL, timeout=90))
+    root = meta["resolve"]["root"]
+    packages = {p["id"]: p for p in meta["packages"]}
+    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
+    if (meta["workspace_members"] != [root] or Path(meta["workspace_root"]).resolve() != manifest.parent.resolve()
+            or Path(packages[root]["manifest_path"]).resolve() != manifest.resolve()):
+        raise ValueError("expected standalone product")
+    binary, = [t for t in packages[root]["targets"] if t["name"] == record["bin"] and t["kind"] == ["bin"]]
+    if (sorted(nodes[root]["features"]) != profile["features"]
+            or not set(binary.get("required-features", [])) <= set(profile["features"])):
+        raise ValueError("disabled release bin or different selection")
+    providers = {}
+    for base in (framework, framework / "devices"):
+        raw = subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--no-deps", "--frozen",
+                                       "--manifest-path", str(base / "Cargo.toml")], cwd=ROOT,
+                                      stderr=subprocess.DEVNULL, timeout=30)
+        providers.update({p["name"]: Path(p["manifest_path"]).resolve() for p in json.loads(raw)["packages"]})
+    # Dev and build edges cannot count as linked product providers.
+    seen, work, actual = set(), [root], {}
+    while work:
+        key = work.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        node, pkg = nodes[key], packages[key]
+        work.extend(normal_dependencies(node, packages))
+        name = pkg["name"]
+        if key == root or name not in providers:
+            continue
+        rev = record["revision"]
+        uri = "git+https://github.com/byx-darwin/moteframe"
+        if pkg["source"] is None:
+            if Path(pkg["manifest_path"]).resolve() != providers[name]:
+                raise ValueError("unexpected local framework")
+        elif pkg["source"] not in {uri + suffix + "?rev=" + rev + "#" + rev for suffix in ("", ".git")}:
+            raise ValueError("wrong framework source or revision")
+        if name in actual:
+            raise ValueError("duplicate provider")
+        actual[name] = sorted(node["features"])
+    if actual != profile["framework"]:
+        raise ValueError("unexpected release dependencies")
+    # Metadata may unify development-only features. Check the normal target tree independently.
+    tree = ["cargo", "tree", "--frozen", "--target", target, "--edges", "normal,no-proc-macro", "--prefix", "none",
+            "--format", "{p}|{f}", *args[args.index("--manifest-path"):]]
+    lines = subprocess.check_output(tree, cwd=ROOT, stderr=subprocess.DEVNULL, text=True, timeout=90)
+    expected = {**actual, packages[root]["name"]: profile["features"]}
+    confirmed = set()
+    for line in lines.splitlines():
+        package, _, flags = line.removesuffix(" (*)").rpartition("|")
+        name = package.split(" ", 1)[0]
+        if name in expected:
+            if sorted(flags.split(",") if flags else []) != expected[name]:
+                raise ValueError("normal features differ")
+            confirmed.add(name)
+    if confirmed != expected.keys():
+        raise ValueError("missing normal dependency")
+
+
+def downstream(path, binary, previous=None, strict=False, rollback=None, framework=ROOT):
+    """Check declarations, optionally resolving the frozen product graph."""
     try:
         import tomllib
     except ImportError:
@@ -157,14 +282,46 @@ def downstream(path, binary, previous=None):
     lock = read(path.with_name("Cargo.lock"))
     if not tomllib.loads(lock.decode()).get("package"):
         raise ValueError("empty product lock")
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    framework = framework.resolve()
+
+    def head():
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=framework, text=True,
+                                       stderr=subprocess.DEVNULL, timeout=30).strip()
+
+    revision = head()
     record = json.loads(read(path), object_pairs_hook=unique)
     check_index(record, revision, lock, binary, policies(revision), date.today())
     if previous:
         old = json.loads(read(previous), object_pairs_hook=unique)
         validate_record(old, rules=policies(old["revision"]))
         upgrade(old, record)
-    print("Downstream declarations match HEAD, bin, rules and product lock (not build evidence)")
+        if old["revision"] != revision and not rollback:
+            result = subprocess.run(["git", "merge-base", "--is-ancestor", revision, old["revision"]],
+                                    cwd=ROOT, stderr=subprocess.DEVNULL, timeout=30)
+            if result.returncode != 1:
+                raise ValueError("rollback needs a historical index")
+    if rollback:
+        if not previous:
+            raise ValueError("missing pre-rollback record")
+        original = json.loads(read(rollback), object_pairs_hook=unique)
+        validate_record(original, rules=policies(revision))
+        check_rollback(original, record)
+    if strict or "profile" in record or rollback or framework != ROOT:
+        if "profile" not in record:
+            raise ValueError("missing release selection")
+        def clean():
+            return head() == revision and not subprocess.check_output(
+                ["git", "status", "--porcelain", "--untracked-files=all"], cwd=framework,
+                stderr=subprocess.DEVNULL, timeout=30)
+        if not clean():
+            raise ValueError("expected a clean framework")
+        resolved(record, path.with_name("Cargo.toml"), framework)
+        if (not clean() or lock != read(path.with_name("Cargo.lock")) or
+                manifest != tomllib.loads(read(path.with_name("Cargo.toml")).decode())):
+            raise ValueError("inputs changed during resolution")
+        print("Frozen product dependency graph matches selection (not build evidence)")
+    else:
+        print("Downstream declarations match HEAD, bin, rules and product lock (not build evidence)")
 
 
 if __name__ == "__main__":
@@ -172,8 +329,11 @@ if __name__ == "__main__":
     parser.add_argument("--index", type=Path)
     parser.add_argument("--bin")
     parser.add_argument("--previous", type=Path)
+    parser.add_argument("--resolved", action="store_true")
+    parser.add_argument("--rollback", type=Path)
+    parser.add_argument("--framework", type=Path, default=ROOT)
     args = parser.parse_args()
-    if args.index is None and args.bin is None and args.previous is None:
+    if not any((args.index, args.bin, args.previous, args.resolved, args.rollback, args.framework != ROOT)):
         if __package__:
             from .sdk_probe import sdk_switch
         else:
@@ -181,7 +341,7 @@ if __name__ == "__main__":
         sdk_switch()
     elif args.index and args.bin:
         try:
-            downstream(args.index, args.bin, args.previous)
+            downstream(args.index, args.bin, args.previous, args.resolved, args.rollback, args.framework)
         except (ValueError, KeyError, AttributeError, TypeError, OSError, RecursionError, subprocess.SubprocessError):
             raise SystemExit("invalid downstream declarations or unreadable product inputs") from None
     else:

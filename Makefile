@@ -3,7 +3,7 @@ TARGET ?= thumbv8m.main-none-eabi
 
 .PHONY: check fmt format lint test doc boundary python-tests build example memory ui-config core-compat i2c-compat portable assets-input device-foundation ui-low-memory packages independent supply-chain secrets hooks-install hooks
 
-check: fmt lint test doc boundary skills python-tests example memory ui-config ui-low-memory core-compat i2c-compat portable assets-input device-foundation packages independent
+check: assurance fmt lint test doc boundary skills python-tests example memory ui-config ui-low-memory core-compat i2c-compat portable assets-input device-foundation packages independent
 
 # Limit debug changes to ordinary Cargo jobs. Resource checks verify the
 # original compiler environment and use their own fixed release profiles.
@@ -47,6 +47,10 @@ test:
 doc:
 	RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --all-features --offline --locked
 
+.PHONY: assurance
+assurance:
+	$(PYTHON) -B scripts/assurance.py
+
 .PHONY: skills guide-tests external-product firmware-summary
 skills:
 	$(PYTHON) -B scripts/check_skills.py
@@ -65,6 +69,7 @@ callback-miri:
 	$(PYTHON) -B scripts/sdk_probe.py miri
 
 power-replay:
+	$(PYTHON) -B scripts/contract_review.py joint scripts/probes/joint-example.json
 	$(PYTHON) -B scripts/contract_review.py power scripts/probes/power-example.json
 	$(PYTHON) -B -m unittest scripts.tests.test_acceptance.PowerTests
 
@@ -143,6 +148,7 @@ supply-chain:
 		echo "Auditing $$manifest"; \
 		cargo deny --manifest-path "$$manifest" --offline --locked check --config deny.toml --disable-fetch; \
 	done
+	@$(PYTHON) -B scripts/assurance.py audit-passed
 
 secrets:
 	$(PYTHON) scripts/check_secrets.py

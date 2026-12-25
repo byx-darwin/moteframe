@@ -161,9 +161,88 @@ def label_event(event):
     return action, separator, token
 
 
+def joint(events):
+    """One module, two FIFO slots, one DMA channel. Replay both views of each ticket."""
+    if not isinstance(events, list) or events[:1] != ["start"] or events[-1:] != ["off"] or "stopping" not in events:
+        raise ValueError("incomplete lifecycle")
+    rail, ownership = ["on"], []
+    queue, posted = [], set()
+    running = owner = None
+    ready = armed = sleeping = terminal = False
+    stopping = False
+    rejected = overflow = dispatched = 0
+    for i, event in enumerate(events[1:-1], 2):
+        action, sep, token = label_event(event)
+        if armed and action not in ("irq", "blocked", "sleep"):
+            raise ValueError("interrupted sleep decision")
+        if action in ("post", "rejected") and sep:
+            if token in posted:
+                raise ValueError("duplicate admission identifier")
+            posted.add(token)
+            full = len(queue) == 2
+            if action == "rejected" and (not ready or full or sleeping):
+                rejected += 1
+                overflow += int(full)
+            elif action == "post" and ready and not full and not sleeping:
+                queue.append(token)
+            else:
+                raise ValueError("invalid queue admission")
+        elif event == "ready" and not ready and not stopping:
+            ready = True
+        elif not ready:
+            raise ValueError("event before initialization")
+        elif action == "dispatch" and sep and running is None and queue and queue[0] == token and not sleeping:
+            running = queue.pop(0)
+        elif action == "done" and sep and running == token:
+            running = None
+            dispatched += 1
+        elif action in ("dma", "complete", "timeout", "cancel", "idle", "release", "ignored") and sep:
+            if action == "dma":
+                if owner is not None:
+                    raise ValueError("busy buffer")
+                owner, terminal = token, False
+            if action in ("complete", "cancel", "timeout"):
+                terminal = True
+            if action == "release":
+                if sleeping or owner != token:
+                    raise ValueError("wrong release")
+                owner = None
+            else:
+                rail.append("complete:" + token if action in ("cancel", "timeout") else event)
+            ownership.append(["submit" if action == "dma" else action, token])
+        elif action in ("open", "stop") and sep:
+            if action == "stop" and token == owner and not terminal:
+                ownership.append(["cancel", token])
+                terminal = True
+            rail.append(event)
+        elif event == "stopping" and running is None and not queue and not sleeping:
+            # Final teardown requires drained callbacks. No new admissions.
+            ready, stopping = False, True
+        elif event in ("irq", "arm", "blocked", "sleep", "restored", "restore_failed", "ack"):
+            if event == "arm" and (queue or running is not None):
+                raise ValueError("work queued")
+            if event == "arm":
+                armed = True
+            if event in ("blocked", "sleep"):
+                armed = False
+            if event in ("sleep", "restored"):
+                sleeping = event == "sleep"
+            rail.append(event)
+        else:
+            raise ValueError(f"invalid lifecycle event {i}")
+    if not stopping or ready or owner is not None or running is not None or queue:
+        raise ValueError("incomplete teardown")
+    report = power(rail + ["off"])
+    buffers = replay(ownership) if ownership else dict(released=0, ignored=0)
+    if buffers["ignored"] != report["ignored"]:
+        raise ValueError("inconsistent late callbacks")
+    return dict(report, released=buffers["released"], dispatched=dispatched,
+                rejected=rejected, overflow=overflow)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["sdk", "replay", "power"])
+    parser.add_argument("mode", choices=["sdk", "replay", "power", "joint"])
     parser.add_argument("input", type=Path)
     args = parser.parse_args()
     try:
@@ -171,11 +250,16 @@ def main():
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 1048576:
             raise ValueError("invalid input")
         data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
-        report = {"sdk": sdk, "replay": replay, "power": power}[args.mode](data)
+        report = {"sdk": sdk, "replay": replay, "power": power, "joint": joint}[args.mode](data)
     except (OSError, ValueError, RecursionError):
         print("invalid review input or ownership sequence", file=sys.stderr)
         return 2
     print(json.dumps(report, sort_keys=True))
+    if __package__:
+        from .assurance import receipt
+    else:
+        from assurance import receipt
+    receipt(args.mode)
     return int(args.mode == "sdk" and any(report.values()))
 
 

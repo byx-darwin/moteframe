@@ -49,3 +49,5 @@ Expect two releases and one ignored callback. Removing the first idle event
 must reject release. See [trace rules](../../../docs/standards/README.md#契约与回放).
 
 For shared power and DMA cancellation run `make power-replay` at the framework root. Follow the [rail trace contract](../../../docs/standards/README.md#第十至第十二阶段).
+
+Use `make power-replay` for the joint trace. Match each DMA ticket to its terminal result, physical idle and release across cancellation and late callbacks. See [execution checks](../../../docs/standards/README.md#第十三至第十五阶段).

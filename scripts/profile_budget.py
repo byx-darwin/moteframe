@@ -19,7 +19,7 @@ else:
     sys.path.insert(0, str(ROOT))
     from scripts.acceptance import verify_group
     from scripts.delivery import startup
-from devices.scripts.firmware_budget import check_budget, check_ram_sections, measure
+from devices.scripts.firmware_budget import check_budget, check_ram_sections, layout, measure
 
 # Rust 1.100.1, slot A, bare then FreeRTOS. Flash, static span (including gaps).
 D = {
@@ -176,6 +176,7 @@ def radio_elf(path, profile, rtos, dp=False):
     if top - bottom != msp or int.from_bytes(payload[:4], "little") != top:
         raise ValueError("wrong MSP reservation")
     stacks = ("idle_stack", "heartbeat_stack") if dp else ("fr29_idle_task_stack", "fr29_ble_task_stack")
+    layout(elf, "fr8029dp" if dp else "fr8029d", origin, symbols, stacks if rtos else ())
     tasks = 0
     section = elf.get_section_by_name(".freertos_stacks")
     diagnostic = reservations(dp, top, elf.get_section_by_name(".diagnostics"), section)
@@ -334,6 +335,11 @@ def main():
             peripherals(Path(work))
     else:
         radio(args.group, args.folder)
+    if __package__:
+        from .assurance import receipt
+    else:
+        from assurance import receipt
+    receipt(args.group)
 
 
 if __name__ == "__main__":

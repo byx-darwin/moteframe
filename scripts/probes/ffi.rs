@@ -59,7 +59,26 @@ mod native {
     }
 }
 
+mod resources;
+
+fn verify_lease() {
+    use resources::{Completion, Error, Map};
+
+    let map = Map::new(1, 3);
+    assert_eq!(map.claim(0, 1).unwrap_err(), Error::Denied);
+    let lease = map.claim(1, 2).unwrap();
+    assert!(lease.readable(1) && lease.writable(2) && !lease.writable(1));
+    let held = lease.release(Completion::Uncertain).unwrap_err();
+    assert_eq!(map.held(), 3);
+    assert!(!held.readable(1) && !held.writable(2));
+    assert_eq!(map.claim(0, 2).unwrap_err(), Error::Busy);
+    held.release(Completion::Idle).unwrap();
+    map.claim(0, 2).unwrap().release(Completion::Idle).unwrap();
+    assert_eq!(map.held(), 0);
+}
+
 fn main() {
+    verify_lease();
     let mut sample = Sample::default();
     let mut count = 0_u32;
     #[cfg(miri)]

@@ -33,16 +33,20 @@ jobs:
       - name: Scan the checked-out sources before building
         run: make secrets
       - name: Verify locked embedded guides, portable host and Cortex-M33 offline
+        id: portable
         run: |
           make skills check build sdk-switch
           echo "Python 3.11 · guide lock, host tests, portable budgets and Cortex-M33 passed" >> "$GITHUB_STEP_SUMMARY"
       - name: Verify host SDK sanitizers and shared rail recovery offline
+        id: sanitize
         run: make sdk-sanitize power-replay
       - name: Prepare isolated Miri runtime
+        id: setup
         run: |
           rustup toolchain install nightly-2026-05-12 --profile minimal --component miri,rust-src
           cargo +nightly-2026-05-12 miri setup
       - name: Check Rust callback provenance offline
+        id: miri
         run: make callback-miri
       - name: Prepare pinned policy tools and advisory data
         run: |
@@ -53,10 +57,26 @@ jobs:
             cargo fetch --locked --manifest-path "$manifest"
           done
       - name: Check dependency policy and spelling
+        id: policy
         run: |
           make supply-chain
           typos --hidden --exclude .git
           echo "Gitleaks, cargo-deny and typos passed" >> "$GITHUB_STEP_SUMMARY"
+      - name: Require execution receipts
+        if: always()
+        env:
+          MF_PORTABLE: ${{ steps.portable.outcome }}
+          MF_PORTABLE_CONTRACTS: ${{ steps.portable.outputs.contracts }}
+          MF_PORTABLE_NATIVE: ${{ steps.portable.outputs.native }}
+          MF_SANITIZE: ${{ steps.sanitize.outcome }}
+          MF_SANITIZE_SANITIZE: ${{ steps.sanitize.outputs.sanitize }}
+          MF_SANITIZE_JOINT: ${{ steps.sanitize.outputs.joint }}
+          MF_SETUP: ${{ steps.setup.outcome }}
+          MF_MIRI: ${{ steps.miri.outcome }}
+          MF_MIRI_MIRI: ${{ steps.miri.outputs.miri }}
+          MF_POLICY: ${{ steps.policy.outcome }}
+          MF_POLICY_AUDIT: ${{ steps.policy.outputs.audit }}
+        run: python3 -B scripts/assurance.py receipts offline-regression
 
   device-regression:
     timeout-minutes: 75
@@ -209,6 +229,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/fr80-model"
           "$RUNNER_TEMP/fr80-model/bin/pip" install pyelftools==0.32 unicorn==2.1.4
       - name: Link signed FR8029D Peripheral and dual-role images in both slots
+        id: signed
         working-directory: devices/firmware/fr8029d-bringup
         env:
           FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
@@ -261,6 +282,7 @@ jobs:
           FR29_AB_TEST_IMAGES="$lab" python3 -B ../../../scripts/guide_cases.py --ota signed
           "$RUNNER_TEMP/fr80-model/bin/python" -B ../../../scripts/profile_budget.py signed "$lab" >> "$GITHUB_STEP_SUMMARY"
       - name: Check independent products and all service budgets offline
+        id: summaries
         env:
           MOTEFRAME_PRODUCT_REVISION: ${{ github.sha }}
           FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
@@ -270,6 +292,7 @@ jobs:
           make peripheral-summary PYTHON="$model" >> "$GITHUB_STEP_SUMMARY"
           make firmware-summary PYTHON="$model" >> "$GITHUB_STEP_SUMMARY"
       - name: Check FR8029DP startup, PSRAM and BLE qualification in both runtimes
+        id: psram
         working-directory: devices/firmware/fr8029dp-bringup
         env:
           FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
@@ -488,6 +511,7 @@ jobs:
             done
           done
       - name: Verify BLE OTA into both layout-v2 slots
+        id: digest
         working-directory: devices/firmware/fr8029d-bringup
         env:
           FR29_OTA_DEVICE_ID: "0123456789abcdef"
@@ -598,10 +622,27 @@ jobs:
         with:
           python-version: '3.14'
       - name: Verify guides and execute reviewed host cases on Python 3.14
+        id: guides
         run: |
-          python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates scripts.tests.test_contract_review scripts.tests.test_delivery scripts.tests.test_acceptance
+          python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates scripts.tests.test_contract_review scripts.tests.test_delivery scripts.tests.test_acceptance scripts.tests.test_assurance
           make guide-tests
           echo "Python 3.14 · reviewed exact host cases passed" >> "$GITHUB_STEP_SUMMARY"
+      - name: Require execution receipts
+        if: always()
+        env:
+          MF_SIGNED: ${{ steps.signed.outcome }}
+          MF_SIGNED_SIGNED: ${{ steps.signed.outputs.signed }}
+          MF_SUMMARIES: ${{ steps.summaries.outcome }}
+          MF_SUMMARIES_PRODUCT: ${{ steps.summaries.outputs.product }}
+          MF_SUMMARIES_MH: ${{ steps.summaries.outputs.mh }}
+          MF_SUMMARIES_SERVICES: ${{ steps.summaries.outputs.services }}
+          MF_PSRAM: ${{ steps.psram.outcome }}
+          MF_PSRAM_DP: ${{ steps.psram.outputs.dp }}
+          MF_DIGEST: ${{ steps.digest.outcome }}
+          MF_DIGEST_DIGEST: ${{ steps.digest.outputs.digest }}
+          MF_GUIDES: ${{ steps.guides.outcome }}
+          MF_GUIDES_GUIDES: ${{ steps.guides.outputs.guides }}
+        run: python3 -B scripts/assurance.py receipts device-regression
 
   mac-probe-regression:
     timeout-minutes: 15
@@ -611,6 +652,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Test Bluetooth acceptance tools offline
+        id: swift
         run: |
           swift -D BLE_CONNECT_TESTS devices/scripts/ble_connect.swift
           swift -D BLE_SDK_COMPAT_TESTS devices/scripts/ble_sdk_compat.swift
@@ -625,3 +667,8 @@ jobs:
           "$RUNNER_TEMP/ble_wearable_secure" --self-test-fr26
           swiftc devices/scripts/ble_mic1.swift -o "$RUNNER_TEMP/ble_mic1"
           swiftc devices/scripts/ble_m4.swift -o "$RUNNER_TEMP/ble_m4"
+      - name: Require execution receipts
+        if: always()
+        env:
+          MF_SWIFT: ${{ steps.swift.outcome }}
+        run: python3 -B scripts/assurance.py receipts mac-probe-regression

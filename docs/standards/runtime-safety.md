@@ -14,3 +14,9 @@
 停机与失败恢复按 [HAL 契约](hal-contract.md) 执行。涉及调度变化时核对[两种运行时](../../.agents/skills/embedded-board-bringup/SKILL.md)，BLE 另查重连、短长包和角色组合。
 
 **RT-07 必须**　共享域停机时分别记录业务退订、逻辑终态、物理停稳、剩余使用者和休眠许可。取消后保持 DMA 占用，最后使用者退出也不能提前断电。检查入睡前后的中断、失败恢复、晚到回调及新会话。见[电源回放](README.md#第十至第十二阶段)。
+
+## 联合回放
+
+**RT-08 必须**　共享缓冲、DMA 通道和电源轨使用同一会话及代次标识，记录唯一终态、物理停稳及释放。晚到通知只能记录为忽略，不能改变新会话。
+
+联合样例中 open 后用 dma 提交。complete、cancel、timeout 或未完成时的 stop 产生单一终态。idle 后才可 release。stop 结束会话，若尚未停稳仍须等待 idle 和 release。会话标识不得重用。允许 ignored 记录已终结会话的迟到通知。arm 和休眠决策之间仅允许唤醒中断。恢复失败时保持保护，恢复后清点未确认中断。见[完整样例](../../scripts/probes/joint-example.json)。

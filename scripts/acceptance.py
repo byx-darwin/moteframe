@@ -49,6 +49,11 @@ def services(summary):
     raw = subprocess.check_output([sys.executable, "-B", str(script)], cwd=ROOT)
     rows = json.loads(raw)["images"]
     verify_services(rows)
+    if __package__:
+        from .assurance import receipt
+    else:
+        from assurance import receipt
+    receipt("services")
     if summary:
         sys.path.insert(0, str(ROOT))
         from devices.scripts import firmware_budget
