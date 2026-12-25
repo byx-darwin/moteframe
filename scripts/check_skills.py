@@ -340,6 +340,10 @@ def verify_lock(root, expected):
 
 
 RESOURCES = (
+    "scripts/acceptance.py", "scripts/sdk_probe.py", "scripts/tests/test_acceptance.py",
+    "scripts/probes/ffi.c", "scripts/probes/ffi.rs", "scripts/probes/power-example.json",
+    "scripts/tests/test_agent_gates.py", "scripts/tests/test_boundary.py",
+    "scripts/tests/test_portable_modules.py", "scripts/check_portable_modules.py", "scripts/check_boundary.py",
     "scripts/delivery.py", "scripts/profile_budget.py", "scripts/check_skills.py",
     "devices/scripts/hardware_review.py", "devices/scripts/product_spec.py",
     "devices/scripts/bench_workflow.py", "devices/scripts/bench_stage2.py", "devices/scripts/bench_logs.py",
@@ -400,7 +404,7 @@ def candidate(root, preview=False):
         raise ValueError("missing guide acceptance pair")
     for guide, tests in pairs.items():
         routes[guide]["tests"] = tests
-    return {"version": 4, "upstream": REFERENCE, "sha256": hashes, "routes": routes,
+    return {"version": 5, "upstream": REFERENCE, "sha256": hashes, "routes": routes,
             "resources": resource_hashes(root)}
 
 

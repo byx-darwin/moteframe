@@ -4,11 +4,9 @@ from datetime import date
 import graphlib
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
-import tempfile
 
 if __package__:
     from .contract_review import label, unique
@@ -53,57 +51,6 @@ def startup(graph, selected):
             if owners.get(("provides", capability)) not in ready[name]:
                 raise ValueError(f"{name}: provider missing or not ordered before consumer")
     return order
-
-
-def sdk_switch():
-    """Use one Cargo cache. Recompile the selected same-name C header via build.rs."""
-    with tempfile.TemporaryDirectory(prefix="mf-sdk-") as tmp:
-        work = Path(tmp)
-        (work / "src").mkdir()
-        (work / "Cargo.toml").write_text('[workspace]\n[package]\nname="switch-probe"\n'
-                                        'version="0.1.0"\nedition="2024"\n')
-        (work / "src/main.rs").write_text('fn main(){println!("{}",env!("SDK_VALUE"));}\n')
-        (work / "probe.c").write_text('#include <sdk.h>\n_Static_assert(ABI == EXPECT, "stale ABI");\n'
-                                      'const int tick = TICK;\n')
-        (work / "build.rs").write_text(r'''
-use std::{env, process::Command};
-fn main() {
-    for key in ["SDK_DIR","ABI"] { println!("cargo:rerun-if-env-changed={key}"); }
-    let dir = env::var("SDK_DIR").unwrap();
-    println!("cargo:rerun-if-changed={dir}/sdk.h");
-    println!("cargo:rerun-if-changed=probe.c");
-    println!("cargo:rerun-if-changed=tick.c");
-    let expected = env::var("ABI").unwrap();
-    let mut cc = Command::new("cc");
-    cc.args(["-std=c11","-I",&dir,"-c","probe.c","-o","probe.o"]);
-    assert!(cc.arg(format!("-DEXPECT={expected}")).status().unwrap().success());
-    let out = Command::new("cc").args(["-I",&dir,"-E","-P","-include","sdk.h","tick.c"]).output().unwrap();
-    assert!(out.status.success());
-    println!("cargo:rustc-env=SDK_VALUE={}",String::from_utf8(out.stdout).unwrap().trim());
-}
-''')
-        (work / "tick.c").write_text("ABI TICK\n")
-        for version in (1, 2):
-            (work / str(version)).mkdir()
-            (work / str(version) / "sdk.h").write_text(f"#define ABI {version}\n#define TICK {100*version}\n")
-        toolchain = subprocess.check_output(["rustup", "show", "active-toolchain"],
-                                            cwd=ROOT, text=True, timeout=30).split()[0]
-        history = []
-        for version, expected in ((1, 1), (2, 2), (1, 2), (1, 1)):
-            env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain, CARGO_TARGET_DIR=str(work / "target"),
-                       SDK_DIR=str(version), ABI=str(expected))
-            result = subprocess.run(["cargo", "run", "--offline", "--quiet"], cwd=work, env=env,
-                                    capture_output=True, text=True, timeout=120)
-            if version != expected:
-                if not result.returncode or "stale ABI" not in result.stderr:
-                    raise ValueError("stale SDK header not rejected by ABI check")
-                continue
-            if result.returncode or result.stdout.strip().split() != [str(version), str(100*version)]:
-                raise ValueError("SDK switch did not produce the expected runtime configuration")
-            history.append(hashlib.sha256((work / "probe.o").read_bytes()).digest())
-        if history[0] == history[1] or history[0] != history[2]:
-            raise ValueError("SDK object failed A/B/A comparison")
-        print("SDK A/B/A: ABI mismatch rejected, runtime and original object restored")
 
 
 def policies(revision="HEAD"):
@@ -176,7 +123,14 @@ def upgrade(old, new):
     changed = any(old[key] != new[key] for key in ("revision", "lock_sha256"))
     for key, rule in old["rules"].items():
         replacement = new["rules"][key]
-        if changed and (key == "DS-02" or replacement["mode"] == "exception"):
+        if replacement["mode"] == "exception":
+            # Approval and evidence must both track a new or changed decision.
+            fields = ("mode", "source", "scope", "expires", "reason", "protection", "exit")
+            if changed or any(rule.get(field) != replacement[field] for field in fields):
+                if (rule.get("approval") == replacement["approval"]
+                        or rule["evidence"] == replacement["evidence"]):
+                    raise ValueError("renew both approval and evidence for the exception")
+        if changed and key == "DS-02":
             if rule["evidence"] == replacement["evidence"]:
                 raise ValueError("refresh upgrade or compatibility evidence")
         if (rule["scope"] != replacement["scope"] or
@@ -220,6 +174,10 @@ if __name__ == "__main__":
     parser.add_argument("--previous", type=Path)
     args = parser.parse_args()
     if args.index is None and args.bin is None and args.previous is None:
+        if __package__:
+            from .sdk_probe import sdk_switch
+        else:
+            from sdk_probe import sdk_switch
         sdk_switch()
     elif args.index and args.bin:
         try:

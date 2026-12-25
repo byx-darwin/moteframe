@@ -38,3 +38,5 @@ The offline guide gate requires one passing host test from the framework root.
 ```sh
 cargo test --frozen --manifest-path devices/Cargo.toml -p moteframe-gx112 --test temperature failed_pointer_selection_returns_the_original_error_before_reading -- --exact
 ```
+
+In `make guide-tests`, also verify that a portable member importing a device crate fails the [dependency boundary](../../../scripts/tests/test_boundary.py).

@@ -47,3 +47,5 @@ python3 -B scripts/contract_review.py replay scripts/probes/replay-example.json
 
 Expect two releases and one ignored callback. Removing the first idle event
 must reject release. See [trace rules](../../../docs/standards/README.md#契约与回放).
+
+For shared power and DMA cancellation run `make power-replay` at the framework root. Follow the [rail trace contract](../../../docs/standards/README.md#第十至第十二阶段).

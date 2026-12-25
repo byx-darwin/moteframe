@@ -1,0 +1,208 @@
+"""Offline controls for the reviewed contracts, profiles and power domain."""
+import copy
+import unittest
+from unittest.mock import patch
+
+from scripts import delivery, profile_budget as profiles
+
+
+class ApprovalTests(unittest.TestCase):
+    def test_changed_exception_needs_new_decision_and_evidence(self):
+        rev = "a" * 40
+        old = dict(revision=rev, lock_sha256="b"*64, bin="demo", rules={
+            k: dict(source="downstream.md", mode="inherit", scope="demo", evidence="e1")
+            for k in ("DS-01", "DS-02")})
+        old["rules"]["RT-03"] = dict(source="runtime-safety.md", scope="demo", mode="exception",
+                                    evidence="e1", reason="legacy", protection="guard", approval="a1",
+                                    reviewed=rev, expires="2027-01-01", exit="sdk-2")
+        delivery.upgrade(old, old)
+        for field, value in [("expires", "2037-01-01"), ("protection", "other"),
+                             ("reason", "other"), ("exit", "sdk-4"), ("scope", "subset")]:
+            for refresh in ({}, {"evidence": "e2"}, {"approval": "a2"}):
+                new = copy.deepcopy(old)
+                new["rules"]["RT-03"].update({field: value}, **refresh)
+                with self.subTest(field=field, refresh=refresh), self.assertRaises(ValueError):
+                    delivery.upgrade(old, new)
+            new["rules"]["RT-03"].update(approval="a2", evidence="e2")
+            delivery.upgrade(old, new)
+
+
+class MatrixTests(unittest.TestCase):
+    def test_missing_digest_case_blocks_before_measurement(self):
+        with patch.dict(profiles.D):
+            del profiles.D["ota-dle"]
+            with patch.object(profiles, "radio_graph", side_effect=AssertionError("started incomplete group")):
+                with self.assertRaisesRegex(ValueError, "matrix"):
+                    profiles.radio("digest", None)
+
+    def test_exact_profile_keys(self):
+        from scripts.acceptance import MATRIX, verify_group
+        self.assertEqual({k: len(v) for k, v in MATRIX.items()},
+                         {"services": 40, "signed": 4, "digest": 8, "dp": 4, "mh": 14})
+        for group, keys in MATRIX.items():
+            rows = list(keys)
+            verify_group(group, rows)
+            for bad in [rows[1:], rows + rows[:1], rows[1:] + rows[1:2],
+                        [("wrong", "bare", "dual"), *rows[1:]]]:
+                with self.subTest(group=group), self.assertRaisesRegex(ValueError, "matrix"):
+                    verify_group(group, bad)
+
+    def test_mislabelled_dp_rows_are_rejected(self):
+        from pathlib import Path
+        with patch.object(profiles, "radio_graph", return_value=["peripheral"]), \
+                patch.object(profiles, "radio_elf", return_value=(100, 100, 1, 0, 0)), \
+                patch.object(Path, "read_bytes", return_value=b"test"), patch("builtins.print"):
+            with self.assertRaisesRegex(ValueError, "matrix"):
+                profiles.radio("dp", Path("."))
+
+    def test_wrong_runtime_in_service_report(self):
+        from scripts.acceptance import MATRIX, verify_services
+        rows = [dict(chip=c, runtime=r, services=list(s))
+                for c, r, s in MATRIX["services"]]
+        verify_services(rows)
+        for item in rows:
+            if len(item["services"]) in (0, 3):
+                original = item["services"]
+                item["services"] = [",".join(original)]
+                with self.assertRaises(ValueError):
+                    verify_services(rows)
+                item["services"] = original
+        rows[0]["runtime"] = "invalid"
+        with self.assertRaises(ValueError):
+            verify_services(rows)
+
+
+class ProductTests(unittest.TestCase):
+    def test_product_limits_and_reservations(self):
+        from scripts.acceptance import product
+        baseline = dict(flash=90, static_ram=40, msp=16, tasks=32)
+        limits = dict(flash=100, static_ram=55, msp=30, tasks=48)
+        config = dict(limit=limits, baseline=baseline, growth={k: 10 for k in limits},
+                      minimum=dict(msp=16, tasks=32))
+        measured = dict(flash=100, static_ram=50, msp=16, tasks=32, elf_sha256="b"*64)
+        policy = {"app-rtos": config}
+        product(policy, {"app-rtos": measured})
+        for key, value in (("flash", 101), ("static_ram", 51), ("msp", 15), ("tasks", 31),
+                           ("msp", 27), ("flash", True), ("tasks", 32.0), ("elf_sha256", "wrong")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                product(policy, {"app-rtos": dict(measured, **{key: value})})
+        for bad in ({}, {"app": measured}, {"app-rtos": measured, "extra": measured}):
+            with self.assertRaises(ValueError):
+                product(policy, bad)
+        for key in limits:
+            # The absolute limit binds here, with room left in the growth allowance.
+            config["growth"][key] = 50
+            product(policy, {"app-rtos": dict(measured, **{key: limits[key]})})
+            with self.assertRaisesRegex(ValueError, key):
+                product(policy, {"app-rtos": dict(measured, **{key: limits[key]+1})})
+            config["growth"][key] = 10
+        config["minimum"]["tasks"] = 0
+        measured["tasks"] = 0
+        product(policy, {"app-rtos": measured})
+
+
+class ProbeTests(unittest.TestCase):
+    def test_unrelated_failure_cannot_satisfy_negative_probe(self):
+        from scripts.sdk_probe import outcome
+        import subprocess
+        for rc, out, err in [(0, "", "stale object"), (1, "", "unrelated"), (1, "stale object", "")]:
+            with self.assertRaises(ValueError):
+                outcome(subprocess.CompletedProcess([], rc, out, err), error="stale object")
+        outcome(subprocess.CompletedProcess([], 42, "", "stale object before read\n"), error="stale object")
+        for rc, out, err in [(1, "", "stale object"), (42, "read", "stale object before read\n"),
+                             (42, "", "runtime error: stale object before read\n")]:
+            with self.assertRaises(ValueError):
+                outcome(subprocess.CompletedProcess([], rc, out, err), error="stale object")
+        with self.assertRaises(ValueError):
+            outcome(subprocess.CompletedProcess([], 101, "", "other error: stale ABI"), error="stale ABI")
+        with self.assertRaises(ValueError) as failure:
+            outcome(subprocess.CompletedProcess([], 1, "", "/private/fixture"), expected="ok")
+        self.assertNotIn("/private", str(failure.exception))
+        with self.assertRaises(ValueError):
+            outcome(subprocess.CompletedProcess([], 0, "2 200 1", ""), expected="1 100 1")
+
+
+class PowerTests(unittest.TestCase):
+    def test_stop_pending_dma_and_shared_rail(self):
+        from scripts.contract_review import power
+        trace = ["on", "open:A", "open:B", "dma:A", "stop:A", "arm", "blocked",
+                 "idle:A", "dma:B", "ignored:A", "complete:B", "idle:B", "stop:B", "off"]
+        self.assertEqual(power(trace), {"blocked": 1, "ignored": 1, "recovered": 0, "stopped": 2})
+        for idx, action in [(6, "sleep"), (7, "off"), (9, "complete:A"), (9, "open:A"),
+                            (8, "off"), (7, "stop:A"), (10, "idle:B")]:
+            with self.subTest(action=action), self.assertRaises(ValueError):
+                power(trace[:idx]+[action]+trace[idx+1:])
+        with self.assertRaises(ValueError):
+            power(["on", "open:A", "dma:A", "stop:A", "off"])
+        with self.assertRaises(ValueError):
+            power(["on", "open:A", "open:B", "stop:A", "off", "stop:B"])
+
+    def test_first_illegal_event_blocks_the_trace(self):
+        from scripts.contract_review import power
+        failed = "on open:A arm sleep irq restore_failed "
+        for prefix, forbidden in [
+            ("on open:A open:B stop:A ", "off"),
+            ("on open:A stop:A ", "open:A"),
+            ("on open:A open:B dma:A ", "dma:B"),
+            ("on open:A open:B dma:A stop:A ", "dma:B"),
+            ("on open:A dma:A stop:A ", "off"),
+            ("on open:A dma:A ", "idle:A"),
+            ("on open:A dma:A arm ", "sleep"),
+            ("on open:A dma:A complete:A arm ", "sleep"),
+            ("on open:A dma:A stop:A arm ", "sleep"),
+            ("on open:A arm irq ", "sleep"),
+            (failed, "open:B"), (failed, "dma:A"), (failed, "stop:A"), (failed, "ack")
+        ]:
+            events = (prefix + forbidden).split()
+            with self.subTest(events=events), self.assertRaisesRegex(ValueError, f"at event {len(events)}$"):
+                power(events)
+
+    def test_sleep_race_and_failed_restore(self):
+        from scripts.contract_review import power
+        trace = ["on", "open:A", "arm", "irq", "blocked", "ack", "arm", "sleep",
+                 "irq", "restore_failed", "arm", "blocked", "restored", "ack", "dma:A",
+                 "complete:A", "idle:A", "stop:A", "off"]
+        self.assertEqual(power(trace), {"blocked": 2, "ignored": 0, "recovered": 1, "stopped": 1})
+        for idx, action in [(4, "sleep"), (9, "ack"), (10, "dma:A"), (10, "off"),
+                            (10, "stop:A"), (11, "sleep"), (13, "restored")]:
+            with self.subTest(action=action), self.assertRaises(ValueError):
+                power(trace[:idx]+[action]+trace[idx+1:])
+        for bad in [trace[:10], trace[:-1], ["on", "open:A", "stop:A", "irq", "off"],
+                    ["on", "open:A", "arm", "irq", "irq", "blocked", "ack", "stop:A", "off"]]:
+            with self.assertRaises(ValueError):
+                power(bad)
+
+
+class GateTests(unittest.TestCase):
+    def test_all_budget_groups_and_probes_are_scheduled(self):
+        steps = [s.strip() for s in (profiles.ROOT / ".github/workflows/check.yml").read_text().splitlines()]
+        for command in ('make peripheral-summary PYTHON="$model" >> "$GITHUB_STEP_SUMMARY"',
+                        'make firmware-summary PYTHON="$model" >> "$GITHUB_STEP_SUMMARY"',
+                        'run: make sdk-sanitize power-replay', 'run: make callback-miri'):
+            self.assertEqual(steps.count(command), 1)
+
+    def test_role_specific_checks_do_not_disappear(self):
+        from scripts.guide_cases import coverage
+        mapping = coverage()
+        self.assertEqual(sum(map(len, mapping.values())), 44)
+        for name, required in (("architecture", "cannot_import_a_device"),
+                               ("module-manager", "order_and_exclusivity"),
+                               ("no-std", "rejects_std_or_alloc"), ("display-input", "coordinate_map"),
+                               ("display-input", "cancel_for_retry"), ("port-contract", "failed_restore")):
+            self.assertTrue(any(required in entry for entry in mapping["embedded-" + name]))
+
+    def test_power_fixture(self):
+        import json
+        from scripts.contract_review import power
+        events = json.loads((profiles.ROOT / "scripts/probes/power-example.json").read_text())
+        self.assertEqual(power(events), dict(blocked=3, ignored=1, recovered=1, stopped=2))
+
+    def test_miri_is_offline_and_never_calls_native_build(self):
+        from scripts import sdk_probe
+        import subprocess
+        with patch("builtins.print"), patch.object(sdk_probe, "native") as native, patch.object(
+                sdk_probe.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "1 100 1", "")) as run:
+            sdk_probe.sdk_switch("miri")
+            native.assert_not_called()
+            self.assertIn("--offline", run.call_args.args[0])
+            self.assertEqual(run.call_args.kwargs["env"]["CARGO_NET_OFFLINE"], "true")

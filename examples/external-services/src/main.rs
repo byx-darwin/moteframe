@@ -20,7 +20,7 @@ fn exercise(failure: Option<u32>) {
         events.push(bit);
         if failure == Some(bit) {
             monitor.fail(bit);
-            assert!(lease.release(Completion::Idle).is_ok());
+            lease.release(Completion::Idle).unwrap();
             events.push(100 + bit);
             break;
         }
@@ -30,7 +30,7 @@ fn exercise(failure: Option<u32>) {
         monitor.ready();
     }
     for (bit, lease) in started.into_iter().rev() {
-        assert!(lease.release(Completion::Idle).is_ok());
+        lease.release(Completion::Idle).unwrap();
         events.push(10 + bit);
     }
     assert_eq!(routes.held(), 0);
@@ -81,7 +81,8 @@ fn failed_cleanup() {
         (4, 102)
     );
     assert_eq!(routes.held(), 2);
-    assert_eq!(routes.claim(0, 2).unwrap_err(), Error::Busy);
+    let blocked = routes.claim(0, 2).unwrap_err();
+    assert_eq!(blocked, Error::Busy);
     let pending = pending.unwrap();
     assert!(!pending.writable(2));
     pending.release(Completion::Idle).unwrap();

@@ -57,7 +57,17 @@ guide-tests: skills
 external-product:
 	$(PYTHON) -B scripts/check_product.py
 
-.PHONY: sdk-switch peripheral-summary
+.PHONY: sdk-switch sdk-sanitize callback-miri power-replay peripheral-summary
+sdk-sanitize:
+	$(PYTHON) -B scripts/sdk_probe.py sanitize
+
+callback-miri:
+	$(PYTHON) -B scripts/sdk_probe.py miri
+
+power-replay:
+	$(PYTHON) -B scripts/contract_review.py power scripts/probes/power-example.json
+	$(PYTHON) -B -m unittest scripts.tests.test_acceptance.PowerTests
+
 sdk-switch:
 	$(PYTHON) -B scripts/delivery.py
 
@@ -65,7 +75,7 @@ peripheral-summary:
 	@$(PYTHON) -B scripts/profile_budget.py mh
 
 firmware-summary:
-	@$(PYTHON) -B devices/scripts/firmware_budget.py --summary
+	@$(PYTHON) -B scripts/acceptance.py services --summary
 
 boundary:
 	$(PYTHON) scripts/check_boundary.py
@@ -121,7 +131,7 @@ independent:
 
 .PHONY: firmware-budget
 firmware-budget:
-	@$(PYTHON) -B devices/scripts/firmware_budget.py
+	@$(PYTHON) -B scripts/acceptance.py services
 
 supply-chain:
 	cargo deny --offline --locked check --disable-fetch

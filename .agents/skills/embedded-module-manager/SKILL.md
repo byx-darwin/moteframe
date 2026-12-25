@@ -59,3 +59,5 @@ independent builds and startup rollback. Follow [the prerequisites](../../../doc
 Use the JSON budget report to inspect resolved service paths and retained
 BOARD and BOOT bytes. A path to a disabled service is a failure even if link
 optimization removes its code.
+
+The guide gate also checks indirect reactivation and startup cycles. Use `make external-product` to run the same cleanup assertions in debug and release builds.

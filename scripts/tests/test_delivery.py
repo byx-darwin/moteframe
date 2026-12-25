@@ -126,7 +126,8 @@ class Delivery(unittest.TestCase):
                                ((100, 229, 1, 0, 0), "static RAM: 229 B exceeds 228 B"),
                                ((221185, 1, 1, 0, 0), "load: 221185 B exceeds 221184 B")):
             with self.assertRaisesRegex(ValueError, reason):
-                report("digest", b"sample", sample,
+                report("digest", ("fr8029d", "bare", "ota"), ("boot-slot-a", "ble-gatt-ota-ab"),
+                       b"sample", sample,
                        (100, 100) if sample[0] < 2000 else (221184, 100), (100, 100))
 
     def test_identity_and_reservations(self):

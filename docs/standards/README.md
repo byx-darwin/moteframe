@@ -18,7 +18,7 @@ MoteFrame 自行维护 18 个入口。四项新增指南和增强版 `embedded-n
 
 1. 改规则时同步检查项目入口、[设计与验收矩阵](../plans/2026-12-08-embedded-rust-skills.md)、调用者和受影响的示例。外部升级先对比固定提交的原文、许可和变更，只更新明确采用的部分及校验器里的来源版本。
 2. 在根目录执行 `make skills`。本地 `make check` 和 CI 的离线回归也会执行此检查。校验器只读取指南，调用固定清单的 `cargo metadata --no-deps --frozen`。检查目录、元数据、索引、本地链接、简单命令的脚本入口、Cargo 包、测试和 feature。两份索引均使用连续表格和行内链接，任务、链接标题与触发示例用纯文本，链接中不插入代码或注释。校验器忽略代码围栏、行内代码及 HTML 注释中的入口，遇到未闭合的围栏或注释时停止。只将首个独立 `--` 之前的参数作为 Cargo 选项，检查目标的 required-features 与测试文件顶部简单的 feature 条件。动态变量、复杂条件编译、实际执行用例数、设备权限与资源门槛另做核对。不会执行文档里的命令。
-3. 已审阅的指南内容变更后，在根目录用 `python3 -B scripts/check_skills.py --print-lock` 预览。核对受影响的名称、来源、摘要和任务对应关系，再将输出保存为 `embedded-skills.lock.json`。禁止手改散列跳过审阅。锁文件格式 V4 沿用 V3，在 `resources` 中按仓库相对路径记录配套脚本、合成输入、主机样例与 ARM 产品夹具的 SHA-256，保留 V2 在 `routes` 中按指南名记录 AGENTS 的任务、链接标题和设计稿的触发示例的规则。V4 还锁定每行必查项、两条回归标识和解析、验收、日志工具。行顺序可变，调换链接或变更任务时须核对对应关系。发现错配先改索引，避免直接重建锁文件掩盖问题。摘要及参考版本不能证明来源真实性。规范原文版本由 MoteFrame 提交标识。
+3. 已审阅的指南内容变更后，在根目录用 `python3 -B scripts/check_skills.py --print-lock` 预览。核对受影响的名称、来源、摘要和任务对应关系，再将输出保存为 `embedded-skills.lock.json`。禁止手改散列跳过审阅。锁文件格式 V5 沿用 V4，在 `resources` 中按仓库相对路径记录配套脚本、合成输入、主机样例与 ARM 产品夹具的 SHA-256，保留 V2 在 `routes` 中按指南名记录 AGENTS 的任务、链接标题和设计稿的触发示例的规则。V5 保留原有配对，按职责追加回归标识，并锁定必查项、主机 FFI 和电源回放夹具、验收与分析工具。行顺序可变，调换链接或变更任务时须核对对应关系。发现错配先改索引，避免直接重建锁文件掩盖问题。摘要及参考版本不能证明来源真实性。规范原文版本由 MoteFrame 提交标识。
 4. 重跑 `make skills boundary python-tests` 及受影响示例。新增文件逐项加入公开白名单并补拒绝测试。报告通过项、未覆盖项和下游迁移影响。
 
 ## 离线验收入口
@@ -27,9 +27,9 @@ MoteFrame 自行维护 18 个入口。四项新增指南和增强版 `embedded-n
 
 | 入口 | 通过条件 |
 | --- | --- |
-| `make skills` | 18 个指南、两份索引、上游版本和 V4 配套资源摘要匹配。只做静态检查。 |
-| `make guide-tests` | 先核对版本锁，再从[固定列表](../../scripts/guide_cases.py)验证 18 个指南各两项，共 22 条精确 Rust 测试、14 条指定 Python 测试。每条只允许指定测试通过一次。未命中、跳过、失败均阻断。 |
-| `make external-product` | [独立消费者](../../scripts/check_product.py)复制公开夹具到临时目录，使用本次检出的框架源。核对 HEAD 和非忽略源文件摘要前后一致。主机[样例](../../examples/external-services/src/main.rs)逐项校验默认、显式最小和完整依赖、格式、Clippy、第二或第三步失败后的局部回收及逆序停止。还要保留首错，隔离未停稳资源，拒绝重复停止造成的二次释放和退订后的回调。另将 FR8029DP product-link 单独链接为 A 槽仅从机裸机及 FreeRTOS，检查任务符号，在同一独立产品同时启用 peripheral 与 dual 须命中特定拒绝。 |
+| `make skills` | 18 个指南、两份索引、上游版本和 V5 配套资源摘要匹配。只做静态检查。 |
+| `make guide-tests` | 先核对版本锁，再从[固定列表](../../scripts/guide_cases.py)验证 18 个指南各至少两项，共 24 条精确 Rust 测试、20 条指定 Python 测试。每条只允许指定测试通过一次。未命中、跳过、失败均阻断。 |
+| `make external-product` | [独立消费者](../../scripts/check_product.py)复制公开夹具到临时目录，使用本次检出的框架源。核对 HEAD 和非忽略源文件摘要前后一致。主机[样例](../../examples/external-services/src/main.rs)逐项在 Debug 和 Release 下执行默认、显式最小和完整组合，校验依赖、格式、Clippy、第二或第三步失败后的局部回收及逆序停止。还要保留首错，隔离未停稳资源，拒绝重复停止造成的二次释放和退订后的回调。另将 FR8029DP product-link 单独链接为 A 槽仅从机裸机及 FreeRTOS，检查任务符号，在同一独立产品同时启用 peripheral 与 dual 须命中特定拒绝。 |
 | `make firmware-budget` 或 `make firmware-summary` | 分别输出 JSON 或 Markdown。四款芯片各测裸机和 FreeRTOS，服务全关、三项单开、全开共 40 份 ELF。校验目标普通依赖路径、服务 feature、BOARD 与 BOOT 保留字节及资源预算。异常时结合反向 feature 树定位开启来源，表格单列诊断区和栈预留。基准依赖当前链接器和 Rust 符号格式，变更时重新审阅。 |
 | `make check build` | 主机与可移植目标检查，含 Python 反例回归。 |
 | `make supply-chain secrets` 和 `typos --hidden --exclude .git` | 审计根、设备、固件、示例的锁定依赖图。按仓内策略扫描工作区及拼写，密钥扫描沿用 1 MiB 文件上限，每个工作区扫描超时为 180 秒，未扫完按失败处理。 |
@@ -49,7 +49,7 @@ MoteFrame 自行维护 18 个入口。四项新增指南和增强版 `embedded-n
 
 | 入口 | 验收依据 |
 | --- | --- |
-| `make sdk-switch` | 需要 rustup、仓库指定的 Rust 工具链和主机 cc。临时工程使用同一个构建缓存和两个同名头文件，A、B 的 C 对象摘要必须不同。故意混用 A 头与 B 的 ABI 必须命中特定编译错误。切回 A 后核对运行输出和原始对象摘要。 |
+| `make sdk-switch` | 需要 rustup、仓库指定的 Rust 工具链、Clang 和 ar。临时工程使用同一个构建缓存和两个同名头文件，A、B 的 C 对象摘要必须不同。故意混用 A 头与 B 的 ABI 必须命中特定编译错误。切回 A 后核对运行输出和原始对象摘要。 |
 | `make peripheral-summary` | 使用设备 CI 的 Python、FreeRTOS 与 ARM 工具链。MH1902T 裸机和 FreeRTOS 各构建全关、五项单开及全开。逐项核对两层 Cargo 开关、总线依赖、参考引脚和 ELF，另查优化后的 LLVM IR 是否按配置保留 PWM 和看门狗启动路径。 |
 | `python3 -B scripts/profile_budget.py signed "$lab"` | 读取 [CI](../../.github/workflows/check.yml) 同一轮 FR8029D 签名候选目录，A 槽第 2 代、两种角色和运行时。 |
 | `python3 -B scripts/profile_budget.py digest "$images"` | FR8029D 预置摘要候选，A 槽短包、长包、仅从机与主从。 |
@@ -61,3 +61,12 @@ MoteFrame 自行维护 18 个入口。四项新增指南和增强版 `embedded-n
 核对 ELF 与打包内容、运行时栈预留和诊断区。FR8029D 预置摘要版还用公开 CI 夹具核对对端镜像摘要及维护地址，防止短包配置互换。DP 的任务栈已计入静态 RAM，不重复相加。符号、参考引脚和 IR 检查依赖当前布局及工具链，变更后须重新评审。它们不证明外设时序或运行时栈余量。
 
 用 Rust 1.100.1 的参考值控制回归。无线配置允许 Flash 增长 1024 B、静态 RAM 增长 128 B，同时限制槽长 216 KiB、静态 RAM 为 D 4096 B 或 DP 40960 B。MH 允许增长 256 B、64 B 并限制为 9216 B、2560 B。这些是框架样例的回归阈值，产品仍按自己的分区设限。工具链或布局变更时先对照链接结果再调整阈值。链接器本身的限制仍然生效。
+
+## 第十至第十二阶段
+
+从根目录执行。只使用主机与合成输入，不读取设备。CI 在同一设备任务中分组产出预算表。分组通过不代表其他组已执行。
+
+- [独立验收清单](../../scripts/acceptance.py)按芯片、运行时和配置逐项比对，拒绝漏项、重复或等量替换。基础服务 40、预置摘要 8、签名 4、DP 4、MH 外设 14。各组沿用上表的原始构建与检查入口。产品采用[私有预算](downstream.md#产品资源预算)。
+- `make sdk-switch` 运行[主机探针](../../scripts/sdk_probe.py)。C 端分别使用 `-O0` 与 `-O2 -DNDEBUG`，对应 Rust Debug 与 Release。分别核对 C 静态库版本、结构体大小、对齐和字段偏移，再由 Rust 调 C、C 回调 Rust 一次。旧头文件必须在编译时报错，新头配旧库必须在传递结构体前被拒。两次 A 的对象摘要和输出必须一致。
+- `make sdk-sanitize` 为同一 C 夹具开启 ASan 和 UBSan，使用 Clang 链接，禁用泄漏检测。仅检查实际执行的受检测代码。CI 预装 nightly-2026-05-12、miri 和 rust-src 并准备 sysroot 后，`make callback-miri` 在临时无依赖工程中离线解释 [Rust 回调](../../scripts/probes/ffi.rs)，使用严格指针来源检查，不调用 C。工具缺失时专项失败。正式固件工具链不变。
+- `make power-replay` 回放[共享电源示例](../../scripts/probes/power-example.json)和反例。私有记录可用 `python3 -B scripts/contract_review.py power "$TRACE"`，输入沿用契约工具边界。每条记录表示一条电源轨从 on 到 off 的完整观测，单 DMA 通道，每个唯一会话最多一次传输。open、dma、complete、idle、stop、ignored 后接冒号和会话标识。本示例要求先记录 complete 或 stop，再用 idle 确认物理停稳后复用通道。stop 取消未完成事务。先观察到停稳的轨迹另用缓冲区回放检查。arm 后允许插入 irq，随后必须有 sleep 或 blocked。每个 irq 各需一次 ack。睡眠期间的 irq 发起恢复，restore_failed 后保持保护，restored 后才允许消费唤醒并恢复业务。仅在无人使用、无占用且无待处理唤醒时允许 off。实际电压和时序另测。

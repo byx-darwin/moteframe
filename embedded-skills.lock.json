@@ -11,19 +11,30 @@
     "devices/scripts/product_spec.py": "0484ced207dc4d41f477710881384766027bcc0c279c5217fc17ab7fc43db8b2",
     "examples/external-services/Cargo.lock": "f5b5ab41b73674e49f6b23735856fddd26569c91240fd17547373272cc22f118",
     "examples/external-services/Cargo.toml": "7f461be423d16eb73cf1d5414324708cf37b6ee31674d6fcafb180e97cc68760",
-    "examples/external-services/src/main.rs": "326165476deae20c1315c45ded0439f6e54c74b859f6d11ea33127cd9ff6e97c",
-    "scripts/check_product.py": "7c391d67d0be36c1e6fa15ce28bfb40d252af396f36ea3f1a3ecaefad7053e73",
-    "scripts/check_skills.py": "f5dc0feeac03a487b41f0d311e621a7cfe550dbaecb6cf35c015b35f6b66aeef",
-    "scripts/contract_review.py": "c752eea556d895314b6a5cb32edbb12fdcd3c9cdd524ed2804086bab68408585",
-    "scripts/delivery.py": "cfb02b2f2ef1f558e37e2ce7697f870fba7f94e8e14d05a35f2078ce353dea66",
-    "scripts/guide_cases.py": "8306ee7c2a7a9cb0951eebcaabc03d6f11c4d4387e41092898e49afc80370b9c",
+    "examples/external-services/src/main.rs": "b021655bb90c4de08ad1661b989d88cfb8452852b2a99a81f92fb0f58a3b7871",
+    "scripts/acceptance.py": "9240c422b87bc37f5aa3c1c36856ce8f6cb3531230b5c932a80d912c0db14126",
+    "scripts/check_boundary.py": "3428bd9074b36d703db7921fbfdd0531efe2fe394e3485caf59dea3545750ac9",
+    "scripts/check_portable_modules.py": "e881bd37e137863abb2aa48421314ab3e0b5d8669285fbb9808494f4db5cd179",
+    "scripts/check_product.py": "b5b9540bbdc7b033de56c92680c95589834c8402c6ad74cd7934cd3ab21a978a",
+    "scripts/check_skills.py": "7f204723f45609742552e5d9bc75740c328d733f94abb4138d30d1de151b7102",
+    "scripts/contract_review.py": "83dc59b73de71cbe548fb0186d15f18305a124d4f346992f1c470519b58eed4e",
+    "scripts/delivery.py": "4dd301b85fab85063ea09d3698f531cc7eed08d09f9c5e61172ca5b31f76dcb6",
+    "scripts/guide_cases.py": "17586dc8bb8ff003024ed58053fa9494dc47489b4caf451d2238608d95e45ce4",
+    "scripts/probes/ffi.c": "002b16393b3dba00cb1ad5e9d039f78b003c5fcb4f3f6583b0919d2be39180ba",
+    "scripts/probes/ffi.rs": "3c397ecf3dbdc83123b23b890131b0c1617da78bffbd5c120efcf80dddc4513b",
+    "scripts/probes/power-example.json": "37e604cc66ab8bc55b8adacb97a424ed629ada311e61c653ec3e50794f67f722",
     "scripts/probes/replay-example.json": "11a98865cab2d4c079e5e61082fc3afcc62fa8aa768769567f27ff7b32ef6d11",
     "scripts/probes/sdk-example.json": "174603817a87c6f59196a5fc44151ca586d42afd4b12e4914201a1d3c6897e85",
-    "scripts/profile_budget.py": "c000130965bb721a10e0a5b95cec72038837e96b71b2dfae88c08ce0ed668d8a",
+    "scripts/profile_budget.py": "60e40cdb0727a6fc3702f3dd90242db5aed4436cd8fa7367afcfdc6a7de72cd8",
+    "scripts/sdk_probe.py": "099077cc3aa6dc2dd6a385ba3830fa878e8341421c4919f08c61bfa973bb4dce",
+    "scripts/tests/test_acceptance.py": "82c1d351d4d68cdac91908b886c962db9f0ba217ea7873421a10caeebd0ca3f3",
+    "scripts/tests/test_agent_gates.py": "c1fac35b6d26d2e8c8afd91945ed39ec987e762bc0821a04e912ea4b2b81fd5a",
     "scripts/tests/test_bench.py": "0f2bf1e92ce855e2414fd73908f1a752785f0cd9676ba52a7e258c9c83eb4556",
-    "scripts/tests/test_delivery.py": "380bfc48c2aed34781037bb9465f97042e474e03a1d3458b974a59cb498d6021",
+    "scripts/tests/test_boundary.py": "1455cc98e07896d2f3aac39d050bb890f6dd612b2491ee5e7d184eb6a54ac4eb",
+    "scripts/tests/test_delivery.py": "8d909b96a6951d3a0c9717c6afbb201ac9153a6d35bb5cd3662b21990fbb3d89",
     "scripts/tests/test_firmware_budget.py": "9a2c722d8059d25c5d84d3c5c7df90a923dc2437ff05a94789da3b074b90fcb1",
     "scripts/tests/test_hardware_review.py": "82bfad16cd97b641151d6296881510fd18ffe52203c7a0e7645066a54a3bf5da",
+    "scripts/tests/test_portable_modules.py": "b3907389052863ef5a52c3f1523cca75dfd6ae2e20800fee165775b894a835ff",
     "scripts/tests/test_product_spec.py": "ec14b8d046913d6dda9f72f3e5985b97b717e55d9947d2521de87ffa2a82f367"
   },
   "routes": {
@@ -34,7 +45,8 @@
       "task": "Place code across portable, chip, board and product layers",
       "tests": [
         "moteframe-gx112/temperature/failed_pointer_selection_returns_the_original_error_before_reading",
-        "moteframe-gx112/temperature/normal_samples_keep_the_sign_and_sixteenth_degree_resolution"
+        "moteframe-gx112/temperature/normal_samples_keep_the_sign_and_sixteenth_degree_resolution",
+        "scripts.tests.test_boundary.BoundaryTests.test_portable_member_cannot_import_a_device"
       ]
     },
     "embedded-bench-workflow": {
@@ -94,7 +106,9 @@
       "task": "Rendering, transfer and touch mapping",
       "tests": [
         "moteframe-ui/damage/test_should_reject_short_scratch_and_stop_on_service_failure",
-        "moteframe-ui/damage/test_should_find_exact_damage_without_a_framebuffer"
+        "moteframe-ui/damage/test_should_find_exact_damage_without_a_framebuffer",
+        "moteframe-input/coordinate_map/each_rotation_maps_all_four_corners_on_a_nonsquare_surface",
+        "moteframe-input/input/touch_full_preserves_release_hold_and_cancel_for_retry"
       ]
     },
     "embedded-flash-storage": {
@@ -124,17 +138,20 @@
       "task": "Select Cargo features and check startup order and size",
       "tests": [
         "moteframe-services/services/permission_conflict_and_uncertain_release",
-        "moteframe-services/services/bounded_and_filtered"
+        "moteframe-services/services/bounded_and_filtered",
+        "scripts.tests.test_delivery.Delivery.test_order_and_exclusivity",
+        "scripts.tests.test_agent_gates.ImageTests.test_transitive_reenable_reports_path"
       ]
     },
     "embedded-no-std": {
-      "checks": "Target graph, allocations and unsafe boundary",
+      "checks": "Target graph, allocations, unsafe boundary and release behavior",
       "example": "把可移植总线逻辑抽成库",
       "label": "no_std",
       "task": "Portable dependencies, allocation, unsafe and Rust FFI",
       "tests": [
         "moteframe-core/faults/uncertain_write_blocks_the_next_operation_and_other_chip_selects",
-        "moteframe-core/faults/selected_operation_flush_release_fault_matrix"
+        "moteframe-core/faults/selected_operation_flush_release_fault_matrix",
+        "scripts.tests.test_portable_modules.ModuleEvidenceTests.test_runtime_rejects_std_or_alloc_via_transitive_features"
       ]
     },
     "embedded-ota-recovery": {
@@ -158,13 +175,14 @@
       ]
     },
     "embedded-port-contract": {
-      "checks": "Single terminal result, late callback and physical idle",
+      "checks": "Single terminal result, late callback, physical idle and sleep veto",
       "example": "超时后能归还缓冲区吗",
       "label": "Port contracts",
       "task": "Transfer buffers, cancellation and ownership across interfaces",
       "tests": [
         "ble-controller/controller/full_tx_queue_disconnect_and_late_ack_cannot_complete_a_new_write",
-        "ble-controller/controller/test_should_retry_full_fifo_and_credit_only_matching_air_ack"
+        "ble-controller/controller/test_should_retry_full_fifo_and_credit_only_matching_air_ack",
+        "scripts.tests.test_acceptance.PowerTests.test_sleep_race_and_failed_restore"
       ]
     },
     "embedded-schematic-reader": {
@@ -178,7 +196,7 @@
       ]
     },
     "embedded-sdk-adapter": {
-      "checks": "ABI, units, same-name headers and A/B/A rollback",
+      "checks": "ABI, callbacks, stale headers and libraries, A/B/A rollback",
       "example": "升级 SDK 如何对照旧行为",
       "label": "SDK adapter",
       "task": "Compare vendor SDK versions and migrate a backend",
@@ -198,35 +216,36 @@
       ]
     },
     "embedded-verification": {
-      "checks": "Matched ELF, static RAM and separate measured watermarks",
+      "checks": "Complete profile keys, product limits and measured watermarks",
       "example": "判断长包新增后 RAM 或栈是否超预算",
       "label": "Verification",
       "task": "Image budgets and measurement evidence",
       "tests": [
         "scripts.tests.test_firmware_budget.BudgetTest.test_absolute_and_relative_limits",
-        "scripts.tests.test_firmware_budget.BudgetTest.test_unaccounted_ram_is_rejected"
+        "scripts.tests.test_firmware_budget.BudgetTest.test_unaccounted_ram_is_rejected",
+        "scripts.tests.test_acceptance.ProductTests.test_product_limits_and_reservations"
       ]
     }
   },
   "sha256": {
-    "embedded-architecture": "36c6e2f470634d67897d5c8c23000280792a9a7de9312298e5fff971d9ece31e",
+    "embedded-architecture": "c279cd81f83d687c7c9ed6f30c1f27d2ff2d05eeb829175921f2f4bcd1e0b7c3",
     "embedded-bench-workflow": "f061330a6ce92916cf80db71832f92b03206aeb3add088fe1a6cc1661cfd2f22",
     "embedded-ble-protocol": "3398e705c319313d438c70b7d90c06991f7adbc4da02ab45f93b30604fd3328c",
     "embedded-board-bringup": "18150a1f3a63387c0c2478e89673c4c5c96da76a6f52cf763e8e98245efb9c0a",
     "embedded-circuit-check": "fbb7be476282617230daebb0429c02ace9300de95a213fb675320c32ba944a2f",
     "embedded-datasheet-extractor": "e9300530d820c0237e717e1685f33d35fb84d0eb7953aec2286c8a53660ca947",
-    "embedded-display-input": "324b89abefd90b09360f8b936a8abb1e6ca19e08d94f63bcd978a4723f51df15",
+    "embedded-display-input": "18bd87e63f7046495da5c3434d5f4afe10942eb578a586e2c3286aa392a2a635",
     "embedded-flash-storage": "098392da016f10dc886308c18e3f06f3787388c618ab9bf9ea9adf8f8f6033e8",
     "embedded-log-analysis": "c53a5977c7e9f122ba575baf4e8053069981e54a396278fcc416ad01e8a0322f",
-    "embedded-module-manager": "0c1b779db205581100a1c5eb3f00f0c0ca20757cb9682a0aeab2998d3cd46d11",
-    "embedded-no-std": "05677ed117c3eb722c3ff2859ad647a92bdea0da2cf328078767224a6209a800",
+    "embedded-module-manager": "8a5a61d018e2898495919bd0dc73677f0888d80ab1f1628b3b7e8212ee7cddf3",
+    "embedded-no-std": "12d0c24e37b4186f9b60a95999d611ca0ac06baf56d1e062b7d92f61f3473402",
     "embedded-ota-recovery": "b9d79723a6734028c10391c0c5bc74e6b998d88b48f9cb29a05f3fc7bc1b6d59",
     "embedded-peripheral-drivers": "634017937f0ce99b9d0a3647381d67b2fd85d6319fbb4b527b27cde28566fdca",
-    "embedded-port-contract": "1c8f8b61d9102fc2800a687a0e743d3b550f2b66117103aa1be97becc1e69656",
+    "embedded-port-contract": "4013575f472b3eb582eb87a6de9cc3badd73f83ddd51bf2a4f90afc4562148ff",
     "embedded-schematic-reader": "d0bb582811a530eb6475c46c0f7c99a9f2c925069ca37c11433328e89285cfd0",
-    "embedded-sdk-adapter": "3251d9efa14a80cc8486ab2107e4b12201e0c63f3ab8c8fccb2f1d7dab2c0383",
+    "embedded-sdk-adapter": "b2a62f9e5e6082bcf888dc318c8352b3ada0e1fe23387c2020dd1bbc13e03709",
     "embedded-spec-reader": "d108283b2376d369c2a83242f7b7c2c4ce3a6e7429973b4139c285674fce0cda",
-    "embedded-verification": "fea5b6909493e51d04386254548877256b8fff332c58cbfe8be38821f3487fe3"
+    "embedded-verification": "7ac199ad6a8c2efbf0f833f290a3418217d64a056a4b1d68b7a67e14ba62afa8"
   },
   "upstream": {
     "license": "Apache-2.0",
@@ -240,5 +259,5 @@
     "repository": "https://github.com/MCAI-Labs/embedded-skills",
     "revision": "6e0a961dd246687a889caa9a1dc42374cf5630bf"
   },
-  "version": 4
+  "version": 5
 }

@@ -20,6 +20,12 @@ class ModuleEvidenceTests(unittest.TestCase):
         for name, size in [('ble8', 24), ('ble32', 48), ('ble-borrowed8', 24)]:
             self.cases[name]['layout']['MODULE_SLOT'] = size
 
+    def test_runtime_rejects_std_or_alloc_via_transitive_features(self):
+        self.module.reject_runtime_features('library feature "default"')
+        for feature in ("std", "alloc"):
+            with self.assertRaisesRegex(ValueError, "alloc/std"):
+                self.module.reject_runtime_features(f'library\n    dependency feature "{feature}"')
+
     def test_complete_equivalent_consumers_are_accepted(self):
         self.module.validate_evidence(self.cases)
 

@@ -95,12 +95,16 @@ def measure(mode, host, host_libs, arm_libs):
             'sections': linked_sections(elf.read_bytes()), 'local_frames': frames}
 
 
+def reject_runtime_features(graph):
+    if any(f'feature "{name}"' in graph for name in ('alloc', 'std')):
+        raise ValueError('portable runtime enabled an alloc/std feature')
+
+
 def check_runtime_graph():
     """Link every portable library together without a global allocator."""
     common = ['--workspace', '--all-features', '--target', TARGET, '--locked', '--offline']
     graph = run(['cargo', 'tree', *common, '-e', 'normal,features'])
-    if any(f'feature "{name}"' in graph for name in ('alloc', 'std')):
-        raise ValueError('portable runtime enabled an alloc/std feature')
+    reject_runtime_features(graph)
     messages = run(['cargo', 'build', *common, '--lib', '--release', '--message-format=json',
                     '--target-dir', str(OUT / 'arm-build')])
     libs = target_libraries(messages, TARGET)

@@ -17,7 +17,7 @@
 
 ## 本地产品索引
 
-用 Python 3.11 及以上在框架根运行 `python3 -B scripts/delivery.py --index "$INDEX" --bin demo`。索引与产品 Cargo.toml、Cargo.lock 同目录，支持显式声明的 bin。框架升级时追加 `--previous "$OLD_INDEX"` 比较上一版，禁止丢失覆盖或静默撤销加强项。框架或锁文件变动时更新 DS-02 与沿用例外的证据标识。索引仅存产品侧。工具从本地 Git 的对应提交读取条款，两版提交都必须可用。旧索引也必须完整，历史例外可以已经到期，新版必须在有效期内。变更既有范围或撤换加强约束须转为有新证据的已复审例外。
+用 Python 3.11 及以上在框架根运行 `python3 -B scripts/delivery.py --index "$INDEX" --bin demo`。索引与产品 Cargo.toml、Cargo.lock 同目录，支持显式声明的 bin。框架升级时追加 `--previous "$OLD_INDEX"` 比较上一版，禁止丢失覆盖或静默撤销加强项。框架或锁文件变动时更新 DS-02 证据，并为沿用的例外更新审批及证据。即使版本不变，例外的期限、原因、保护、范围、来源或退出条件改变也须同时更换审批和证据标识。仅在提供旧索引时可检查差异。索引仅存产品侧。工具从本地 Git 的对应提交读取条款，两版提交都必须可用。旧索引也必须完整，历史例外可以已经到期，新版必须在有效期内。变更既有范围或撤换加强约束须转为有新证据的已复审例外。
 
 JSON 顶层填写 revision（框架 HEAD 完整提交号）、bin、lock_sha256（产品锁文件摘要）和 rules。rules 至少包括 DS-01、DS-02，以及产品实际采用的条款。以下为单项格式。
 
@@ -85,3 +85,25 @@ The following operational rules retain the framework's acceptance and archival r
   retiring the worktree, verify that the tested changes and any required entry
   reached `main` and that each referenced run and artifact opens from the external
   archive with its recorded digest. Leave the build cache out of the archive.
+
+## 产品资源预算
+
+产品在自己的工作区维护限额、评审基准与实测量表。框架根运行 `python3 -B scripts/acceptance.py product "$POLICY" "$MEASUREMENTS"`，输入为两份不超过 1 MiB 的普通 JSON 文件。按明确的 bin、板型、运行时及功能配置组合成唯一的短标识。两份键集合必须相同且非空。示例采用合成数据。
+
+限额文件
+
+```json
+{"demo-bare":{"limit":{"flash":8192,"static_ram":512,"msp":2048,"tasks":0},
+"baseline":{"flash":4096,"static_ram":256,"msp":2048,"tasks":0},
+"growth":{"flash":256,"static_ram":32,"msp":0,"tasks":0},
+"minimum":{"msp":2048,"tasks":0}}}
+```
+
+量表文件
+
+```json
+{"demo-bare":{"flash":4352,"static_ram":288,"msp":2048,"tasks":0,
+"elf_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+```
+
+产品从同一最终 ELF 提取 Flash 装载、静态 RAM、主栈和任务栈预留字节。分别比较上限与基准加允许增长，任一超限均失败，栈还必须满足最小预留。不把已含在静态 RAM 内的任务栈再次相加。产品自行核对链接布局、ELF 摘要和运行水位。检查器仅验证两份声明，不读取产品 ELF 或上传数据。

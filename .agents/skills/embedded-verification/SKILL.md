@@ -38,3 +38,5 @@ With hardware authorization, record synchronized timestamp or edge traces
 for timing, and rail, voltage, sample rate, workload and integration interval
 for power. Bind observations to a run ID and flashed image digest as well
 as the ELF digest. Follow the [archive rules](../../../AGENTS.md).
+
+Verify the [independent profile inventory](../../../scripts/acceptance.py) before interpreting deltas. Downstream users compare declarations against [product limits](../../../docs/standards/downstream.md#产品资源预算) and separately verify the measured ELF.

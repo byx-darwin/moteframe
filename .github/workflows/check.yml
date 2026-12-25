@@ -36,6 +36,14 @@ jobs:
         run: |
           make skills check build sdk-switch
           echo "Python 3.11 · guide lock, host tests, portable budgets and Cortex-M33 passed" >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify host SDK sanitizers and shared rail recovery offline
+        run: make sdk-sanitize power-replay
+      - name: Prepare isolated Miri runtime
+        run: |
+          rustup toolchain install nightly-2026-05-12 --profile minimal --component miri,rust-src
+          cargo +nightly-2026-05-12 miri setup
+      - name: Check Rust callback provenance offline
+        run: make callback-miri
       - name: Prepare pinned policy tools and advisory data
         run: |
           cargo install --locked --version 0.19.8 cargo-deny
@@ -591,7 +599,7 @@ jobs:
           python-version: '3.14'
       - name: Verify guides and execute reviewed host cases on Python 3.14
         run: |
-          python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates scripts.tests.test_contract_review scripts.tests.test_delivery
+          python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates scripts.tests.test_contract_review scripts.tests.test_delivery scripts.tests.test_acceptance
           make guide-tests
           echo "Python 3.14 · reviewed exact host cases passed" >> "$GITHUB_STEP_SUMMARY"
 

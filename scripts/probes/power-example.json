@@ -1,0 +1,6 @@
+[
+  "on", "open:A", "open:B", "dma:A", "stop:A", "arm", "blocked", "idle:A",
+  "arm", "irq", "blocked", "ack", "arm", "sleep", "irq", "restore_failed",
+  "arm", "blocked", "restored", "ack", "dma:B", "ignored:A", "complete:B",
+  "idle:B", "stop:B", "off"
+]

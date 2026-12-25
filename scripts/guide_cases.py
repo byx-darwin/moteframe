@@ -89,6 +89,24 @@ PYTHON = {
 }
 
 
+# The original pair remains stable. These tests directly exercise additional
+# obligations that a single peripheral or controller example cannot verify.
+MORE_RUST = (
+    ("display-input", "Cargo.toml", "moteframe-input", "coordinate_map",
+     "each_rotation_maps_all_four_corners_on_a_nonsquare_surface", ()),
+    ("display-input", "Cargo.toml", "moteframe-input", "input",
+     "touch_full_preserves_release_hold_and_cancel_for_retry", ()),
+)
+MORE_PYTHON = {
+    "architecture": ("boundary.BoundaryTests.test_portable_member_cannot_import_a_device",),
+    "module-manager": ("delivery.Delivery.test_order_and_exclusivity",
+                       "agent_gates.ImageTests.test_transitive_reenable_reports_path"),
+    "no-std": ("portable_modules.ModuleEvidenceTests.test_runtime_rejects_std_or_alloc_via_transitive_features",),
+    "port-contract": ("acceptance.PowerTests.test_sleep_race_and_failed_restore",),
+    "verification": ("acceptance.ProductTests.test_product_limits_and_reservations",),
+}
+
+
 def coverage():
     result = {}
     for guide, _, package, target, name, _ in CASES + RUST:
@@ -100,6 +118,13 @@ def coverage():
     if (len(result) != len(CASES + RUST) + len(PYTHON)
             or any(len(set(pair)) != 2 for pair in result.values())):
         raise ValueError("duplicate or incomplete guide pair")
+    for guide, _, package, target, name, _ in MORE_RUST:
+        result["embedded-" + guide].append(f"{package}/{target}/{name}")
+    for guide, extra in MORE_PYTHON.items():
+        result["embedded-" + guide].extend("scripts.tests.test_" + case for case in extra)
+    cases = [case for row in result.values() for case in row]
+    if len(set(cases)) != 44 or len(cases) != 44:
+        raise ValueError("duplicate or missing guide checks")
     return result
 
 
@@ -142,9 +167,13 @@ def main():
     for case in CASES + RUST:
         for name in (case[4], COMPANIONS[case[0]]):
             run_case(name, argv((*case[:4], name, case[5])), ROOT)
+    for case in MORE_RUST:
+        run_case(case[4], argv(case), ROOT)
     sys.path.insert(0, str(ROOT))
-    for guide in PYTHON:
-        for name in pairs["embedded-" + guide]:
+    for names in pairs.values():
+        for name in names:
+            if not name.startswith("scripts.tests."):
+                continue
             suite = unittest.defaultTestLoader.loadTestsFromName(name)
             result = unittest.TestResult()
             suite.run(result)
@@ -152,7 +181,7 @@ def main():
                     or result.expectedFailures or result.unexpectedSuccesses):
                 raise SystemExit(f"{name}: expected one successful offline case: {result.errors + result.failures}")
             print(f"{name}: 1 passed, 0 skipped")
-    print(f"{len(pairs)} guides, {2 * len(pairs)} offline cases")
+    print(f"{len(pairs)} guides, {sum(map(len, pairs.values()))} offline cases")
 
 
 if __name__ == "__main__":

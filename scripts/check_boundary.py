@@ -95,6 +95,8 @@ ROOT_FILES = {
     "docs/ui-configuration-review-r02.md", "docs/ui-configuration-implementation.md", "docs/ui-configuration.md", "docs/plans/2026-11-02-ui-configuration.md",
 }
 SCRIPTS = {
+    "scripts/acceptance.py", "scripts/sdk_probe.py", "scripts/tests/test_acceptance.py",
+    "scripts/probes/ffi.c", "scripts/probes/ffi.rs", "scripts/probes/power-example.json",
     "scripts/delivery.py", "scripts/profile_budget.py", "scripts/tests/test_delivery.py",
     "scripts/check_product.py", "scripts/guide_cases.py", "scripts/contract_review.py",
     "scripts/probes/sdk-example.json", "scripts/probes/replay-example.json",
@@ -428,7 +430,10 @@ def validate_files(root):
                     errors.append("private/platform identifier: " + relative)
                 if re.search(r"include_(?:bytes|str)!", text):
                     errors.append("embedded resource: " + relative)
-                if re.search(r"\bunsafe\s+(?:\{|impl\b|extern\b|fn\b)|\basm!|\bglobal_asm!", text):
+                # Only this digest-locked, host-only FFI probe can use unsafe here.
+                assembly = re.search(r"\b(?:global_|naked_)?asm\s*!", text)
+                unsafe = re.search(r"\bunsafe\s+(?:\{|impl\b|extern\b|fn\b)", text)
+                if assembly or (unsafe and relative != "scripts/probes/ffi.rs"):
                     errors.append("unsafe/platform code: " + relative)
     return errors
 

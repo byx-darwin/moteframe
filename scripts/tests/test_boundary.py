@@ -81,6 +81,8 @@ class BoundaryTests(unittest.TestCase):
         approved.extend([
             "examples/external-services/Cargo.toml", "examples/external-services/Cargo.lock",
             "examples/external-services/src/main.rs", "scripts/guide_cases.py", "scripts/check_product.py",
+            "scripts/acceptance.py", "scripts/sdk_probe.py", "scripts/tests/test_acceptance.py",
+            "scripts/probes/ffi.c", "scripts/probes/ffi.rs", "scripts/probes/power-example.json",
             "scripts/delivery.py", "scripts/profile_budget.py", "scripts/tests/test_delivery.py",
             "scripts/contract_review.py", "scripts/tests/test_contract_review.py",
             "scripts/tests/test_agent_gates.py", "scripts/probes/sdk-example.json",
@@ -104,6 +106,7 @@ class BoundaryTests(unittest.TestCase):
             "docs/plans/2026-12-08-private.md",
             "docs/standards/private.md", "scripts/probes/sdk-private.json",
             "examples/external-services/src/local.rs", "scripts/other_review.py",
+            "scripts/probes/ffi-copy.rs", "scripts/probes/ffi.h", "scripts/probes/sdk-private.c",
             "embedded-skills.local.json", "scripts/probes/private-policy.json", "scripts/private_sdk.h",
             ".agents/skills/embedded-sdk-adapter/sdk.h",
         ]
@@ -407,6 +410,15 @@ class BoundaryTests(unittest.TestCase):
         self.write("crates/moteframe-core/src/lib.rs", 'const X: &[u8] = include_bytes!("secret");')
         self.assertTrue(any("embedded resource" in e for e in BOUNDARY.validate_files(self.root)))
 
+    def test_host_probe_exception_excludes_assembly(self):
+        path = "scripts/probes/ffi.rs"
+        self.write(path, 'unsafe extern "C" { fn sdk_version() -> u32; }')
+        self.assertEqual(BOUNDARY.validate_files(self.root), [])
+        for code in ('asm!("nop")', 'global_asm! ("nop")', 'core::arch::asm ! ("nop")'):
+            self.write(path, code)
+            with self.subTest(code=code):
+                self.assertEqual(BOUNDARY.validate_files(self.root), ["unsafe/platform code: " + path])
+
     def test_should_reject_unsafe_platform_code(self):
         self.write("crates/moteframe-core/src/lib.rs", "unsafe extern \"C\" { fn rom(); }")
         self.assertTrue(any("unsafe/platform code" in e for e in BOUNDARY.validate_files(self.root)))
@@ -418,6 +430,14 @@ class BoundaryTests(unittest.TestCase):
             {"name": "moteframe-i2c", "path": str(self.root / "crates/moteframe-i2c"), "source": None},
         ]
         self.assertEqual(BOUNDARY.validate_metadata(metadata, self.root), [])
+
+    def test_portable_member_cannot_import_a_device(self):
+        metadata = self.metadata()
+        self.assertEqual(BOUNDARY.validate_metadata(metadata, self.root), [])
+        metadata["packages"][0]["dependencies"].append({
+            "name": "moteframe-services", "path": str(self.root / "devices/crates/moteframe-services")})
+        self.assertIn("escaping dependency or unexpected internal path: moteframe-services",
+                      BOUNDARY.validate_metadata(metadata, self.root))
 
     def test_should_reject_an_unintended_alternative_first_party_license(self):
         metadata = self.metadata()

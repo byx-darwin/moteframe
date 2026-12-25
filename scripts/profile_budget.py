@@ -13,9 +13,11 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 if __package__:
+    from .acceptance import verify_group
     from .delivery import startup
 else:
     sys.path.insert(0, str(ROOT))
+    from scripts.acceptance import verify_group
     from scripts.delivery import startup
 from devices.scripts.firmware_budget import check_budget, check_ram_sections, measure
 
@@ -194,17 +196,46 @@ def radio_elf(path, profile, rtos, dp=False):
     return len(payload), end - begin, msp, tasks, diagnostic
 
 
-def report(name, blob, sizes, reference, baseline, mh=False):
+# Independent labels for the feature tuples printed in the wireless report.
+RADIO_FLAGS = {
+    "digest": {"ota": ("boot-slot-a", "ble-gatt-ota-ab"),
+               "ota-dle": ("boot-slot-a", "ble-gatt-ota-ab", "ble-gatt-dle"),
+               "peripheral": ("boot-slot-a", "ble-peripheral"),
+               "dual": ("boot-slot-a", "ble-dual-role")},
+    "signed": {"signed-peripheral": ("boot-slot-a", "ble-peripheral-signed"),
+               "signed-dual": ("boot-slot-a", "ble-dual-role-signed")},
+    "dp": {"peripheral": ("peripheral",), "dual": ("dual",)},
+}
+
+
+def report(group, identity, flags, blob, sizes, reference, baseline):
+    chip, runtime, profile = identity
+    mh = group == "mh"
+    if mh:
+        expected = ("sdk-reference",) + (() if profile == "off" else
+                   ("i2c", "spi", "pwm", "adc", "watchdog") if profile == "all" else (profile,))
+    else:
+        expected = RADIO_FLAGS[group][profile]
+    if runtime == "freertos":
+        expected += ("freertos" if mh or group == "dp" else "ble-gatt-freertos",)
+    if tuple(flags) != expected:
+        raise ValueError("report features disagree with matrix")
+    variant = profile if mh else ",".join(flags)
+    name = f"{group}/{runtime}/{variant}"
     limits = (9216, 2560) if mh else (216 * 1024, 40960 if name.startswith("dp/") else 4096)
     check_budget(sizes[:2], reference, limits, (256, 64) if mh else (1024, 128))
     load, static, msp, tasks, diagnostic = sizes
     print(f"| {name} | {load} | {load-baseline[0]:+} | {static} | {static-baseline[1]:+} | "
           f"{msp} | {tasks} | {diagnostic} | {hashlib.sha256(blob).hexdigest()} |")
+    return chip, runtime, profile
 
 
 def radio(group, folder):
     dp = group == "dp"
     profiles = DP if dp else {k: v for k, v in D.items() if k.startswith("signed-") == (group == "signed")}
+    chip = "fr8029dp" if dp else "fr8029d"
+    verify_group(group, [(chip, r, key) for r in ("bare", "freertos") for key in profiles])
+    rows = []
     for rtos, runtime in enumerate(("bare", "freertos")):
         seen = {}
         for profile, references in profiles.items():
@@ -215,7 +246,9 @@ def radio(group, folder):
             sizes = radio_elf(path, profile, rtos, dp)
             seen[profile] = sizes
             base = "ota" if profile.startswith("ota") else profile.replace("dual", "peripheral")
-            report(f"{group}/{runtime}/{','.join(flags)}", path.read_bytes(), sizes, references[rtos], seen[base])
+            rows.append(report(group, (chip, runtime, profile), flags, path.read_bytes(),
+                               sizes, references[rtos], seen[base]))
+    verify_group(group, rows)
 
 
 def peripheral_graph(active, ports):
@@ -251,6 +284,8 @@ def check_ir(ir, ports):
 
 
 def peripherals(work):
+    verify_group("mh", [("mh1902t", r, key) for r in ("bare", "freertos") for key in MH])
+    rows = []
     target = "thumbv7m-none-eabi"
     binary = "mh1902t-reference"
     manifest = ROOT / "devices/firmware/mh1902t-bringup/Cargo.toml"
@@ -280,7 +315,8 @@ def peripherals(work):
             if key == "off":
                 base = sizes
             ref = (flash[rtos], (2384 if rtos else 32) + 8*(key == "all"))
-            report(f"mh/{runtime}/{key}", blob, sizes, ref, base, mh=True)
+            rows.append(report("mh", ("mh1902t", runtime, key), flags, blob, sizes, ref, base))
+    verify_group("mh", rows)
 
 
 def main():
