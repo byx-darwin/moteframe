@@ -1,0 +1,323 @@
+"""Required device outcomes. Keep this inventory independent of live test discovery."""
+from collections import Counter
+import re
+
+
+# Sets shared by multiple feature profiles. The four deferred image cases have
+# their own exact-run gate in guide_cases.py after the ARM fixtures are built.
+ADMISSION = (
+    "a_one_byte_buffer_uses_board_timing_and_abort_discards_progress",
+    "checkpoint_and_erase_boundaries_are_both_required",
+    "incomplete_finish_is_rejected_before_a_permissive_installer_can_accept",
+    "maintenance::a_failed_readback_after_marking_cannot_clear_the_media_fault",
+    "maintenance::a_partial_data_step_suspends_and_aborts_without_losing_the_resume_boundary",
+    "maintenance::a_published_install_from_a_previous_session_blocks_exit",
+    "maintenance::an_unacknowledged_finish_survives_suspend_and_abort_after_publication",
+    "reconnect_requires_the_same_signed_release_and_retains_the_verified_checkpoint",
+    "rejects_unsigned_stale_foreign_and_out_of_range_releases_before_any_mutation",
+    "tiny_target_accepts_a_multi_page_write_once_in_single_page_windows",
+    "two_byte_reads_verify_known_crc_and_digest_and_expose_the_padding",
+    "valid_length_and_crc_do_not_authorize_an_unverified_digest_or_role",
+    "verifies_offline_and_only_opens_the_next_link_after_exact_proof_replay",
+)
+
+AB = (
+    "both_directions_can_resume_and_confirm_or_fall_back",
+    "corrupt_pending_slot_can_be_replaced_after_falling_back",
+    "final_scan_yields_before_the_journal_changes",
+    "finish_can_yield_before_publication_and_restart_after_suspend",
+    "incompatible_slot_and_oversized_manifest_are_rejected_without_erase",
+    "incomplete_or_changed_payload_cannot_publish_a_trial",
+    "interrupted_journal_publication_keeps_booting_confirmed_slot",
+    "pending_begin_yields_and_protects_the_published_trial",
+    "reset_discards_offset_then_full_slot_resumes_and_finishes_once",
+    "short_window_admits_begin_but_data_waits_to_erase",
+)
+
+AB_SIGNED = (
+    "signed_ab_release_binds_the_inactive_slot_and_requires_readback_digest",
+)
+
+PERIPHERAL = (
+    "test_should_propagate_malformed_link_control_through_the_actual_host_runner",
+    "test_should_run_upstream_host_mtu_read_write_subscription_notification_and_disconnect",
+)
+
+HOST = (
+    "both_event_streams_preserve_update_failure_status",
+    "test_should_drop_all_owned_host_lanes_before_reporting_first_completion",
+    "test_should_drop_all_owned_host_lanes_when_pending_aggregate_is_cancelled",
+    "test_should_poll_each_pending_lane_in_upstream_order",
+    "test_should_stop_on_first_ready_lane_and_preserve_its_result",
+)
+
+CENTRAL = (
+    "async_command_observes_controller_state_at_first_poll",
+    "central::active_scan_reports_legacy_payload_and_releases_radio_for_initiation",
+    "central::cancellation_and_radio_failure_end_only_the_outstanding_attempt",
+    "central::central_does_not_answer_as_an_encrypted_or_phy_capable_peripheral",
+    "central::create_checks_scan_window_before_starting_hardware",
+    "central::direct_initiation_applies_validated_request_and_encodes_central",
+    "central::direct_initiation_rejects_unsolicited_wrong_peer_timing_or_role",
+    "central::legacy_connection_complete_keeps_the_peripheral_role",
+    "central::rejects_invalid_scan_interval_before_programming_radio",
+    "central::role_handoff_preserves_the_live_link_if_host_backpressure_blocks_retirement",
+    "central::role_handoff_rejects_wrong_role_and_drains_disconnect_before_reporting_idle",
+    "central::role_handoff_waits_for_scan_stop_and_initiation_cancel_delivery",
+    "central::scan_overflow_and_stop_do_not_leak_old_advertisements_into_a_new_scan",
+    "central::unsupported_radio_and_scan_commands_cannot_report_success",
+    "completes_one_host_packet_after_both_radio_fragments_are_acknowledged",
+    "control_queue_exhaustion_ends_only_the_connection",
+    "crates/ble-controller/src/hci.rs - hci::HciController - compile fail",
+    "feature_and_phy_responses_follow_radio_capabilities",
+    "full_tx_queue_disconnect_and_late_ack_cannot_complete_a_new_write",
+    "local_disconnect_with_full_control_fifo_preserves_inflight_ack",
+    "reset_waits_for_the_first_poll",
+    "sync_and_iso_writes_report_unsupported_on_the_first_poll",
+    "test_should_bound_host_credits_and_process_control_without_host_acl_credit",
+    "test_should_bound_owned_advertising_data_and_static_random_identity",
+    "test_should_deliver_real_hci_connection_acl_and_ack_credit_events",
+    "test_should_keep_bounded_fifo_order_through_full_and_ring_wrap",
+    "test_should_keep_partial_advertising_failure_latched_even_for_disable",
+    "test_should_latch_uncertain_hardware_failure_until_successful_reset",
+    "test_should_preserve_owned_payload_and_set_then_clear_only_the_md_bit",
+    "test_should_reject_invalid_link_payloads_and_keep_empty_continuations_explicit",
+    "test_should_reject_stale_work_and_invalidate_inflight_on_disconnect",
+    "test_should_reject_truncated_known_control_procedures",
+    "test_should_release_cancelled_read_and_reject_invalid_acl_without_ownership_transfer",
+    "test_should_replace_cancelled_reader_waker_without_borrow_during_destructor_reentry",
+    "test_should_replace_cancelled_writer_waker_without_borrow_during_destructor_reentry",
+    "test_should_retry_full_fifo_and_credit_only_matching_air_ack",
+    "test_should_use_real_typed_startup_commands_and_reject_unsupported_before_side_effects",
+    "test_should_validate_standard_parameters_without_chip_register_units",
+    "test_should_wait_for_host_reset_when_rx_future_is_polled_first",
+    "upstream_central_rejects_invalid_reads_before_enabling_notifications",
+    "upstream_central_scans_reconnects_and_receives_notifications_from_the_current_handles",
+)
+
+DUAL = (
+    "upstream_role_handoff_releases_a_late_peripheral_before_central_can_connect_again",
+    "upstream_role_handoff_releases_the_only_host_slot_after_a_late_initiation",
+)
+
+SWITCH = (
+    "incomplete_download_and_unconfirmed_finish_hold_maintenance",
+    "publication_after_exit_request_cannot_start_a_central_session",
+    "role_exit_reconciles_a_suspended_download_and_the_durable_install_record",
+    "waits_for_hci_to_drain_in_both_directions",
+)
+
+BOOT = (
+    "boot_journal::tests::a_persisted_attempt_falls_back_until_the_running_trial_confirms",
+    "boot_journal::tests::append_requires_the_current_state_and_generation",
+    "boot_journal::tests::dirty_initial_flash_remains_untouched",
+    "boot_journal::tests::initializes_empty_flash_and_alternates_sectors",
+    "boot_journal::tests::interrupted_writes_preserve_the_latest_committed_peer",
+    "boot_journal::tests::latest_generation_orders_across_wraparound",
+    "boot_journal::tests::read_error_during_preflight_blocks_the_update",
+    "boot_journal::tests::read_fault_cannot_be_treated_as_an_invalid_copy",
+    "boot_journal::tests::rejects_conflicting_generations_without_writing",
+    "boot_journal::tests::rejects_corrupted_generation_or_image_digest_even_with_commit_tag",
+    "boot_policy::tests::checks_initial_stack_and_slot_specific_thumb_reset",
+    "boot_policy::tests::confirmed_trial_remains_selected_after_reset_and_can_stage_the_other_slot",
+    "boot_policy::tests::empty_erased_or_partial_record_never_selects_a_slot",
+    "boot_policy::tests::pending_trial_requires_a_durable_attempt",
+    "boot_policy::tests::persisted_bytes_are_canonical_little_endian",
+    "boot_policy::tests::physical_slots_bound_images_without_overlapping_configuration",
+    "boot_policy::tests::rejects_same_slot_and_malformed_records",
+    "boot_policy::tests::reset_after_attempt_selects_confirmed_image",
+    "boot_policy::tests::verifies_digest_over_exact_image_and_rejects_wrong_link_address",
+    "gatt_runner::maintenance::tests::host_admission_does_not_complete_an_att_response",
+    "gatt_runner::maintenance::tests::link::ota_reply_loss_resumes_and_local_stop_waits_for_real_disconnect",
+    "gatt_runner::maintenance::tests::link::peripheral_runner_advertises_again_after_losing_an_ota_reply",
+    "gatt_runner::maintenance::tests::lost_receipt_unblocks_a_pending_host_send",
+    "gatt_runner::maintenance::tests::stopping_wins_before_dequeueing_a_ready_write",
+)
+
+RUNNER = (
+    "a_fresh_receiver_requires_idle_nor_and_the_durable_boot_record",
+    "actual_slot_receiver_resumes_and_blocks_central_until_reboot",
+    "echo_client_rediscovers_handles_after_an_ota_role_handoff",
+    "the_same_runner_restarts_central_only_after_maintenance_can_exit",
+    "wrong_read_after_ota_handoff_counts_only_as_a_failed_round",
+)
+
+RUNNER_SIGNED = (
+    "signed_ota_drains_the_offer_reply_and_replays_the_proof_after_reconnect",
+)
+
+TRACE = (
+    "ota_roles::ab::admission_counters_distinguish_policy_failures_from_bad_signatures",
+    "ota_roles::ab::write_trace_preserves_the_swd_counter_layout",
+)
+
+RADIO = (
+    "board_offers_full_length_only_when_enabled_and_keeps_rx_queue_compact",
+    "board_offers_two_m_unless_explicitly_fixed_to_one_m",
+    "connect_request_diagnostics_distinguish_hardware_and_decoder_rejections",
+    "gatt_board_radio::tests::a_valid_retry_in_the_same_event_does_not_move_the_next_receive_window",
+    "gatt_board_radio::tests::full_rx_ring_and_single_tx_descriptor_preserve_every_byte_until_consumed",
+    "gatt_board_radio::tests::late_unsubmitted_slots_advance_csa1_across_counter_and_channel_wrap",
+    "gatt_board_radio::tests::length_deadline_surfaces_invalid_ready_descriptor_offset",
+    "gatt_board_radio::tests::length_response_clock_follows_the_first_ready_rx_after_commit",
+    "gatt_board_radio::tests::notify_completion_follows_the_final_fragment",
+    "gatt_board_radio::tests::queued_rx_uses_the_phy_of_its_receive_event",
+    "gatt_board_radio::tests::repeated_data_can_track_the_anchor_but_is_never_delivered_twice",
+    "gatt_board_radio::tests::supervision_timeout_retires_held_descriptors_before_new_session",
+    "gatt_runner::maintenance::tests::link::ota_data_follows_the_att_mtu_of_each_connection",
+    "reset_recovers_the_radio_after_an_advertising_slot_never_completes",
+)
+
+CHIP = (
+    "additional_ports_and_shared_gpio",
+    "bad_clock_never_touches_pins",
+    "bounded_uart_no_implicit_retry",
+    "every_route_matches_signal_order_and_alt",
+    "exact_systick_divider_and_24_bit_limit",
+    "failed_readback_stops_initialization",
+    "gpio_preserves_neighbors",
+    "numbered_pads_are_package_specific",
+    "ordered_route_pairs_preserve_resources_on_rejection",
+    "pwm_cannot_be_claimed_twice_on_different_pads",
+    "pwm_conflict_keeps_the_channel_and_releases_the_alternate_pad",
+    "reject_conflicts_without_leaking_partial_claims",
+    "sdk_clock_gates_mux_and_divisor",
+)
+
+OPTIONS = (
+    "adc_saturation_and_fifo_fault",
+    "adc_trims_and_stops_on_timeout",
+    "bad_reload_does_not_arm_or_feed",
+    "i2c_abort_is_not_success_and_never_retried",
+    "i2c_restart_stop_and_lengths",
+    "i2c_timeout_requires_released_lines",
+    "last_stop_between_status_and_flags_resamples_fifo",
+    "maximum_write_has_one_stop",
+    "nack_wins_over_failed_disable",
+    "premature_stop_must_preempt_ready_fifo",
+    "pwm_does_not_reset_heartbeat",
+    "pwm_one_tick_phases_are_zero_encoded",
+    "spi_errors_keep_first_failure_and_poison",
+    "spi_stuck_busy_releases_cs_and_poison",
+    "spi_transaction_owns_cs_until_flush",
+    "tx_error_in_ready_status_is_terminal",
+    "watchdog_never_reconfigures_running_device",
+)
+
+FAULTS = (
+    "__main__.ModelFaults.test_hardfault_is_not_bad_data",
+    "__main__.ModelFaults.test_kernel",
+    "__main__.ModelFaults.test_kernel_preserved_timestamp",
+    "__main__.ModelFaults.test_late_wake",
+    "__main__.ModelFaults.test_msp",
+    "__main__.ModelFaults.test_optional_faults",
+    "__main__.ModelFaults.test_reference_boot_reservation",
+    "__main__.ModelFaults.test_reference_bss",
+    "__main__.ModelFaults.test_reference_faults",
+    "__main__.ModelFaults.test_reference_rtos_clock",
+    "__main__.ModelFaults.test_reference_stopped",
+    "__main__.ModelFaults.test_rtos_clock",
+    "__main__.ModelFaults.test_shadow_headers",
+    "__main__.ModelFaults.test_skipped_bss",
+    "__main__.ModelFaults.test_slow_clock",
+    "__main__.ModelFaults.test_task_stack",
+    "__main__.ModelFaults.test_wrong_timer_vector",
+)
+
+RECOVERY = (
+    "test_gatt_notify_trial.NotifyTrialTests.test_ble_stack_guard_rejects_only_margins_below_the_minimum",
+    "test_gatt_notify_trial.NotifyTrialTests.test_reports_event_wake_counters_only_for_the_event_image",
+    "test_gatt_notify_trial.NotifyTrialTests.test_uses_the_notification_ack_even_if_advertising_was_not_sampled",
+    "test_gatt_notify_trial.NotifyTrialTests.test_waits_for_fresh_tx_on_the_reconnected_session",
+    "test_gatt_notify_trial.StackReportTests.test_matched_elf_watermark_and_ble_guard",
+    "test_pack_probe.BootV2PackageTests.test_full_b_fixture_pins_b_vector_and_rejects_a",
+    "test_pack_probe.BootV2PackageTests.test_full_fixture_preserves_a_and_excludes_b",
+    "test_pack_probe.BootV2PackageTests.test_packages_confirmed_and_trial_images_without_touching_retained_regions",
+    "test_pack_probe.BootV2PackageTests.test_refuses_an_application_linked_for_the_other_slot",
+    "test_pack_probe.PackageTests.test_header_binds_same_probe_to_full_backup",
+    "test_pack_probe.PackageTests.test_includes_contiguous_flash_backed_ram_initializers",
+    "test_pack_probe.PackageTests.test_packages_two_sectors_and_restores_full_original",
+    "test_pack_probe.PackageTests.test_rejects_corrupt_header_or_stock_payload",
+    "test_pack_probe.PackageTests.test_rejects_extra_ram_load",
+    "test_pack_probe.PackageTests.test_rejects_non_empty_ota_sector_and_incompatible_header",
+    "test_pack_probe.PackageTests.test_rejects_wrong_load_address_truncated_segment_or_invalid_vectors",
+)
+
+IMAGES = ("built_images_upgrade_in_both_directions", "built_role_images_update_and_roll_back_in_each_slot")
+SIGNED_IMAGES = IMAGES + ("release_packager_matches_device_layout_for_all_roles_and_slots",
+                          "signed_role_images_resume_and_roll_back_in_each_slot")
+FLASH = ("Flash ranges, application-before-header order and rollback passed.",
+         "Interrupted restore, idempotence and preflight guards passed.",
+         "34 NOR interruptions recovered and 3 damaged inputs rejected.")
+REPLAY = ("", ",resources,logging,diagnostics", ",i2c,spi,pwm,watchdog,adc,resources,logging,diagnostics",
+          ",i2c", ",spi", ",pwm", ",watchdog", ",adc", ",i2c,spi,pwm,watchdog,adc")
+
+
+def exact(actual, expected):
+    seen, required = Counter(actual), Counter(expected)
+    if not required or seen != required:
+        raise ValueError(f"device outcomes differ: missing {list(required-seen)}, unexpected {list(seen-required)}")
+
+
+def rust(output, cases, deferred=()):
+    # Rustdoc line numbers move as documentation changes.
+    passed = re.findall(r"^test (.+?) \.\.\. ok$", output, re.M)
+    ignored = re.findall(r"^test (.+?) \.\.\. ignored(?:, .*)?$", output, re.M)
+    exact((re.sub(r" \(line [0-9]+\)", "", case) for case in passed), cases)
+    if Counter(ignored) != Counter(deferred):
+        raise ValueError("unexpected set of deferred ARM tests")
+    passed_count = ignored_count = 0
+    for summary in re.findall(r"^test result: (.*)$", output, re.M):
+        counts = re.fullmatch(r"ok\. (\d+) passed; 0 failed; (\d+) ignored; 0 measured; 0 filtered out;(?: .*)?", summary)
+        if not counts:
+            raise ValueError("failed, filtered or malformed Rust test summary")
+        passed_count += int(counts[1])
+        ignored_count += int(counts[2])
+    if (passed_count, ignored_count) != (len(cases), len(deferred)):
+        raise ValueError("incomplete Rust test summary")
+
+
+def python_suite(output, cases):
+    passed = re.findall(r"^(test_\w+) \(([\w.]+)\) \.\.\. ok$", output, re.M)
+    exact((case for name, case in passed if case.endswith("."+name)), cases)
+    if (len(passed) != len(cases) or re.findall(r"^Ran (\d+) tests? in ", output, re.M) != [str(len(cases))]
+            or not output.rstrip().endswith("\nOK")):
+        raise ValueError("incomplete or skipped Python tests")
+
+
+def qemu(output):
+    starts = []
+    profiles = []
+    lines = output.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("PASS "):
+            runtime = line.split()[1]
+            if line == f"PASS {runtime} 3, corrupted startup data rejected":
+                starts.append(runtime)
+            elif (i and line == f"PASS {runtime} reference handoff, IRQ9, three beats and bad init rejection"
+                  and lines[i-1].startswith("sdk-replay") and f" {runtime} mh1902t-replay: " in lines[i-1]):
+                profiles.append((runtime, lines[i-1].split()[0]))
+            else:
+                raise ValueError("invalid QEMU result")
+    exact(starts, ("bare", "freertos"))
+    exact(profiles, ((r, "sdk-replay"+opts) for r in ("bare", "freertos") for opts in REPLAY))
+
+
+def flash(output):
+    exact(output.splitlines(), FLASH)
+
+
+# One entry per command, in DEVICE_GROUPS order. Only build and lint commands
+# have no test output. Never infer the expected test list from current output.
+CHECKS = {
+    "admission": ((rust, ADMISSION), None, None, (rust, AB + AB_SIGNED, SIGNED_IMAGES)),
+    "roles": ((rust, HOST + PERIPHERAL), (rust, HOST + CENTRAL), None,
+              (rust, HOST + CENTRAL + PERIPHERAL + DUAL), None),
+    "handoff": ((rust, SWITCH + AB, IMAGES), None, (rust, BOOT + RUNNER),
+                (rust, RUNNER + RUNNER_SIGNED), (rust, RUNNER + RUNNER_SIGNED),
+                (rust, BOOT + RUNNER + RUNNER_SIGNED + TRACE),
+                (rust, BOOT + AB + AB_SIGNED, SIGNED_IMAGES), (rust, BOOT + RADIO), None, None, None),
+    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + OPTIONS), None, None, None, None,
+                (qemu,), (python_suite, FAULTS)),
+    "recovery": ((flash,), (python_suite, RECOVERY)),
+}

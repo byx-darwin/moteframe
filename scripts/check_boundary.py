@@ -95,7 +95,7 @@ ROOT_FILES = {
     "docs/ui-configuration-review-r02.md", "docs/ui-configuration-implementation.md", "docs/ui-configuration.md", "docs/plans/2026-11-02-ui-configuration.md",
 }
 SCRIPTS = {
-    "scripts/assurance.py", "scripts/tests/test_assurance.py",
+    "scripts/assurance.py", "scripts/device_evidence.py", "scripts/probes/flash-evidence.tcl", "scripts/tests/test_assurance.py",
     "scripts/probes/joint-example.json", "scripts/probes/consumer.rs",
     "scripts/acceptance.py", "scripts/sdk_probe.py", "scripts/tests/test_acceptance.py",
     "scripts/probes/ffi.c", "scripts/probes/ffi.rs", "scripts/probes/power-example.json",

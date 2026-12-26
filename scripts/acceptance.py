@@ -1,5 +1,6 @@
 """Independent reference coverage and opt-in downstream byte budgets."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -94,10 +95,13 @@ def product(policy, measurements):
                 raise ValueError(f"{name} outside reviewed budget")
 
 
-def load(path):
+def load(path, *, expected_sha256=None):
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 1048576:
         raise ValueError("expected bounded regular input")
-    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+    blob = path.read_bytes()
+    if expected_sha256 is not None and hashlib.sha256(blob).hexdigest() != expected_sha256:
+        raise ValueError("budget digest differs from reviewed index")
+    return json.loads(blob, object_pairs_hook=unique)
 
 
 def main():

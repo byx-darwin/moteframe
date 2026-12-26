@@ -135,13 +135,19 @@ HEADERS = (
 )
 FLAGS = ("-target", "thumbv7m-none-eabi", "-ffreestanding", "-std=c11",
          "-fsyntax-only", "-Werror", "-x", "c")
-UART_PROBE = b"""
+UART_PROBE = rb"""
 #include "mhscpu_uart.h"
-_Static_assert(sizeof(((UART_TypeDef *)0)->LCR) == 4, "line width");
-_Static_assert(sizeof(((UART_TypeDef *)0)->LSR) == 4, "status width");
 _Static_assert(UART0_BASE == 0x40016000u, "base");
-_Static_assert(__builtin_offsetof(UART_TypeDef, LCR) == 12, "line");
-_Static_assert(__builtin_offsetof(UART_TypeDef, LSR) == 20, "status");
+#define UART_REG(member, offset) _Static_assert(\
+    __builtin_offsetof(UART_TypeDef, member) == offset && \
+    sizeof(((UART_TypeDef *)0)->member) == 4, #member)
+UART_REG(OFFSET_0.RBR, 0);
+UART_REG(OFFSET_0.THR, 0);
+UART_REG(OFFSET_0.DLL, 0);
+UART_REG(OFFSET_4.DLH, 4);
+UART_REG(OFFSET_4.IER, 4);
+UART_REG(LCR, 12);
+UART_REG(LSR, 20);
 _Static_assert(_Generic(&UART_SendData, void (*)(UART_TypeDef *, uint8_t): 1, default: 0), "tx");
 _Static_assert(_Generic(&UART_ReceiveData, uint8_t (*)(UART_TypeDef *): 1, default: 0), "rx");
 """

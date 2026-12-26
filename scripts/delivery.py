@@ -108,9 +108,14 @@ def selection(profile):
 
 
 def artifact_fields(item):
-    fields = {"product_revision", "source", "runtime", "elf_sha256", "flash", "static_ram", "msp", "tasks"}
+    fields = {"product_revision", "source", "runtime", "chip", "board", "budget_sha256",
+              "elf_sha256", "flash", "static_ram", "msp", "tasks"}
     if not isinstance(item, dict) or item.get("runtime") not in ("bare", "freertos"):
         raise ValueError("invalid product runtime")
+    label(item.get("board"))
+    label(item.get("chip"))
+    if not re.fullmatch("[0-9a-f]{64}", label(item.get("budget_sha256"))):
+        raise ValueError("invalid product budget digest")
     if item["runtime"] == "freertos":
         fields.add("task_symbols")
         names = item.get("task_symbols")
@@ -194,7 +199,7 @@ def product_limits(record, policy):
     if not isinstance(policy, dict) or set(policy) != {name} or not isinstance(policy[name], dict):
         raise ValueError("product profile mismatch")
     limits = policy[name].copy()
-    expected = dict(target=record["profile"]["target"], source=item["source"],
+    expected = dict(**record["profile"], chip=item["chip"], board=item["board"], source=item["source"],
                     runtime=item["runtime"], task_symbols=item.get("task_symbols", []))
     if limits.pop("inventory", None) != expected:
         raise ValueError("missing or different product inventory")
@@ -218,7 +223,8 @@ def check_artifact(record, elf, budget):
         raise ValueError("unsupported product layout or missing ELF reader") from None
     if any(item[key] != value for key, value in measured.items()):
         raise ValueError("product metrics disagree with ELF")
-    product(product_limits(record, load(budget)), {record["bin"]: measured})
+    policy = load(budget, expected_sha256=item["budget_sha256"])
+    product(product_limits(record, policy), {record["bin"]: measured})
 
 
 def validate_record(record, today=None, rules=None):

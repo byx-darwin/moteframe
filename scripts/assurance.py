@@ -7,6 +7,11 @@ import subprocess
 import sys
 import tempfile
 
+if __package__:
+    from . import device_evidence
+else:
+    import device_evidence
+
 ROOT = Path(__file__).resolve().parents[1]
 PORTABLE = {"moteframe-" + name for name in ("assets", "ble", "core", "display", "i2c", "input", "storage", "ui")}
 RANK = {"crates": 0, "chips": 1, "boards": 2}
@@ -239,10 +244,33 @@ DEVICE_GROUPS = {
         "python3 -B devices/firmware/mh1902t-bringup/check_faults.py -v",
     )),
     "recovery": ("devices/firmware/fr8029d-bringup/tools", (
-        "tclsh test_flash_trial.tcl",
-        "python3 -m unittest discover",
+        "tclsh ../../../../scripts/probes/flash-evidence.tcl",
+        "python3 -m unittest discover -v",
     )),
 }
+
+
+def run_device_command(command, directory, env, check):
+    if check is None and not command.startswith(("cargo clippy ", "cargo check ", "cargo fmt ")):
+        raise ValueError("missing outcome check")
+    # unittest writes results to stderr. Keep unrelated diagnostics on the
+    # original stream, and always replay the captured stream on failures.
+    channel = "stderr" if check and check[0] is device_evidence.python_suite else "stdout"
+    capture = {channel: subprocess.PIPE} if check else {}
+    args = command.split()
+    if args[0] == "python3":
+        args[0] = sys.executable
+    try:
+        result = subprocess.run(args, cwd=ROOT / directory, check=True, env=env,
+                                text=True, **capture)
+    except subprocess.CalledProcessError as exc:
+        print(getattr(exc, channel) or "", end="", file=getattr(sys, channel))
+        raise
+    if check:
+        output = getattr(result, channel)
+        print(output, end="", file=getattr(sys, channel))
+        verify, *args = check
+        verify(output, *args)
 
 
 def device_group(name):
@@ -250,15 +278,16 @@ def device_group(name):
     directory, commands = DEVICE_GROUPS[name]
     if not commands:
         raise ValueError("empty device group")
-    for command in commands:
+    for command, check in zip(commands, device_evidence.CHECKS[name], strict=True):
         env = os.environ.copy()
+        env["NO_COLOR"] = "1"
         env.pop("GITHUB_OUTPUT", None)
         if name == "mh1902t":
             env.setdefault("FREERTOS_KERNEL_DIR", str(ROOT / "devices/target/fr8029d-freertos/kernel"))
         if name == "handoff" and "ble-dual-role-runner,ota-release-auth,ble-gatt-dle" in command:
             env["TROUBLE_HOST_L2CAP_RX_QUEUE_SIZE"] = "8"
         print(command, flush=True)
-        subprocess.run(command.split(), cwd=ROOT / directory, check=True, env=env)
+        run_device_command(command, directory, env, check)
     receipt("checked")
 
 
@@ -341,11 +370,32 @@ def variable(key):
     return "MF_" + key.replace(".", "_").upper()
 
 
+def run_link():
+    """Only associate a CI run with the checkout actually being verified."""
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    sha = os.environ.get("GITHUB_SHA", "")
+    run = os.environ.get("GITHUB_RUN_ID", "")
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    if (not re.fullmatch(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+", repo)
+            or not re.fullmatch("[0-9a-f]{40}", sha)
+            or not all(re.fullmatch("[1-9][0-9]*", s) for s in (run, attempt))
+            or subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip() != sha):
+        raise ValueError("invalid CI run or mismatched checkout")
+    url = f"https://github.com/{repo}"
+    return f"[{sha}]({url}/commit/{sha}) · [run {run}, attempt {attempt}]({url}/actions/runs/{run}/attempts/{attempt})"
+
+
 def receipts(job, args):
     expected = [f"{key}={value}" for key, _, value in fields(job)]
-    if "GITHUB_STEP_SUMMARY" in os.environ:
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    link = run_link() if os.environ.get("GITHUB_ACTIONS") == "true" else None
+    if link and not summary_path:
+        raise ValueError("missing CI summary destination")
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as stream:
             print(f"### {job} execution", file=stream)
+            if link:
+                print(link, file=stream)
             for item in expected:
                 print("- " + item.split("=")[0], "passed" if args.count(item) == 1 else "missing or failed",
                       file=stream)

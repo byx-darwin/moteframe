@@ -17,6 +17,8 @@ Tak = "Tak"
 Periphreal = "Periphreal"
 
 [default.extend-identifiers]
+# UART Transmit Holding Register in the MH1902T ABI.
+THR = "THR"
 UI_BLOOD_OXYGEN_PECENT_11x10 = "UI_BLOOD_OXYGEN_PECENT_11x10"
 
 [type.arm-assembly]

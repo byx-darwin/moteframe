@@ -1,12 +1,38 @@
 """Counterexamples for delivery checks. No physical devices or external inputs."""
 import copy
 import json
+import sys
 from pathlib import Path
 import unittest
 
-from scripts import contract_review, delivery
+from scripts import contract_review, delivery, device_evidence as evidence
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def outcomes(check):
+    """Simulate the child process streams, including stderr for unittest."""
+    from subprocess import CompletedProcess
+    out = err = ""
+    if check and check[0] is evidence.rust:
+        _, cases, *deferred = check
+        ignored = deferred[0] if deferred else ()
+        out = "".join(f"test {name} ... ok\n" for name in cases)
+        out += "".join(f"test {name} ... ignored, requires ARM\n" for name in ignored)
+        out += f"test result: ok. {len(cases)} passed; 0 failed; {len(ignored)} ignored; 0 measured; 0 filtered out;\n"
+    elif check and check[0] is evidence.python_suite:
+        cases = check[1]
+        err = "".join(f"{case.split('.')[-1]} ({case}) ... ok\n" for case in cases)
+        err += f"Ran {len(cases)} tests in 0.123s\n\nOK\n"
+    elif check == (evidence.qemu,):
+        for runtime in ("bare", "freertos"):
+            out += f"PASS {runtime} 3, corrupted startup data rejected\n"
+            for options in evidence.REPLAY:
+                out += f"sdk-replay{options} {runtime} mh1902t-replay: load=1234 B\n"
+                out += f"PASS {runtime} reference handoff, IRQ9, three beats and bad init rejection\n"
+    elif check == (evidence.flash,):
+        out = "\n".join(evidence.FLASH)
+    return CompletedProcess([], 0, out, err)
 
 
 class Assurance(unittest.TestCase):
@@ -325,10 +351,12 @@ class Assurance(unittest.TestCase):
         old = dict(revision="a"*40, lock_sha256="c"*64, bin="demo", rules=rules,
                    profile=dict(target="thumbv7m-none-eabi", features=[], framework={"moteframe-core": []}),
                    artifact=dict(product_revision="d"*40, source="src/main.rs", runtime="bare",
+                                 chip="demo", board="evb", budget_sha256="0"*64,
                                  elf_sha256="b"*64, flash=256, static_ram=16, msp=128, tasks=0))
         delivery.validate_record(old)
         for field, value in (("product_revision", "e"*40), ("source", "src/other.rs"),
-                             ("elf_sha256", "f"*64), ("flash", 255)):
+                             ("elf_sha256", "f"*64), ("flash", 255), ("budget_sha256", "e"*64),
+                             ("board", "rev2"), ("chip", "other")):
             new = copy.deepcopy(old)
             new["artifact"][field] = value
             with self.assertRaisesRegex(ValueError, "refresh"):
@@ -349,13 +377,24 @@ class Assurance(unittest.TestCase):
             path.write_bytes(b"first")
             metrics = dict(flash=200, static_ram=10, msp=20, tasks=0)
             row = dict(metrics, elf_sha256=delivery.digest(path.read_bytes()))
-            record = dict(bin="app", artifact=dict(row, runtime="bare", source="src/main.rs"),
-                          profile=dict(target="thumbv7m-none-eabi"))
+            record = dict(bin="app", artifact=dict(row, runtime="bare", source="src/main.rs",
+                                                   board="evb", chip="demo"),
+                          profile=dict(target="thumbv7m-none-eabi", features=[], framework={"core": []}))
             budget = path.with_suffix(".json")
             budget.write_text(json.dumps(dict(app=dict(limit=metrics, baseline=metrics,
-                inventory=dict(runtime="bare", source="src/main.rs", task_symbols=[], target="thumbv7m-none-eabi"),
+                inventory=dict(runtime="bare", source="src/main.rs", task_symbols=[], chip="demo",
+                               board="evb", **record["profile"]),
                 growth=dict.fromkeys(metrics, 0), minimum=dict(msp=20, tasks=0)))))
+            record["artifact"]["budget_sha256"] = delivery.digest(budget.read_bytes())
             with patch.object(delivery, "linked_bytes", return_value=row):
+                delivery.check_artifact(record, path, budget)
+                changed = json.loads(budget.read_bytes())
+                changed["app"]["limit"]["flash"] += 1
+                original = budget.read_bytes()
+                budget.write_text(json.dumps(changed))
+                with self.assertRaisesRegex(ValueError, "digest"):
+                    delivery.check_artifact(record, path, budget)
+                budget.write_bytes(original)
                 delivery.check_artifact(record, path, budget)
                 record["artifact"]["flash"] -= 1
                 with self.assertRaisesRegex(ValueError, "metrics"):
@@ -449,8 +488,10 @@ class Assurance(unittest.TestCase):
     def test_private_budget_inventory(self):
         inventory = dict(runtime="freertos", task_symbols=["heartbeat", "idle"],
                          source="src/main.rs", target="thumbv7m-none-eabi")
-        record = dict(bin="app", profile=dict(target=inventory["target"]),
-                      artifact={k: v for k, v in inventory.items() if k != "target"})
+        profile = dict(target=inventory["target"], features=["full"], framework={"core": ["log"]})
+        inventory.update(board="evb", chip="demo", **profile)
+        record = dict(bin="app", profile=profile,
+                      artifact={k: v for k, v in inventory.items() if k not in profile})
         for changes in (dict(runtime="bare", task_symbols=[]), dict(task_symbols=["idle"]),
                         dict(task_symbols=["idle", "unrelated"]), dict(target="thumbv8m.main-none-eabi"),
                         dict(source="src/other.rs"), {}, dict(runtime="bare")):
@@ -462,6 +503,12 @@ class Assurance(unittest.TestCase):
         policy = {"app": {"inventory": inventory, "limit": 123}}
         self.assertEqual(delivery.product_limits(record, policy), {"app": {"limit": 123}})
         self.assertIn("inventory", policy["app"])
+        for key, value in (("board", "other"), ("chip", "other"), ("features", []), ("framework", {"core": []})):
+            bad = copy.deepcopy(policy)
+            bad["app"]["inventory"][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                delivery.product_limits(record, bad)
+
 
     def test_required_device_groups(self):
         from scripts.assurance import workflow, fields
@@ -484,11 +531,14 @@ class Assurance(unittest.TestCase):
         for name, count in {"admission": 4, "roles": 5, "handoff": 11, "mh1902t": 10, "recovery": 2}.items():
             with self.subTest(group=name), patch.object(assurance, "receipt") as emit, \
                     patch.object(assurance.subprocess, "run") as run, patch("builtins.print"):
-                run.side_effect = [None]*(count-1)+[subprocess.CalledProcessError(1, "failed")]
+                valid = list(map(outcomes, evidence.CHECKS[name]))
+                self.assertEqual(len(valid), count)
+                run.side_effect = valid[:-1]+[subprocess.CalledProcessError(1, "failed")]
                 with self.assertRaises(subprocess.CalledProcessError):
                     assurance.device_group(name)
                 emit.assert_not_called()
                 run.reset_mock(side_effect=True)
+                run.side_effect = valid
                 assurance.device_group(name)
                 self.assertEqual(run.call_count, count)
                 self.assertTrue(all(c.kwargs["check"] for c in run.call_args_list))
@@ -565,12 +615,31 @@ class Assurance(unittest.TestCase):
         header = b"""
         #define UART0_BASE 0x40016000u
         typedef unsigned char uint8_t;
-        typedef struct { unsigned reserved[3], LCR, pad, LSR; } UART_TypeDef;
+        typedef struct {
+            union { unsigned RBR, THR, DLL; } OFFSET_0;
+            union { unsigned DLH, IER; } OFFSET_4;
+            unsigned reserved, LCR, pad, LSR;
+        } UART_TypeDef;
         void UART_SendData(UART_TypeDef *, uint8_t);
         uint8_t UART_ReceiveData(UART_TypeDef *);
         """
         compile_headers({"mhscpu_uart.h": header})
-        for old, new in ((b"0x40016000", b"0x40016004"), (b"reserved[3]", b"reserved[2]"),
+        for alias in (b"RBR", b"THR", b"DLL", b"DLH", b"IER"):
+            fields = header.replace(b"unsigned RBR, THR, DLL;", b"unsigned RBR; unsigned THR; unsigned DLL;")
+            fields = fields.replace(b"unsigned DLH, IER;", b"unsigned DLH; unsigned IER;")
+            narrow = fields.replace(b"unsigned "+alias+b";", b"unsigned short "+alias+b";")
+            with self.subTest(alias=alias, mutation="width"), self.assertRaises(ValueError):
+                compile_headers({"mhscpu_uart.h": narrow})
+        # Change one expected offset at a time, preserving valid field widths.
+        from scripts import sdk_probe
+        from unittest.mock import patch
+        for member, offset in (("OFFSET_0.RBR", 0), ("OFFSET_0.THR", 0), ("OFFSET_0.DLL", 0),
+                               ("OFFSET_4.DLH", 4), ("OFFSET_4.IER", 4), ("LCR", 12), ("LSR", 20)):
+            wrong = sdk_probe.UART_PROBE.replace(f"UART_REG({member}, {offset})".encode(),
+                                                 f"UART_REG({member}, {offset+4})".encode())
+            with self.subTest(member=member), patch.object(sdk_probe, "UART_PROBE", wrong), self.assertRaises(ValueError):
+                compile_headers({"mhscpu_uart.h": header})
+        for old, new in ((b"0x40016000", b"0x40016004"), (b"reserved,", b"reserved[2],"),
                          (b", LCR,", b"; unsigned short LCR, fill; unsigned"),
                          (b", LSR;", b"; unsigned short LSR;"),
                          (b"uint8_t UART_ReceiveData", b"unsigned UART_ReceiveData"),
@@ -599,20 +668,168 @@ class Assurance(unittest.TestCase):
                               "--all-features --all-targets", "--all-features --target thumbv7m-none-eabi",
                               "mh1902t-chip --all-targets", "mh1902t-chip --target thumbv7m-none-eabi",
                               "mh1902t-bringup/check.py", "mh1902t-bringup/check_faults.py -v"]),
-            "recovery": (fw+"/tools", ["tclsh test_flash_trial.tcl", "python3 -m unittest discover"]),
+            "recovery": (fw+"/tools", ["tclsh ../../../../scripts/probes/flash-evidence.tcl", "unittest discover -v"]),
         }
         self.assertEqual(expected.keys(), assurance.DEVICE_GROUPS.keys())
         for name, (folder, anchors) in expected.items():
             with patch.dict(os.environ, {}, clear=True), patch.object(assurance.subprocess, "run") as run, \
                     patch("builtins.print"):
+                run.side_effect = map(outcomes, evidence.CHECKS[name])
                 assurance.device_group(name)
                 commands = [" ".join(call.args[0]) for call in run.call_args_list]
                 self.assertEqual(len(set(commands)), len(anchors))
                 for call, command, anchor in zip(run.call_args_list, commands, anchors, strict=True):
                     self.assertIn(anchor, command)
+                    if "unittest" in anchor or anchor.endswith((".py", ".py -v")):
+                        self.assertEqual(call.args[0][0], sys.executable)
                     self.assertEqual(call.kwargs["cwd"], ROOT / folder)
                     env = call.kwargs["env"]
                     if name == "mh1902t":
                         self.assertEqual(env["FREERTOS_KERNEL_DIR"], str(ROOT / "devices/target/fr8029d-freertos/kernel"))
                     self.assertEqual(env.get("TROUBLE_HOST_L2CAP_RX_QUEUE_SIZE"),
                                      "8" if anchor == "ble-gatt-dle --test dual_runner" else None)
+
+    def test_empty_success_cannot_sign_device_receipt(self):
+        import subprocess
+        from scripts import assurance
+        from unittest.mock import patch
+        for group in assurance.DEVICE_GROUPS:
+            empty = subprocess.CompletedProcess([], 0, "", "Ran 0 tests in 0.000s\n\nOK\n")
+            with self.subTest(group=group), patch.object(assurance, "receipt") as emit, \
+                    patch.object(assurance.subprocess, "run", return_value=empty), patch("builtins.print"):
+                with self.assertRaises(ValueError):
+                    assurance.device_group(group)
+                emit.assert_not_called()
+
+    def test_ci_summary_links_only_matching_revision(self):
+        import os
+        import tempfile
+        from scripts import assurance
+        from unittest.mock import patch
+        job = "device-regression"
+        args = [f"{key}={status}" for key, _, status in assurance.fields(job)]
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "summary"
+            env = dict(GITHUB_STEP_SUMMARY=str(path), GITHUB_ACTIONS="true",
+                       GITHUB_REPOSITORY="byx-darwin/moteframe", GITHUB_SHA="a"*40,
+                       GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2")
+            with patch.dict(os.environ, env, clear=True), patch.object(assurance.subprocess, "check_output",
+                                                                      return_value="a"*40+"\n"):
+                assurance.receipts(job, args)
+                self.assertIn("https://github.com/byx-darwin/moteframe/actions/runs/123/attempts/2", path.read_text())
+                self.assertIn("a"*40, path.read_text())
+                for key, value in (("GITHUB_SHA", "b"*40), ("GITHUB_RUN_ID", "x"),
+                                   ("GITHUB_RUN_ATTEMPT", "0"), ("GITHUB_REPOSITORY", "bad/path)"), ("GITHUB_STEP_SUMMARY", "")):
+                    with patch.dict(os.environ, {key: value}), self.assertRaises(ValueError):
+                        assurance.receipts(job, args)
+                del os.environ["GITHUB_STEP_SUMMARY"]
+                with self.assertRaises(ValueError):
+                    assurance.receipts(job, args)
+
+    def test_device_outcomes_cannot_be_substituted(self):
+        from scripts import assurance
+        from unittest.mock import patch
+        self.assertEqual((len(evidence.FAULTS), len(evidence.RECOVERY), len(evidence.REPLAY)), (17, 16, 9))
+        self.assertEqual(evidence.CHECKS.keys(), assurance.DEVICE_GROUPS.keys())
+        for name, checks in evidence.CHECKS.items():
+            results = list(map(outcomes, checks))
+            for i, check in enumerate(checks):
+                if not check:
+                    continue
+                channel = "stderr" if check[0] is evidence.python_suite else "stdout"
+                text = getattr(results[i], channel)
+                first, rest = text.split("\n", 1)
+                variants = ["", rest, first+"\n"+text, "other\n"+rest]
+                if check[0] is evidence.python_suite:
+                    variants += [text.replace("... ok", "... skipped 'test'", 1), text.replace("OK", "OK (skipped=1)"),
+                                 text.replace(check[1][0], "wrong.Class."+check[1][0].split(".")[-1])]
+                if check[0] is evidence.rust:
+                    variants += [text+"test result: FAILED. 1 failed\n",
+                                 text+"test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out;\n",
+                                 text.replace("... ok", "... ignored", 1), text.replace(check[1][0], "replacement"),
+                                 text.replace("0 filtered", "1 filtered")]
+                    if len(check) == 3:
+                        variants.append(text.replace(check[2][0], "replacement"))
+                if check[0] is evidence.qemu:
+                    variants += [text.replace("freertos", "bare"), text.replace("sdk-replay,adc ", "sdk-replay,spi "),
+                                 text.replace("IRQ9", "IRQ8", 1)]
+                for bad in variants:
+                    attempt = copy.deepcopy(results)
+                    setattr(attempt[i], channel, bad)
+                    with self.subTest(group=name, command=i), patch.object(assurance, "receipt") as emit, \
+                            patch.object(assurance.subprocess, "run", side_effect=attempt), patch("builtins.print"):
+                        with self.assertRaises(ValueError):
+                            assurance.device_group(name)
+                        emit.assert_not_called()
+
+    def test_recovery_requires_tail_and_deferred_images_match_ota(self):
+        from scripts.guide_cases import OTA
+        with self.assertRaises(ValueError):
+            evidence.flash("\n".join(evidence.FLASH[:2]))
+        self.assertEqual(OTA, dict(digest=evidence.IMAGES, signed=evidence.SIGNED_IMAGES[2:],
+                                   manifest=evidence.SIGNED_IMAGES[2:3],
+                                   dp=("actual_role_slot_images_resume_and_confirm_or_roll_back",)))
+
+    def test_budget_migration_and_rollback(self):
+        import tempfile
+        rules = {k: dict(mode="inherit", evidence="migrated", source="downstream.md", scope="app")
+                 for k in ("DS-01", "DS-02")}
+        profile = dict(target="thumbv7m-none-eabi", features=[], framework={"core": []})
+        image = dict(product_revision="d"*40, source="src/main.rs", runtime="bare",
+                     elf_sha256="b"*64, flash=256, static_ram=16, msp=128, tasks=0)
+        legacy = dict(revision="a"*40, lock_sha256="c"*64, bin="demo", rules=rules, profile=profile, artifact=image)
+        with self.assertRaises(ValueError):
+            delivery.validate_record(legacy)
+        values = {k: image[k] for k in ("flash", "static_ram", "msp", "tasks")}
+        limits = dict(limit=values, baseline=values, minimum=dict(msp=128, tasks=0), growth=dict.fromkeys(values, 0))
+        old = dict(target=profile["target"], source=image["source"], runtime="bare", task_symbols=[])
+        migrated = dict(old, chip="demo", board="evb", features=[], framework=profile["framework"])
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                delivery, "linked_bytes", return_value=dict(values, elf_sha256=delivery.digest(b"image"))):
+            elf, policy = Path(folder) / "app", Path(folder) / "policy"
+            elf.write_bytes(b"image")
+            def index(inventory, ceiling, evidence_id):
+                policy.write_text(json.dumps(dict(demo=dict(limits, inventory=inventory, limit=dict(values, flash=ceiling)))))
+                row = copy.deepcopy(legacy)
+                row["artifact"].update(chip="demo", board="evb", elf_sha256=delivery.digest(elf.read_bytes()),
+                                       budget_sha256=delivery.digest(policy.read_bytes()))
+                row["rules"]["DS-02"]["evidence"] = evidence_id
+                return row
+            with self.assertRaisesRegex(ValueError, "inventory"):
+                delivery.check_artifact(index(old, 256, "old"), elf, policy)
+            a = index(migrated, 256, "migrated")
+            delivery.check_artifact(a, elf, policy)
+            b = index(migrated, 257, "relaxed")
+            delivery.upgrade(a, b)
+            delivery.check_artifact(b, elf, policy)
+            with self.assertRaisesRegex(ValueError, "digest"):
+                delivery.check_artifact(a, elf, policy)
+            c = index(migrated, 256, "reverified")
+            delivery.check_rollback(a, c, previous=b)
+            delivery.check_artifact(c, elf, policy)
+
+    def test_nor_tail_must_cover_distinct_states(self):
+        import shutil
+        import subprocess
+        import tempfile
+        if not shutil.which("tclsh"):
+            self.skipTest("requires Tcl, mandatory in the device recovery group")
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "scripts/probes/flash-evidence.tcl"
+            probe.parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / "scripts/probes/flash-evidence.tcl", probe)
+            model = Path(tmp) / "devices/firmware/fr8029d-bringup/tools/test_flash_trial.tcl"
+            model.parent.mkdir(parents=True)
+            fixture = """
+proc trial {action} { if {[info exists ::sector]} { error damaged } }
+set cuts {}
+for {set n 0} {$n < 34} {incr n} { lappend cuts $n }
+foreach cut $cuts { trial restore }
+foreach {sector index} {app 10 header 32 header 56} { catch {trial restore} }
+"""
+            for replace, passed in (("", True), ("lset cuts 1 0", False), ("return", False)):
+                model.write_text(fixture.replace("foreach cut", replace+"\nforeach cut"))
+                result = subprocess.run(["tclsh", str(probe)], capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, passed)
+                self.assertEqual(evidence.FLASH[-1] in result.stdout, passed)

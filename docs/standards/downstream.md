@@ -136,6 +136,8 @@ python3 -B scripts/delivery.py --index "$INDEX" --bin "$BIN" --resolved --elf "$
 | --- | --- |
 | product_revision、source | 干净产品 Git 的完整提交号及相对 Cargo.toml 的实际 bin 源文件路径 |
 | runtime、task_symbols | bare 不填符号，freertos 列出全部静态任务栈符号，排序去重 |
+| chip、board | 产品定义的芯片和板型标识，硬件修订影响资源时按修订分别命名 |
+| budget_sha256 | 已审预算文件全文件 SHA-256 小写十六进制，包含 inventory |
 | elf_sha256 | 最终 ELF 全文件 SHA-256 小写十六进制 |
 | flash、static_ram、msp、tasks | 同一文件的连续 Flash 载荷、静态跨度、主栈和任务栈预留字节 |
 
@@ -150,7 +152,17 @@ python3 -B scripts/delivery.py --index "$INDEX" --bin "$BIN" --resolved --elf "$
 使用 DS-05 的产品需在独立评审的预算文件中，为每个本次受验 bin 的预算对象增加 inventory，与 limit、baseline、growth、minimum 同级。示例为该字段片段。
 
 ```json
-{"inventory":{"target":"thumbv7m-none-eabi","source":"src/main.rs","runtime":"freertos","task_symbols":["heartbeat_stack","idle_stack"]}}
+{"inventory":{"chip":"demo-m3","board":"evb-r1","target":"thumbv7m-none-eabi",
+"features":["full"],"framework":{"moteframe-services":["diagnostics","logging","resources"]},
+"source":"src/main.rs","runtime":"freertos","task_symbols":["heartbeat_stack","idle_stack"]}}
 ```
 
-裸机用 bare 与空数组，索引的裸机 artifact 仍省略 task_symbols。FreeRTOS 从产品任务定义与链接映射独立枚举完整静态栈，按名称排序去重。工具校验目标与 profile 一致、入口与运行时和栈清单与 artifact 一致，再比较 ELF 实测字节。旧镜像预算缺 inventory 时须先补审。单独比较资源声明的预算格式不变。两份输入同时漏列 .bss 内同一任务时仍需产品复核，动态任务及实测水位另验。
+裸机用 bare 与空数组，索引的裸机 artifact 仍省略 task_symbols。FreeRTOS 从产品任务定义与链接映射独立枚举完整静态栈，按名称排序去重。工具按 bin 查找唯一预算。target、features 和 framework 必须逐项匹配 profile，芯片、板型、入口、运行时与栈清单必须匹配 artifact。单独比较资源声明的预算格式不变。两份输入同时漏列 .bss 内同一任务时仍需产品复核，动态任务及实测水位另验。
+
+### 预算变更与历史记录迁移
+
+从产品工作区对独立评审的预算执行 `shasum -a 256 "$BUDGET"`。把结果固定在索引的 artifact.budget_sha256，保留预算原件。工具对同一次读取的字节验摘要再解析，哪怕只改换行也需要重新核对。更新镜像、放宽或收紧预算、更换板型或功能组合，都必须按 DS-02 提供新验收编号，同时更新保留例外的审批和依据。验收时传入上一份受控索引，禁止把升级当首次验收。摘要能核对输入，审批真实性、板型与实际产品的对应关系由产品方核实。
+
+旧 DS-05 索引缺少芯片、板型或预算摘要时，保留历史索引和预算原件。旧预算缺字段时另存迁移副本，只补齐 inventory，逐项核对 limit、baseline、growth、minimum 未变。在私有记录中保留新旧摘要。根据当时的板型、功能和镜像重新验收，另存绑定迁移预算的完整索引。缺少原始依据时先补审，不得自动沿用现行限额。
+
+--previous 与 --rollback 都要求完整索引。回滚时使用历史目标完整索引绑定的预算文件，已迁移的目标使用迁移副本及配套索引。另给本次复验分配新编号。即使两版 ELF 相同，也不得用新限额替代历史预算。不使用 artifact 的产品无需迁移。
