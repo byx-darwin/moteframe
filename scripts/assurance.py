@@ -199,6 +199,69 @@ def contracts():
 
 
 # Ordered, independent expectations. Each key names a step and the receipts it must emit.
+DEVICE_GROUPS = {
+    "admission": ("devices", (
+        "cargo test --locked --offline -p moteframe-ota --all-features",
+        "cargo clippy --locked --offline -p moteframe-ota --all-features --all-targets -- -D warnings",
+        "cargo clippy --locked --offline --manifest-path firmware/fr8029d-bringup/Cargo.toml --features ota-release-auth --lib --target thumbv8m.main-none-eabi -- -D warnings",
+        "cargo test --locked --offline --manifest-path firmware/fr8029d-bringup/Cargo.toml --features ota-release-auth --test ota_ab",
+    )),
+    "roles": ("devices", (
+        "cargo test --locked --offline -p ble-host-trouble --no-default-features --features compact-peripheral",
+        "cargo test --locked --offline -p ble-controller -p ble-host-trouble --no-default-features --features ble-host-trouble/central",
+        "cargo check --locked --offline -p ble-host-trouble --no-default-features --features central --target thumbv8m.main-none-eabi",
+        "cargo test --locked --offline -p ble-controller -p ble-host-trouble --no-default-features --features ble-host-trouble/dual-role",
+        "cargo check --locked --offline -p ble-host-trouble --no-default-features --features dual-role --target thumbv8m.main-none-eabi",
+    )),
+    "handoff": ("devices/firmware/fr8029d-bringup", (
+        "cargo test --locked --offline --features ble-ota-role-switch --test ota_roles --test ota_ab",
+        "cargo check --locked --offline --features ble-ota-role-switch --lib --target thumbv8m.main-none-eabi",
+        "cargo test --locked --offline --features ble-dual-role-runner --lib --test dual_runner",
+        "cargo test --locked --offline --features ble-dual-role-runner,ota-release-auth --test dual_runner",
+        "cargo test --locked --offline --features ble-dual-role-runner,ota-release-auth,ble-gatt-dle --test dual_runner",
+        "cargo test --locked --offline --features ble-dual-role-runner,ota-admission-trace --lib --test dual_runner",
+        "cargo test --locked --offline --features ble-ab-maintenance,ble-gatt-probe,ota-release-auth --lib --test ota_ab",
+        "cargo test --locked --offline --features ble-ab-maintenance,ble-gatt-dle,ota-release-auth --lib --test board_radio -- --test-threads=1",
+        "cargo clippy --locked --offline --features ble-ab-maintenance,ble-gatt-probe,ota-release-auth --lib --test ota_ab -- -D warnings",
+        "cargo clippy --locked --offline --features ble-dual-role-runner --lib --test dual_runner -- -D warnings",
+        "cargo clippy --locked --offline --features ble-dual-role-runner --lib --target thumbv8m.main-none-eabi -- -D warnings",
+    )),
+    "mh1902t": (".", (
+        "cargo fmt --manifest-path devices/Cargo.toml -p mh1902t-chip -- --check",
+        "cargo fmt --manifest-path devices/firmware/mh1902t-bringup/Cargo.toml -- --check",
+        "cargo test --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip",
+        "cargo test --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --all-features",
+        "cargo clippy --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --all-features --all-targets -- -D warnings",
+        "cargo clippy --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --all-features --target thumbv7m-none-eabi -- -D warnings",
+        "cargo clippy --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --all-targets -- -D warnings",
+        "cargo clippy --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --target thumbv7m-none-eabi -- -D warnings",
+        "python3 -B devices/firmware/mh1902t-bringup/check.py",
+        "python3 -B devices/firmware/mh1902t-bringup/check_faults.py -v",
+    )),
+    "recovery": ("devices/firmware/fr8029d-bringup/tools", (
+        "tclsh test_flash_trial.tcl",
+        "python3 -m unittest discover",
+    )),
+}
+
+
+def device_group(name):
+    """Run only the checked-in argument lists, without a shell or hardware runners."""
+    directory, commands = DEVICE_GROUPS[name]
+    if not commands:
+        raise ValueError("empty device group")
+    for command in commands:
+        env = os.environ.copy()
+        env.pop("GITHUB_OUTPUT", None)
+        if name == "mh1902t":
+            env.setdefault("FREERTOS_KERNEL_DIR", str(ROOT / "devices/target/fr8029d-freertos/kernel"))
+        if name == "handoff" and "ble-dual-role-runner,ota-release-auth,ble-gatt-dle" in command:
+            env["TROUBLE_HOST_L2CAP_RX_QUEUE_SIZE"] = "8"
+        print(command, flush=True)
+        subprocess.run(command.split(), cwd=ROOT / directory, check=True, env=env)
+    receipt("checked")
+
+
 JOBS = {
     "offline-regression": {
         "secrets": ("make secrets", ()),
@@ -209,10 +272,15 @@ JOBS = {
         "policy": ("make supply-chain", ("audit",)),
     },
     "device-regression": {
+        "admission": ("python3 -B scripts/assurance.py device admission", ("checked",)),
+        "roles": ("python3 -B scripts/assurance.py device roles", ("checked",)),
+        "handoff": ("python3 -B scripts/assurance.py device handoff", ("checked",)),
+        "mh1902t": ("python3 -B scripts/assurance.py device mh1902t", ("checked",)),
         "signed": ("scripts/profile_budget.py signed ", ("signed",)),
         "summaries": ("make peripheral-summary ", ("product", "mh", "services")),
         "psram": ("scripts/profile_budget.py dp ", ("dp",)),
         "digest": ("scripts/profile_budget.py digest ", ("digest",)),
+        "recovery": ("python3 -B scripts/assurance.py device recovery", ("checked",)),
         "python_tests": ("python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates"
                          " scripts.tests.test_contract_review scripts.tests.test_delivery"
                          " scripts.tests.test_acceptance scripts.tests.test_assurance", ()),
@@ -294,7 +362,7 @@ def workflow(source):
                     for line in jobs.splitlines()]
     for group in JOBS.values():
         for key, (primary, _) in group.items():
-            if key in JOBS["mac-probe-regression"] or key in {"secrets", "python_tests"}:
+            if key in JOBS["mac-probe-regression"] or key in DEVICE_GROUPS or key in {"secrets", "python_tests"}:
                 if all_commands.count(primary) != 1:
                     raise ValueError("missing or duplicate independent gate")
     chunks = re.split(r"(?m)^  ([a-z-]+):\n", jobs)
@@ -316,7 +384,7 @@ def workflow(source):
                 command = JOBS[job][key][0]
                 lines = [line.removeprefix("        run: ").removeprefix("          ")
                          for line in step.splitlines() if line.startswith(("        run: ", "          "))]
-                if job == "mac-probe-regression" or key in {"python_tests", "secrets"}:
+                if job == "mac-probe-regression" or key in DEVICE_GROUPS or key in {"python_tests", "secrets"}:
                     if lines != [command] or step.splitlines()[-1] != "        run: " + command:
                         raise ValueError("expected a single standalone command")
                 last = -1
@@ -334,6 +402,8 @@ if __name__ == "__main__":
         workflow((ROOT / ".github/workflows/check.yml").read_text())
         contracts()
         receipt("contracts")
+    elif len(sys.argv) == 3 and sys.argv[1] == "device" and sys.argv[2] in DEVICE_GROUPS:
+        device_group(sys.argv[2])
     elif sys.argv[1:] == ["audit-passed"]:
         receipt("audit")
     elif sys.argv[1] == "receipts":

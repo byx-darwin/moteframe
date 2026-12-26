@@ -1,4 +1,4 @@
-"""Host-only synthetic SDK switch, sanitizer and isolated Miri probes."""
+"""Host-only SDK header, synthetic switch, sanitizer and isolated Miri probes."""
 import argparse
 import hashlib
 import os
@@ -123,7 +123,93 @@ def sdk_switch(mode="native"):
     receipt(mode)
 
 
+# A deliberately small, read-only SDK contract for the MH1902T Cortex-M3 port.
+# Keep inputs private. Never search a supplier tree for executable build steps.
+HEADERS = (
+    "Libraries/CMSIS/Include/core_cm3.h",
+    "Libraries/CMSIS/Include/core_cmInstr.h",
+    "Libraries/CMSIS/Include/core_cmFunc.h",
+    "Libraries/Device/MegaHunt/mhscpu/Include/mhscpu.h",
+    "Libraries/Device/MegaHunt/mhscpu/Include/system_mhscpu.h",
+    "Libraries/MHSCPU_Driver/inc/mhscpu_uart.h",
+)
+FLAGS = ("-target", "thumbv7m-none-eabi", "-ffreestanding", "-std=c11",
+         "-fsyntax-only", "-Werror", "-x", "c")
+UART_PROBE = b"""
+#include "mhscpu_uart.h"
+_Static_assert(sizeof(((UART_TypeDef *)0)->LCR) == 4, "line width");
+_Static_assert(sizeof(((UART_TypeDef *)0)->LSR) == 4, "status width");
+_Static_assert(UART0_BASE == 0x40016000u, "base");
+_Static_assert(__builtin_offsetof(UART_TypeDef, LCR) == 12, "line");
+_Static_assert(__builtin_offsetof(UART_TypeDef, LSR) == 20, "status");
+_Static_assert(_Generic(&UART_SendData, void (*)(UART_TypeDef *, uint8_t): 1, default: 0), "tx");
+_Static_assert(_Generic(&UART_ReceiveData, uint8_t (*)(UART_TypeDef *): 1, default: 0), "rx");
+"""
+
+
+def snapshot(base):
+    if not base.is_absolute() or base.resolve() != base or base == ROOT or ROOT in base.parents:
+        raise ValueError("expected private SDK outside checkout")
+    data = {}
+    digest = hashlib.sha256()
+    for name in HEADERS:
+        path = base / name
+        if path.resolve() != path or not path.is_file() or not 0 < path.stat().st_size <= 2**20:
+            raise ValueError("missing or unsupported SDK input")
+        content = path.read_bytes()
+        digest.update(name.encode() + b"\0" + hashlib.sha256(content).digest())
+        data[path.name] = content
+    return digest.hexdigest(), data
+
+
+def compile_headers(data):
+    compiler = shutil.which("clang")
+    if not compiler:
+        raise ValueError("missing clang")
+    # Drop user include paths and tool overrides. Use the same immutable bytes
+    # that were hashed, with no supplier makefiles, binaries or linker scripts.
+    with tempfile.TemporaryDirectory() as directory:
+        work = Path(directory).resolve()
+        if ROOT == work or ROOT in work.parents:
+            raise ValueError("need external scratch directory")
+        for name, content in data.items():
+            (work / name).write_bytes(content)
+        result = subprocess.run([compiler, *FLAGS, "-"], cwd=work, input=UART_PROBE,
+                                env={"PATH": os.defpath}, capture_output=True, timeout=30)
+        if result.returncode:
+            raise ValueError("SDK UART ABI check failed")
+    return hashlib.sha256(Path(compiler).read_bytes()).hexdigest()
+
+
+def verify_headers(base, expected):
+    actual, data = snapshot(base)
+    if actual != expected:
+        raise ValueError("SDK snapshot changed")
+    return compile_headers(data)
+
+
+def local_sdk(fingerprint):
+    try:
+        base = Path(os.environ.get("MF_SDK_ROOT", ""))
+        if fingerprint:
+            print("MH1902T header candidate SHA-256", snapshot(base)[0], "(not verified)")
+            return
+        version = os.environ.get("MF_SDK_VERSION", "")
+        digest = os.environ.get("MF_SDK_SHA256", "")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", version):
+            raise ValueError("expected a public version label")
+        compiler = verify_headers(base, digest)
+        print("MH1902T UART header ABI verified", version, digest, "clang", compiler, *FLAGS)
+        print("Not tested: vendor linkage, runtime behavior and hardware")
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        raise SystemExit("Local SDK unverified: check private inputs, version, pin, Clang and UART ABI") from None
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("native", "miri", "sanitize"))
-    sdk_switch(parser.parse_args().mode)
+    parser.add_argument("mode", choices=("native", "miri", "sanitize", "headers", "fingerprint"))
+    mode = parser.parse_args().mode
+    if mode in ("headers", "fingerprint"):
+        local_sdk(mode == "fingerprint")
+    else:
+        sdk_switch(mode)

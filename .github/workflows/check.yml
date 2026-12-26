@@ -116,36 +116,14 @@ jobs:
           cargo clippy --locked --offline -p ble-controller --all-targets --all-features -- -D warnings
           cargo clippy --locked --offline -p ble-controller --lib --all-features --target thumbv8m.main-none-eabi -- -D warnings
       - name: Check signed release admission
-        working-directory: devices
-        run: |
-          cargo test --locked --offline -p moteframe-ota --all-features
-          cargo clippy --locked --offline -p moteframe-ota --all-features --all-targets -- -D warnings
-          cargo clippy --locked --offline --manifest-path firmware/fr8029d-bringup/Cargo.toml --features ota-release-auth --lib --target thumbv8m.main-none-eabi -- -D warnings
-          cargo test --locked --offline --manifest-path firmware/fr8029d-bringup/Cargo.toml --features ota-release-auth --test ota_ab
-
+        id: admission
+        run: python3 -B scripts/assurance.py device admission
       - name: Test independently selected BLE roles
-        working-directory: devices
-        run: |
-          cargo test --locked --offline -p ble-host-trouble --no-default-features --features compact-peripheral
-          cargo test --locked --offline -p ble-controller -p ble-host-trouble --no-default-features --features ble-host-trouble/central
-          cargo check --locked --offline -p ble-host-trouble --no-default-features --features central --target thumbv8m.main-none-eabi
-          cargo test --locked --offline -p ble-controller -p ble-host-trouble --no-default-features --features ble-host-trouble/dual-role
-          cargo check --locked --offline -p ble-host-trouble --no-default-features --features dual-role --target thumbv8m.main-none-eabi
+        id: roles
+        run: python3 -B scripts/assurance.py device roles
       - name: Test the single-link BLE OTA handoff
-        working-directory: devices/firmware/fr8029d-bringup
-        run: |
-          cargo test --locked --offline --features ble-ota-role-switch --test ota_roles --test ota_ab
-          cargo check --locked --offline --features ble-ota-role-switch --lib --target thumbv8m.main-none-eabi
-          cargo test --locked --offline --features ble-dual-role-runner --lib --test dual_runner
-          cargo test --locked --offline --features ble-dual-role-runner,ota-release-auth --test dual_runner
-          TROUBLE_HOST_L2CAP_RX_QUEUE_SIZE=8 cargo test --locked --offline \
-            --features ble-dual-role-runner,ota-release-auth,ble-gatt-dle --test dual_runner
-          cargo test --locked --offline --features ble-dual-role-runner,ota-admission-trace --lib --test dual_runner
-          cargo test --locked --offline --features ble-ab-maintenance,ble-gatt-probe,ota-release-auth --lib --test ota_ab
-          cargo test --locked --offline --features ble-ab-maintenance,ble-gatt-dle,ota-release-auth --lib --test board_radio -- --test-threads=1
-          cargo clippy --locked --offline --features ble-ab-maintenance,ble-gatt-probe,ota-release-auth --lib --test ota_ab -- -D warnings
-          cargo clippy --locked --offline --features ble-dual-role-runner --lib --test dual_runner -- -D warnings
-          cargo clippy --locked --offline --features ble-dual-role-runner --lib --target thumbv8m.main-none-eabi -- -D warnings
+        id: handoff
+        run: python3 -B scripts/assurance.py device handoff
       - name: Check FR8029D passive scan SRAM probe
         run: |
           cargo test --locked --offline --manifest-path devices/Cargo.toml -p fr802x-common --features radio-scan --test passive_scan
@@ -196,24 +174,14 @@ jobs:
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-freertos,ble-gatt-xip
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-freertos,ble-gatt-xip,ble-gatt-event-driven,ble-gatt-dle
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-freertos,ble-gatt-xip,ble-gatt-dle
-      - name: Check MH1902T drivers, SDK reference links and offline IRQ replay
-        env:
-          FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
+      - name: Prepare offline MH1902T emulator
         run: |
           rustup target add thumbv7m-none-eabi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-system-arm
-          fw=devices/firmware/mh1902t-bringup
-          cargo fmt --manifest-path devices/Cargo.toml -p mh1902t-chip -- --check
-          cargo fmt --manifest-path "$fw/Cargo.toml" -- --check
-          cargo test --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip
-          cargo test --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --all-features
-          cargo clippy --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --all-features --all-targets -- -D warnings
-          cargo clippy --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --all-features --target thumbv7m-none-eabi -- -D warnings
-          cargo clippy --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --all-targets -- -D warnings
-          cargo clippy --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --target thumbv7m-none-eabi -- -D warnings
-          python3 -B "$fw/check.py"
-          python3 -B "$fw/check_faults.py" -v
+      - name: Check MH1902T drivers, SDK reference links and offline IRQ replay
+        id: mh1902t
+        run: python3 -B scripts/assurance.py device mh1902t
       - name: Check FR8029D HCI Central radio in both runtimes
         working-directory: devices/firmware/fr8029d-bringup
         env:
@@ -618,10 +586,8 @@ jobs:
           fi
           grep -F 'm4-peripherals with long BLE packets requires a Flash image' "$RUNNER_TEMP/m4-rejected.log"
       - name: Test Flash recovery and SRAM acceptance tools offline
-        working-directory: devices/firmware/fr8029d-bringup/tools
-        run: |
-          tclsh test_flash_trial.tcl
-          python3 -m unittest discover
+        id: recovery
+        run: python3 -B scripts/assurance.py device recovery
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
@@ -636,6 +602,14 @@ jobs:
       - name: Require execution receipts
         if: always()
         env:
+          MF_ADMISSION: ${{ steps.admission.outcome }}
+          MF_ADMISSION_CHECKED: ${{ steps.admission.outputs.checked }}
+          MF_ROLES: ${{ steps.roles.outcome }}
+          MF_ROLES_CHECKED: ${{ steps.roles.outputs.checked }}
+          MF_HANDOFF: ${{ steps.handoff.outcome }}
+          MF_HANDOFF_CHECKED: ${{ steps.handoff.outputs.checked }}
+          MF_MH1902T: ${{ steps.mh1902t.outcome }}
+          MF_MH1902T_CHECKED: ${{ steps.mh1902t.outputs.checked }}
           MF_SIGNED: ${{ steps.signed.outcome }}
           MF_SIGNED_SIGNED: ${{ steps.signed.outputs.signed }}
           MF_SUMMARIES: ${{ steps.summaries.outcome }}
@@ -646,6 +620,8 @@ jobs:
           MF_PSRAM_DP: ${{ steps.psram.outputs.dp }}
           MF_DIGEST: ${{ steps.digest.outcome }}
           MF_DIGEST_DIGEST: ${{ steps.digest.outputs.digest }}
+          MF_RECOVERY: ${{ steps.recovery.outcome }}
+          MF_RECOVERY_CHECKED: ${{ steps.recovery.outputs.checked }}
           MF_PYTHON_TESTS: ${{ steps.python_tests.outcome }}
           MF_GUIDES: ${{ steps.guides.outcome }}
           MF_GUIDES_GUIDES: ${{ steps.guides.outputs.guides }}

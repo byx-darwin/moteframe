@@ -73,6 +73,13 @@ power-replay:
 	$(PYTHON) -B scripts/contract_review.py power scripts/probes/power-example.json
 	$(PYTHON) -B -m unittest scripts.tests.test_acceptance.PowerTests
 
+.PHONY: sdk-local sdk-fingerprint
+sdk-fingerprint:
+	$(PYTHON) -B scripts/sdk_probe.py fingerprint
+
+sdk-local:
+	$(PYTHON) -B scripts/sdk_probe.py headers
+
 sdk-switch:
 	$(PYTHON) -B scripts/delivery.py
 

@@ -94,3 +94,21 @@ MoteFrame 自行维护 18 个入口。四项新增指南和增强版 `embedded-n
 | 18 | [停机与定时回放](runtime-safety.md#定时联合记录)和[消费者](../../scripts/probes/consumer.rs)覆盖排空、竞争、异常及重试。 | 合成时钟与主机调用不能证明中断时序或外围硬件已经停稳。 |
 
 快速反例检查用 `python3 -B -m unittest scripts.tests.test_assurance`。再运行 `make assurance power-replay`。预算、SDK 与 Miri 沿用各自的独立入口。
+
+## 第十九至第二十一阶段
+
+| 阶段 | 入口 | 通过条件 |
+| --- | --- | --- |
+| 19 | [下游回滚与镜像](downstream.md#产品镜像证据) | 回滚例外逐项复验。产品预算另列目标、入口、运行时与完整任务栈符号。 |
+| 20 | [设备检查](../../scripts/assurance.py) | 原有三个作业不变。设备作业的签名准入、独立角色、维护切换、MH1902T 和 Flash 恢复分别核对执行状态与末尾输出。 |
+| 21 | [停机回放](runtime-safety.md#定时联合记录)和本地 SDK | 无硬件会话时仍须完成排空。原厂输入仅在本机选择，公开 CI 继续使用合成输入。 |
+
+从框架根执行 `python3 -B -m unittest scripts.tests.test_assurance` 和 `make check`。单独复跑设备检查用 `python3 -B scripts/assurance.py device admission`，末项可换为 roles、handoff、mh1902t 或 recovery。先准备锁定依赖及对应工具，MH1902T 另需[离线前提](../../devices/firmware/mh1902t-bringup/README.md#离线复现)。任一子命令失败均不得写入整组通过回执。
+
+### 原厂头文件离线核对
+
+已获准使用本地 SDK 时，可在框架根单独运行以下入口。首个支持范围为 MH1902T 的 UART0。使用可信、已审阅的仓外 SDK 原件，MF_SDK_ROOT 是包含 Libraries 的绝对目录。变量只在本地环境设置，避免把路径留在命令或日志中。
+
+1. `make sdk-fingerprint` 只列候选摘要。按[固定清单](../../scripts/sdk_probe.py)依次拼接相对路径、零字节和各文件 SHA-256 原始字节，再计算整体 SHA-256。核对供应来源和版本，在私有项目独立保管已审摘要。不得用同轮自动生成的值替代审批基线。
+2. 设置 MF_SDK_VERSION 为可公开的版本标签、MF_SDK_SHA256 为已审摘要，再运行 `make sdk-local`。记录版本标签、六份头文件的组合摘要、Clang 可执行文件摘要和编译参数。标签由调用方提供。缺项、链接替代、摘要或接口不符均失败。
+3. 工具在仓外临时目录对已核对的头文件做 ARM 语法和静态断言检查，包括基地址、行控制和状态寄存器偏移及宽度、单字节收发签名。它不运行供应商脚本，不链接库，不操作串口。启动、调度、时序和实板另验。未提供原件时标明未验，合成探针不能代替本项。

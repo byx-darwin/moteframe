@@ -188,6 +188,19 @@ def linked_bytes(blob, task_symbols):
                 msp=top-bottom, tasks=total, elf_sha256=digest(blob))
 
 
+def product_limits(record, policy):
+    """Require an independently reviewed inventory even when stacks share .bss."""
+    name, item = record["bin"], record["artifact"]
+    if not isinstance(policy, dict) or set(policy) != {name} or not isinstance(policy[name], dict):
+        raise ValueError("product profile mismatch")
+    limits = policy[name].copy()
+    expected = dict(target=record["profile"]["target"], source=item["source"],
+                    runtime=item["runtime"], task_symbols=item.get("task_symbols", []))
+    if limits.pop("inventory", None) != expected:
+        raise ValueError("missing or different product inventory")
+    return {name: limits}
+
+
 def check_artifact(record, elf, budget):
     if __package__:
         from .acceptance import product, load
@@ -205,7 +218,7 @@ def check_artifact(record, elf, budget):
         raise ValueError("unsupported product layout or missing ELF reader") from None
     if any(item[key] != value for key, value in measured.items()):
         raise ValueError("product metrics disagree with ELF")
-    product(load(budget), {record["bin"]: measured})
+    product(product_limits(record, load(budget)), {record["bin"]: measured})
 
 
 def validate_record(record, today=None, rules=None):
@@ -276,7 +289,7 @@ def upgrade(old, new):
                 raise ValueError("scope or constraint changes require a newly reviewed exception")
 
 
-def check_rollback(original, current):
+def check_rollback(original, current, *, previous):
     validate_record(original)
     validate_record(current)
     if any(original[field] != current[field] for field in ("revision", "lock_sha256", "bin")):
@@ -285,9 +298,16 @@ def check_rollback(original, current):
         raise ValueError("rollback profile differs")
     if original.get("artifact") != current.get("artifact"):
         raise ValueError("rollback artifact differs")
-    upgrade(original, current)
-    if original["rules"]["DS-02"]["evidence"] == current["rules"]["DS-02"]["evidence"]:
-        raise ValueError("rollback requires fresh verification")
+    # A rollback is a new decision even if the inputs at A and B are identical.
+    for history in (original, previous):
+        upgrade(history, current)
+        for key, old in history["rules"].items():
+            row = current["rules"][key]
+            if row["mode"] == "exception" and (old.get("approval") == row["approval"]
+                                               or old["evidence"] == row["evidence"]):
+                raise ValueError("rollback requires fresh exception approval and evidence")
+        if history["rules"]["DS-02"]["evidence"] == current["rules"]["DS-02"]["evidence"]:
+            raise ValueError("rollback requires fresh verification")
 
 
 def check_config(*directories):
@@ -413,7 +433,8 @@ def downstream(path, binary, previous=None, strict=False, rollback=None, framewo
     if previous:
         old = json.loads(read(previous), object_pairs_hook=unique)
         validate_record(old, rules=policies(old["revision"]))
-        upgrade(old, record)
+        if not rollback:
+            upgrade(old, record)
         if old["revision"] != revision and not rollback:
             result = subprocess.run(["git", "merge-base", "--is-ancestor", revision, old["revision"]],
                                     cwd=ROOT, stderr=subprocess.DEVNULL, timeout=30)
@@ -424,7 +445,7 @@ def downstream(path, binary, previous=None, strict=False, rollback=None, framewo
             raise ValueError("missing pre-rollback record")
         original = json.loads(read(rollback), object_pairs_hook=unique)
         validate_record(original, rules=policies(revision))
-        check_rollback(original, record)
+        check_rollback(original, record, previous=old)
     if strict or "profile" in record or rollback or framework != ROOT:
         if "profile" not in record:
             raise ValueError("missing release selection")

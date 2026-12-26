@@ -205,12 +205,12 @@ class Assurance(unittest.TestCase):
         old = dict(revision="a"*40, lock_sha256="c"*64, bin="demo", rules=rules)
         new = copy.deepcopy(old)
         with self.assertRaisesRegex(ValueError, "fresh"):
-            delivery.check_rollback(old, new)
+            delivery.check_rollback(old, new, previous=old)
         new["rules"]["DS-02"]["evidence"] = "repeated"
-        delivery.check_rollback(old, new)
+        delivery.check_rollback(old, new, previous=old)
         new["lock_sha256"] = "b"*64
         with self.assertRaisesRegex(ValueError, "target"):
-            delivery.check_rollback(old, new)
+            delivery.check_rollback(old, new, previous=old)
 
     def test_no_product_overrides_or_host_macros(self):
         import tempfile
@@ -336,7 +336,7 @@ class Assurance(unittest.TestCase):
             new["rules"]["DS-02"]["evidence"] = "rerun"
             delivery.upgrade(old, new)
             with self.assertRaises(ValueError):
-                delivery.check_rollback(old, new)
+                delivery.check_rollback(old, new, previous=old)
         new.pop("artifact")
         with self.assertRaises(ValueError):
             delivery.upgrade(old, new)
@@ -349,9 +349,11 @@ class Assurance(unittest.TestCase):
             path.write_bytes(b"first")
             metrics = dict(flash=200, static_ram=10, msp=20, tasks=0)
             row = dict(metrics, elf_sha256=delivery.digest(path.read_bytes()))
-            record = dict(bin="app", artifact=dict(row))
+            record = dict(bin="app", artifact=dict(row, runtime="bare", source="src/main.rs"),
+                          profile=dict(target="thumbv7m-none-eabi"))
             budget = path.with_suffix(".json")
             budget.write_text(json.dumps(dict(app=dict(limit=metrics, baseline=metrics,
+                inventory=dict(runtime="bare", source="src/main.rs", task_symbols=[], target="thumbv7m-none-eabi"),
                 growth=dict.fromkeys(metrics, 0), minimum=dict(msp=20, tasks=0)))))
             with patch.object(delivery, "linked_bytes", return_value=row):
                 delivery.check_artifact(record, path, budget)
@@ -421,3 +423,196 @@ class Assurance(unittest.TestCase):
         events = ["start","ready"]+a[:4]+"arm sleep irq restored ack".split()+a[4:]+["stopping","off"]
         with self.assertRaises(ValueError):
             contract_review.joint(dict(events=events, clock=dict(A=clock)))
+
+    def test_returning_exception(self):
+        rows = {k: dict(mode="inherit", evidence="initial", source="downstream.md", scope="app")
+                for k in ("DS-01", "DS-02")}
+        original = dict(revision="a"*40, lock_sha256="c"*64, bin="app", rules=rows)
+        previous = copy.deepcopy(original)
+        previous["revision"] = "b"*40
+        previous["rules"]["DS-02"]["evidence"] = "middle"
+        rows["DS-01"].update(mode="exception", approval="first", reviewed=original["revision"],
+                             reason="compat", expires="2099-01-01", exit="next", protection="guard")
+        previous["rules"]["DS-01"]["evidence"] = "closed"
+        delivery.upgrade(original, previous)
+        current = copy.deepcopy(original)
+        current["rules"]["DS-02"]["evidence"] = "repeat"
+        for changes in ({}, {"approval": "second"}, {"evidence": "rerun"}):
+            bad = copy.deepcopy(current)
+            bad["rules"]["DS-01"].update(changes)
+            delivery.upgrade(previous, bad)
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                delivery.check_rollback(original, bad, previous=previous)
+        current["rules"]["DS-01"].update(approval="second", evidence="rerun")
+        delivery.check_rollback(original, current, previous=previous)
+
+    def test_private_budget_inventory(self):
+        inventory = dict(runtime="freertos", task_symbols=["heartbeat", "idle"],
+                         source="src/main.rs", target="thumbv7m-none-eabi")
+        record = dict(bin="app", profile=dict(target=inventory["target"]),
+                      artifact={k: v for k, v in inventory.items() if k != "target"})
+        for changes in (dict(runtime="bare", task_symbols=[]), dict(task_symbols=["idle"]),
+                        dict(task_symbols=["idle", "unrelated"]), dict(target="thumbv8m.main-none-eabi"),
+                        dict(source="src/other.rs"), {}, dict(runtime="bare")):
+            policy = {"app": {"inventory": dict(inventory, **changes) if changes else {}}}
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                delivery.product_limits(record, policy)
+        with self.assertRaises(ValueError):
+            delivery.product_limits(record, {"app": {}})
+        policy = {"app": {"inventory": inventory, "limit": 123}}
+        self.assertEqual(delivery.product_limits(record, policy), {"app": {"limit": 123}})
+        self.assertIn("inventory", policy["app"])
+
+    def test_required_device_groups(self):
+        from scripts.assurance import workflow, fields
+        import re
+        text = (ROOT / ".github/workflows/check.yml").read_text()
+        for group in ("admission", "roles", "handoff", "mh1902t", "recovery"):
+            with self.subTest(group=group):
+                self.assertIn((group+".checked", "steps."+group+".outputs.checked", "passed"),
+                              list(fields("device-regression")))
+                block, = re.findall(r"(?m)^      - name: [^\n]+\n        id: "+group+r"\n(?:        [^\n]*\n)+", text)
+                for change in ("", block+block, block.replace("run: ", "run: echo "),
+                               block.replace("run: ", "if: false\n        run: ")):
+                    with self.assertRaises(ValueError):
+                        workflow(text.replace(block, change))
+
+    def test_device_receipt_only_after_last_command(self):
+        import subprocess
+        from unittest.mock import patch
+        from scripts import assurance
+        for name, count in {"admission": 4, "roles": 5, "handoff": 11, "mh1902t": 10, "recovery": 2}.items():
+            with self.subTest(group=name), patch.object(assurance, "receipt") as emit, \
+                    patch.object(assurance.subprocess, "run") as run, patch("builtins.print"):
+                run.side_effect = [None]*(count-1)+[subprocess.CalledProcessError(1, "failed")]
+                with self.assertRaises(subprocess.CalledProcessError):
+                    assurance.device_group(name)
+                emit.assert_not_called()
+                run.reset_mock(side_effect=True)
+                assurance.device_group(name)
+                self.assertEqual(run.call_count, count)
+                self.assertTrue(all(c.kwargs["check"] for c in run.call_args_list))
+                emit.assert_called_once_with("checked")
+
+    def test_queue_without_hardware(self):
+        for body, count in [("", 0), ("post:x dispatch:x done:x", 1)]:
+            report = contract_review.joint(("start ready "+body+" stopping off").split())
+            self.assertEqual((report["stopped"], report["dispatched"]), (0, count))
+        trace = "start ready post:x stopping rejected:y dispatch:x done:x off"
+        self.assertEqual(contract_review.joint(trace.split())["rejected"], 1)
+        for body in ("post:x", "post:x dispatch:x", "irq", "open:A", "arm sleep irq restore_failed"):
+            with self.assertRaises(ValueError):
+                contract_review.joint(("start ready "+body+" stopping off").split())
+        with self.assertRaises(ValueError):
+            contract_review.power(["on", "off"])
+
+    def test_local_sdk_snapshot(self):
+        import tempfile
+        from scripts import sdk_probe as sdk
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            for entry in sdk.HEADERS:
+                p = base / entry
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"fixture")
+            digest, _ = sdk.snapshot(base)
+            with patch.object(sdk, "compile_headers") as compile_headers:
+                sdk.verify_headers(base, digest)
+                compile_headers.assert_called_once()
+                p.write_bytes(b"other")
+                with self.assertRaises(ValueError):
+                    sdk.verify_headers(base, digest)
+                compile_headers.assert_called_once()
+                p.unlink()
+                p.symlink_to(base / sdk.HEADERS[0])
+                with self.assertRaises(ValueError):
+                    sdk.snapshot(base)
+
+    def test_same_revision_rollback_checks_both_decisions(self):
+        rows = {k: dict(mode="inherit", evidence="a", source="downstream.md", scope="app")
+                for k in ("DS-01", "DS-02")}
+        a = dict(revision="a"*40, lock_sha256="c"*64, bin="app", rules=rows)
+        rows["DS-01"].update(mode="exception", approval="a", reviewed=a["revision"],
+                             reason="compat", expires="2099-01-01", exit="next", protection="guard")
+        b, c = copy.deepcopy(a), copy.deepcopy(a)
+        fields = [("DS-01", "approval"), ("DS-01", "evidence"), ("DS-02", "evidence")]
+        for key, field in fields:
+            b["rules"][key][field] = "b"
+            c["rules"][key][field] = "c"
+        delivery.check_rollback(a, c, previous=b)
+        for history in (a, b):
+            for key, field in fields:
+                bad = copy.deepcopy(c)
+                bad["rules"][key][field] = history["rules"][key][field]
+                with self.subTest(key=key, field=field), self.assertRaises(ValueError):
+                    delivery.check_rollback(a, bad, previous=b)
+
+    def test_joint_clock_inventory_without_dma(self):
+        for text in ("start ready stopping off", "start ready post:x stopping dispatch:x done:x off"):
+            trace = dict(events=text.split(), clock={})
+            report = contract_review.joint(trace)
+            self.assertEqual(report["taken"], 0)
+            self.assertEqual(report["dispatched"], text.count("done:"))
+            trace["clock"]["unused"] = dict(start=0, at=1, wait=2, signals=["complete"])
+            with self.assertRaises(ValueError):
+                contract_review.joint(trace)
+        with self.assertRaises(ValueError):
+            contract_review.joint(dict(events="start ready open:A dma:A complete:A take:A idle:A release:A stop:A stopping off".split(), clock={}))
+
+    def test_synthetic_arm_header_contract(self):
+        from scripts.sdk_probe import compile_headers
+        header = b"""
+        #define UART0_BASE 0x40016000u
+        typedef unsigned char uint8_t;
+        typedef struct { unsigned reserved[3], LCR, pad, LSR; } UART_TypeDef;
+        void UART_SendData(UART_TypeDef *, uint8_t);
+        uint8_t UART_ReceiveData(UART_TypeDef *);
+        """
+        compile_headers({"mhscpu_uart.h": header})
+        for old, new in ((b"0x40016000", b"0x40016004"), (b"reserved[3]", b"reserved[2]"),
+                         (b", LCR,", b"; unsigned short LCR, fill; unsigned"),
+                         (b", LSR;", b"; unsigned short LSR;"),
+                         (b"uint8_t UART_ReceiveData", b"unsigned UART_ReceiveData"),
+                         (b"void UART_SendData", b"int UART_SendData")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                compile_headers({"mhscpu_uart.h": header.replace(old, new)})
+
+    def test_device_command_inventory(self):
+        import os
+        from unittest.mock import patch
+        from scripts import assurance
+        fw = "devices/firmware/fr8029d-bringup"
+        expected = {
+            "admission": ("devices", ["moteframe-ota --all-features", "moteframe-ota --all-features --all-targets",
+                                      "ota-release-auth --lib --target", "ota-release-auth --test ota_ab"]),
+            "roles": ("devices", ["compact-peripheral", "ble-host-trouble/central", "central --target",
+                                  "ble-host-trouble/dual-role", "dual-role --target"]),
+            "handoff": (fw, ["--test ota_roles --test ota_ab", "ble-ota-role-switch --lib --target",
+                             "ble-dual-role-runner --lib --test dual_runner", "ota-release-auth --test dual_runner",
+                             "ble-gatt-dle --test dual_runner", "ota-admission-trace --lib --test dual_runner",
+                             "ble-gatt-probe,ota-release-auth --lib --test ota_ab", "--test board_radio -- --test-threads=1",
+                             "ble-gatt-probe,ota-release-auth --lib --test ota_ab -- -D warnings",
+                             "--test dual_runner -- -D warnings", "ble-dual-role-runner --lib --target"]),
+            "mh1902t": (".", ["mh1902t-chip -- --check", "mh1902t-bringup/Cargo.toml -- --check",
+                              "--frozen -p mh1902t-chip", "mh1902t-chip --all-features",
+                              "--all-features --all-targets", "--all-features --target thumbv7m-none-eabi",
+                              "mh1902t-chip --all-targets", "mh1902t-chip --target thumbv7m-none-eabi",
+                              "mh1902t-bringup/check.py", "mh1902t-bringup/check_faults.py -v"]),
+            "recovery": (fw+"/tools", ["tclsh test_flash_trial.tcl", "python3 -m unittest discover"]),
+        }
+        self.assertEqual(expected.keys(), assurance.DEVICE_GROUPS.keys())
+        for name, (folder, anchors) in expected.items():
+            with patch.dict(os.environ, {}, clear=True), patch.object(assurance.subprocess, "run") as run, \
+                    patch("builtins.print"):
+                assurance.device_group(name)
+                commands = [" ".join(call.args[0]) for call in run.call_args_list]
+                self.assertEqual(len(set(commands)), len(anchors))
+                for call, command, anchor in zip(run.call_args_list, commands, anchors, strict=True):
+                    self.assertIn(anchor, command)
+                    self.assertEqual(call.kwargs["cwd"], ROOT / folder)
+                    env = call.kwargs["env"]
+                    if name == "mh1902t":
+                        self.assertEqual(env["FREERTOS_KERNEL_DIR"], str(ROOT / "devices/target/fr8029d-freertos/kernel"))
+                    self.assertEqual(env.get("TROUBLE_HOST_L2CAP_RX_QUEUE_SIZE"),
+                                     "8" if anchor == "ble-gatt-dle --test dual_runner" else None)

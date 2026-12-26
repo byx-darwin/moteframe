@@ -144,3 +144,13 @@ python3 -B scripts/delivery.py --index "$INDEX" --bin "$BIN" --resolved --elf "$
 升级时追加 --previous，回滚另按 DS-04 提供 --rollback。引入或更改镜像证据须刷新 DS-02 及保留例外的审批和依据，禁止移除已有镜像证据。回滚须恢复历史产品、镜像与配置并重新验收。规范编号仅识别正文，代码围栏、行内代码和 HTML 注释不能引入条款。
 
 镜像检查复用框架的装载段与节覆盖校验，要求连续 Flash 位于 0 与 0x20000000 之间，运行 RAM 位于 [0x20000000, 0x40000000)。实际芯片可用范围另按板型检查。规范正文中的行内代码应在同一行闭合。
+
+回滚时，仍在使用或重新启用的例外须分别对比回退前和历史目标的同一条款。审批与证据两项均须更新。即使中间版本已关闭该例外，也不能恢复目标索引的旧审批。整体 DS-02 复验不能替代逐项复验。
+
+使用 DS-05 的产品需在独立评审的预算文件中，为每个本次受验 bin 的预算对象增加 inventory，与 limit、baseline、growth、minimum 同级。示例为该字段片段。
+
+```json
+{"inventory":{"target":"thumbv7m-none-eabi","source":"src/main.rs","runtime":"freertos","task_symbols":["heartbeat_stack","idle_stack"]}}
+```
+
+裸机用 bare 与空数组，索引的裸机 artifact 仍省略 task_symbols。FreeRTOS 从产品任务定义与链接映射独立枚举完整静态栈，按名称排序去重。工具校验目标与 profile 一致、入口与运行时和栈清单与 artifact 一致，再比较 ELF 实测字节。旧镜像预算缺 inventory 时须先补审。单独比较资源声明的预算格式不变。两份输入同时漏列 .bss 内同一任务时仍需产品复核，动态任务及实测水位另验。

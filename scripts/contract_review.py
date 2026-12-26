@@ -85,7 +85,7 @@ def replay(events):
     return {"released": len(seen), "ignored": late}
 
 
-def power(events):
+def power(events, *, allow_empty=False):
     """Check one shared rail. One transfer per session, one physical DMA channel."""
     if not isinstance(events, list) or not events or events[0] != "on":
         raise ValueError("expected one powered session")
@@ -142,7 +142,7 @@ def power(events):
             recovered += 1
         elif action == "ack" and ready and pending:
             pending -= 1
-        elif (action == "off" and ready and seen and not active and dma is None
+        elif (action == "off" and ready and (seen or allow_empty) and not active and dma is None
               and not pending and index == len(events)):
             phase = "off"
         else:
@@ -188,7 +188,7 @@ def joint(events):
     pending, taken = set(), set()
     previous = None
     if timed:
-        if set(events) != {"events", "clock"} or not isinstance(events["clock"], dict) or not events["clock"]:
+        if set(events) != {"events", "clock"} or not isinstance(events["clock"], dict):
             raise ValueError("missing clock records")
         clock = events["clock"]
         decisions = {label(k): decision(v) for k, v in clock.items()}
@@ -278,7 +278,7 @@ def joint(events):
             raise ValueError(f"invalid lifecycle event {i}")
     if not stopping or owner is not None or running is not None or queue or (timed and (pending or decisions)):
         raise ValueError("incomplete teardown")
-    report = power(rail + ["off"])
+    report = power(rail + ["off"], allow_empty=True)
     if timed:
         report["taken"] = len(taken)
     buffers = replay(ownership) if ownership else dict(released=0, ignored=0)
