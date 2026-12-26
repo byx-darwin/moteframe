@@ -123,3 +123,24 @@ The following operational rules retain the framework's acceptance and archival r
 回退时在保留两版历史的新版检查器中追加 `--framework "$TARGET_CHECKOUT" --rollback "$TARGET_INDEX"`。previous 指向退回前的版本，rollback 指向曾验收的目标版本，index 是本轮复验记录。提交、bin 和锁摘要须匹配历史目标。旧索引缺 profile 时补录实际选择。DS-02 证据不能复用两份历史记录的标识。若目标版本缺少当前条款或无法保留加强约束，停止自动验收，先评审迁移方案。工具只比较标识，不认证验收行为。
 
 使用同一受控 Cargo 环境，拒绝产品或框架目录及其祖先另设的 Cargo 配置，统一使用已审查的 Cargo 主目录。只核对普通依赖，排除宿主过程宏。检查器无法核实发布命令的额外参数、环境覆盖或硬件表现。
+
+## 产品镜像证据
+
+**DS-05 可选**　需要将资源与实际镜像关联时，在原有 profile 索引顶层加入 artifact。产品提交先固定源码、显式 bin、Cargo.toml 及 Cargo.lock。索引放在产品根目录的本地忽略文件中，避免提交自引用。保留完整构建记录，预算文件使用上文单个产品预算结构，键为本次 bin。使用带 pyelftools 0.32 的 Python，从干净的固定框架检出执行。
+
+```sh
+python3 -B scripts/delivery.py --index "$INDEX" --bin "$BIN" --resolved --elf "$ELF" --budget "$BUDGET"
+```
+
+| artifact 字段 | 来源 |
+| --- | --- |
+| product_revision、source | 干净产品 Git 的完整提交号及相对 Cargo.toml 的实际 bin 源文件路径 |
+| runtime、task_symbols | bare 不填符号，freertos 列出全部静态任务栈符号，排序去重 |
+| elf_sha256 | 最终 ELF 全文件 SHA-256 小写十六进制 |
+| flash、static_ram、msp、tasks | 同一文件的连续 Flash 载荷、静态跨度、主栈和任务栈预留字节 |
+
+仅适用于带符号的 32 位小端 ARM 连续 Flash 镜像，使用 .data、.bss、__stack_bottom、__stack_top 和可选的 .freertos_stacks。产品须核实任务清单完整、加载区间、映射与板级保留区。其他布局继续用产品自己的提取工具及声明预算。匹配结果不能单独证明构建来源、实际运行时或栈水位。
+
+升级时追加 --previous，回滚另按 DS-04 提供 --rollback。引入或更改镜像证据须刷新 DS-02 及保留例外的审批和依据，禁止移除已有镜像证据。回滚须恢复历史产品、镜像与配置并重新验收。规范编号仅识别正文，代码围栏、行内代码和 HTML 注释不能引入条款。
+
+镜像检查复用框架的装载段与节覆盖校验，要求连续 Flash 位于 0 与 0x20000000 之间，运行 RAM 位于 [0x20000000, 0x40000000)。实际芯片可用范围另按板型检查。规范正文中的行内代码应在同一行闭合。

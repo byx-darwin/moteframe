@@ -37,6 +37,11 @@ WINDOWS = {
 
 def disjoint(spans, aliases=()):
     """Normalize complete alias windows and reject wrapped or intersecting byte ranges."""
+    for first, end, physical in aliases:
+        if not (0 <= first < end <= 1 << 32 and 0 <= physical <= (1 << 32)-(end-first)):
+            raise ValueError("invalid alias mapping")
+    if aliases:
+        disjoint([(a, b-a) for a, b, _ in aliases])
     areas = []
     for start, size in spans:
         if start < 0 or size < 0 or start + size > 1 << 32:
@@ -53,10 +58,36 @@ def disjoint(spans, aliases=()):
                 break
         areas.append((start, start + size))
     cursor = 0
-    for start, end in sorted(areas):
+    areas.sort()
+    for start, end in areas:
         if start < cursor:
             raise ValueError("overlapping physical regions")
         cursor = end
+    return areas
+
+
+def region(low, high, spans, aliases=()):
+    """Free intervals in one reviewed physical bank. Parent ranges only."""
+    if not 0 <= low < high <= 1 << 32:
+        raise ValueError("invalid physical bank")
+    cursor, free, largest = low, 0, 0
+    for begin, end in disjoint(spans, aliases) + [(high, high)]:
+        if begin < cursor or end > high:
+            raise ValueError("outside physical bank")
+        free += begin - cursor
+        largest = max(largest, begin - cursor)
+        cursor = end
+    return dict(free=free, largest_gap=largest)
+
+
+def coverage(segment, members):
+    """Allow internal linker alignment, never anonymous leading or trailing bytes."""
+    start, memory, stored = segment
+    backed = [a+n for a, n, initialized in members if initialized]
+    if (not members or min(a for a, _, _ in members) != start
+            or max(a+n for a, n, _ in members) != start+memory
+            or max(backed, default=start) != start+stored):
+        raise ValueError("unexplained load segment extent")
 
 
 def layout(elf, chip, origin, symbols, tasks):
@@ -68,7 +99,11 @@ def layout(elf, chip, origin, symbols, tasks):
         size = 216 * 1024
         if chip == "fr8029dp":
             low, high = 0x20002000, 0x2000d800
-    image_end = origin + size
+    return mapped_region(elf, origin, origin+size, low, high, symbols, tasks)
+
+
+def mapped_region(elf, origin, image_end, low, high, symbols, tasks):
+    """Validate file and memory mappings independently of the board profile."""
     load, run, mappings = [], [], []
     for seg in elf.iter_segments():
         if seg["p_type"] != "PT_LOAD":
@@ -94,14 +129,22 @@ def layout(elf, chip, origin, symbols, tasks):
         raise ValueError("invalid MSP window")
     reserved = [(bottom, top-bottom)]
     sections = list(reserved)
+    members = {addr: [] for addr, *_ in mappings}
+    static = {}
     names = set()
     for sec in elf.iter_sections():
         if not sec["sh_flags"] & 2:
+            if sec.name in {".data", ".bss", ".freertos_stacks", ".diagnostics"}:
+                raise ValueError("RAM section missing allocation flag")
             continue
         if sec.name in names:
             raise ValueError("duplicate allocated section")
         names.add(sec.name)
         begin, length = sec["sh_addr"], sec["sh_size"]
+        if sec.name in (".data", ".bss"):
+            static[sec.name] = (begin, begin+length)
+        if sec.name == ".data" and sec["sh_type"] != "SHT_PROGBITS":
+            raise ValueError("missing initialized data")
         if not length:
             continue
         if sec.name in {".data", ".bss", ".freertos_stacks", ".diagnostics"}:
@@ -120,15 +163,25 @@ def layout(elf, chip, origin, symbols, tasks):
             if len(matches) != 1:
                 raise ValueError("section outside segment")
             displacement, count, offset = matches[0]
+            members[begin-displacement].append((begin, length, not empty))
             if empty:
                 if displacement < count:
                     raise ValueError("unexpected load into BSS")
             elif displacement + length > count or offset + displacement != sec["sh_offset"]:
                 raise ValueError("section not backed by load bytes")
         sections.append((begin, length))
+    for addr, mem, count, _ in mappings:
+        coverage((addr, mem, count), members[addr])
     disjoint(run + reserved)
     disjoint(sections)
     disjoint([(symbols[k]["st_value"], symbols[k]["st_size"]) for k in tasks])
+    if set(static) != {".data", ".bss"}:
+        raise ValueError("missing static extent")
+    begin, initialized = static[".data"]
+    zero, end = static[".bss"]
+    if not low <= begin <= initialized <= zero <= end <= bottom:
+        raise ValueError("invalid static extent")
+    return region(low, high, [(begin, end-begin), *reserved])
 
 
 def check_budget(sample, reference, limits, growth):
@@ -238,7 +291,7 @@ def measure(blob, chip, rtos):
         raise ValueError("unexpected task stack layout")
     if separate and not (end <= task_section["sh_addr"] <= bottom - separate):
         raise ValueError("task stacks overlap static RAM or MSP")
-    layout(elf, chip, ORIGIN[chip], symbols, names if rtos else ())
+    ram = layout(elf, chip, ORIGIN[chip], symbols, names if rtos else ())
     area = task_section if separate else bss
     for name in names if rtos else ():
         offset = symbols[name]["st_value"] - area["sh_addr"]
@@ -261,7 +314,7 @@ def measure(blob, chip, rtos):
         cursor += len(payload)
     if not loads or struct.unpack_from("<I", loads[0][1])[0] != top:
         raise ValueError("missing reset vectors or wrong stack pointer")
-    return dict(board_bytes=board, boot_bytes=boot, load=cursor - ORIGIN[chip], static=static, msp=msp, task_stacks=sum(tasks),
+    return dict(ram=ram, board_bytes=board, boot_bytes=boot, load=cursor - ORIGIN[chip], static=static, msp=msp, task_stacks=sum(tasks),
                 separate_stacks=separate, reserved_diagnostics=reserved,
                 storage="SRAM" if ORIGIN[chip] >= 0x20000000 else "Flash",
                 sha256=hashlib.sha256(blob).hexdigest(), payload_sha256=digest.hexdigest())
@@ -331,12 +384,13 @@ def summary(rows, chips):
     if len(keys) != len(expected) or set(keys) != expected:
         raise ValueError("incomplete or duplicate budget profiles")
     lines = ["### Firmware budgets (bytes)", "",
-             "| Chip | Runtime | Services | Load (delta) | Static RAM (delta) | MSP | Task stacks | Diagnostics |",
-             "|---|---|---|---:|---:|---:|---:|---:|"]
+             "| Chip | Runtime | Services | Load (delta) | Static RAM (delta) | MSP | Task stacks | Diagnostics | Free RAM | Largest gap |",
+             "|---|---|---|---:|---:|---:|---:|---:|---:|---:|"]
     for r in rows:
         lines.append(f"| {r['chip']} | {r['runtime']} | {','.join(r['services']) or 'off'} | "
                      f"{r['storage']} {r['load']} ({r['delta_load']:+}) | "
-                     f"{r['static']} ({r['delta_static']:+}) | {r['msp']} | {r['task_stacks']} | {r['reserved_diagnostics']} |")
+                     f"{r['static']} ({r['delta_static']:+}) | {r['msp']} | {r['task_stacks']} | {r['reserved_diagnostics']} | "
+                     f"{r['ram']['free']} | {r['ram']['largest_gap']} |")
     return "\n".join(lines + ["", "Task stacks overlap static RAM except on FR8029D. Reservations only.", ""])
 
 

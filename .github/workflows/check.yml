@@ -21,7 +21,9 @@ jobs:
       - name: Prepare pinned Rust toolchain
         run: rustup show
       - name: Fetch locked dependencies before offline verification
-        run: cargo fetch --locked
+        run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path devices/Cargo.toml
       - name: Install Gitleaks for the worktree scan regression
         run: |
           mkdir -p "$RUNNER_TEMP/gitleaks"
@@ -31,6 +33,7 @@ jobs:
           tar -xzf gitleaks.tgz gitleaks
           echo "$PWD" >> "$GITHUB_PATH"
       - name: Scan the checked-out sources before building
+        id: secrets
         run: make secrets
       - name: Verify locked embedded guides, portable host and Cortex-M33 offline
         id: portable
@@ -65,6 +68,7 @@ jobs:
       - name: Require execution receipts
         if: always()
         env:
+          MF_SECRETS: ${{ steps.secrets.outcome }}
           MF_PORTABLE: ${{ steps.portable.outcome }}
           MF_PORTABLE_CONTRACTS: ${{ steps.portable.outputs.contracts }}
           MF_PORTABLE_NATIVE: ${{ steps.portable.outputs.native }}
@@ -622,9 +626,11 @@ jobs:
         with:
           python-version: '3.14'
       - name: Verify guides and execute reviewed host cases on Python 3.14
+        id: python_tests
+        run: python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates scripts.tests.test_contract_review scripts.tests.test_delivery scripts.tests.test_acceptance scripts.tests.test_assurance
+      - name: Run reviewed host cases
         id: guides
         run: |
-          python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates scripts.tests.test_contract_review scripts.tests.test_delivery scripts.tests.test_acceptance scripts.tests.test_assurance
           make guide-tests
           echo "Python 3.14 · reviewed exact host cases passed" >> "$GITHUB_STEP_SUMMARY"
       - name: Require execution receipts
@@ -640,6 +646,7 @@ jobs:
           MF_PSRAM_DP: ${{ steps.psram.outputs.dp }}
           MF_DIGEST: ${{ steps.digest.outcome }}
           MF_DIGEST_DIGEST: ${{ steps.digest.outputs.digest }}
+          MF_PYTHON_TESTS: ${{ steps.python_tests.outcome }}
           MF_GUIDES: ${{ steps.guides.outcome }}
           MF_GUIDES_GUIDES: ${{ steps.guides.outputs.guides }}
         run: python3 -B scripts/assurance.py receipts device-regression
@@ -651,24 +658,59 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test Bluetooth acceptance tools offline
-        id: swift
-        run: |
-          swift -D BLE_CONNECT_TESTS devices/scripts/ble_connect.swift
-          swift -D BLE_SDK_COMPAT_TESTS devices/scripts/ble_sdk_compat.swift
-          swift -D BLE_OTA_TESTS devices/scripts/ble_ota.swift
-          swift -D BLE_OTA_TESTS -D BLE_OTA_FAULTS devices/scripts/ble_ota.swift
-          swift -D BLE_PERIPHERAL_TESTS devices/scripts/ble_peripheral.swift
-          swiftc -warnings-as-errors -typecheck devices/scripts/ble_peripheral.swift
-          swiftc -typecheck devices/scripts/ble_ota.swift
-          swiftc -warnings-as-errors devices/scripts/ble_wearable_secure.swift -o "$RUNNER_TEMP/ble_wearable_secure"
-          "$RUNNER_TEMP/ble_wearable_secure" --self-test
-          "$RUNNER_TEMP/ble_wearable_secure" --self-test-finish-retry
-          "$RUNNER_TEMP/ble_wearable_secure" --self-test-fr26
-          swiftc devices/scripts/ble_mic1.swift -o "$RUNNER_TEMP/ble_mic1"
-          swiftc devices/scripts/ble_m4.swift -o "$RUNNER_TEMP/ble_m4"
+      - name: Offline Swift connect
+        id: connect
+        run: swift -D BLE_CONNECT_TESTS devices/scripts/ble_connect.swift
+      - name: Offline Swift compat
+        id: compat
+        run: swift -D BLE_SDK_COMPAT_TESTS devices/scripts/ble_sdk_compat.swift
+      - name: Offline Swift ota
+        id: ota
+        run: swift -D BLE_OTA_TESTS devices/scripts/ble_ota.swift
+      - name: Offline Swift faults
+        id: faults
+        run: swift -D BLE_OTA_TESTS -D BLE_OTA_FAULTS devices/scripts/ble_ota.swift
+      - name: Offline Swift peripheral
+        id: peripheral
+        run: swift -D BLE_PERIPHERAL_TESTS devices/scripts/ble_peripheral.swift
+      - name: Offline Swift type peripheral
+        id: type_peripheral
+        run: swiftc -warnings-as-errors -typecheck devices/scripts/ble_peripheral.swift
+      - name: Offline Swift type ota
+        id: type_ota
+        run: swiftc -typecheck devices/scripts/ble_ota.swift
+      - name: Offline Swift secure build
+        id: secure_build
+        run: swiftc -warnings-as-errors devices/scripts/ble_wearable_secure.swift -o "$RUNNER_TEMP/ble_wearable_secure"
+      - name: Offline Swift secure
+        id: secure
+        run: exec "$RUNNER_TEMP/ble_wearable_secure" --self-test
+      - name: Offline Swift finish
+        id: finish
+        run: exec "$RUNNER_TEMP/ble_wearable_secure" --self-test-finish-retry
+      - name: Offline Swift fr26
+        id: fr26
+        run: exec "$RUNNER_TEMP/ble_wearable_secure" --self-test-fr26
+      - name: Offline Swift mic1
+        id: mic1
+        run: swiftc devices/scripts/ble_mic1.swift -o "$RUNNER_TEMP/ble_mic1"
+      - name: Offline Swift m4
+        id: m4
+        run: swiftc devices/scripts/ble_m4.swift -o "$RUNNER_TEMP/ble_m4"
       - name: Require execution receipts
         if: always()
         env:
-          MF_SWIFT: ${{ steps.swift.outcome }}
+          MF_CONNECT: ${{ steps.connect.outcome }}
+          MF_COMPAT: ${{ steps.compat.outcome }}
+          MF_OTA: ${{ steps.ota.outcome }}
+          MF_FAULTS: ${{ steps.faults.outcome }}
+          MF_PERIPHERAL: ${{ steps.peripheral.outcome }}
+          MF_TYPE_PERIPHERAL: ${{ steps.type_peripheral.outcome }}
+          MF_TYPE_OTA: ${{ steps.type_ota.outcome }}
+          MF_SECURE_BUILD: ${{ steps.secure_build.outcome }}
+          MF_SECURE: ${{ steps.secure.outcome }}
+          MF_FINISH: ${{ steps.finish.outcome }}
+          MF_FR26: ${{ steps.fr26.outcome }}
+          MF_MIC1: ${{ steps.mic1.outcome }}
+          MF_M4: ${{ steps.m4.outcome }}
         run: python3 -B scripts/assurance.py receipts mac-probe-regression

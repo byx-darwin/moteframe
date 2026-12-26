@@ -14,11 +14,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 if __package__:
     from .acceptance import verify_group
-    from .delivery import startup
+    from .delivery import linked_bytes, startup
 else:
     sys.path.insert(0, str(ROOT))
     from scripts.acceptance import verify_group
-    from scripts.delivery import startup
+    from scripts.delivery import linked_bytes, startup
 from devices.scripts.firmware_budget import check_budget, check_ram_sections, layout, measure
 
 # Rust 1.100.1, slot A, bare then FreeRTOS. Flash, static span (including gaps).
@@ -176,7 +176,7 @@ def radio_elf(path, profile, rtos, dp=False):
     if top - bottom != msp or int.from_bytes(payload[:4], "little") != top:
         raise ValueError("wrong MSP reservation")
     stacks = ("idle_stack", "heartbeat_stack") if dp else ("fr29_idle_task_stack", "fr29_ble_task_stack")
-    layout(elf, "fr8029dp" if dp else "fr8029d", origin, symbols, stacks if rtos else ())
+    ram = layout(elf, "fr8029dp" if dp else "fr8029d", origin, symbols, stacks if rtos else ())
     tasks = 0
     section = elf.get_section_by_name(".freertos_stacks")
     diagnostic = reservations(dp, top, elf.get_section_by_name(".diagnostics"), section)
@@ -194,7 +194,7 @@ def radio_elf(path, profile, rtos, dp=False):
             lo = addr + size
     elif section or any(n in symbols for n in stacks):
         raise ValueError("unexpected RTOS stacks")
-    return len(payload), end - begin, msp, tasks, diagnostic
+    return len(payload), end - begin, msp, tasks, diagnostic, ram
 
 
 # Independent labels for the feature tuples printed in the wireless report.
@@ -225,9 +225,9 @@ def report(group, identity, flags, blob, sizes, reference, baseline):
     name = f"{group}/{runtime}/{variant}"
     limits = (9216, 2560) if mh else (216 * 1024, 40960 if name.startswith("dp/") else 4096)
     check_budget(sizes[:2], reference, limits, (256, 64) if mh else (1024, 128))
-    load, static, msp, tasks, diagnostic = sizes
+    load, static, msp, tasks, diagnostic, ram = sizes
     print(f"| {name} | {load} | {load-baseline[0]:+} | {static} | {static-baseline[1]:+} | "
-          f"{msp} | {tasks} | {diagnostic} | {hashlib.sha256(blob).hexdigest()} |")
+          f"{msp} | {tasks} | {diagnostic} | {ram['free']} | {ram['largest_gap']} | {hashlib.sha256(blob).hexdigest()} |")
     return chip, runtime, profile
 
 
@@ -306,13 +306,18 @@ def peripherals(work):
             check_ir(ir.read_text(), ports)
             blob = (work / target / "release" / binary).read_bytes()
             image = measure(blob, "mh1902t", rtos)
+            # Exercise the downstream reader against real linked reference artifacts.
+            evidence = linked_bytes(blob, ["idle_stack", "heartbeat_stack"] if rtos else [])
+            if evidence != dict(flash=image["load"], static_ram=image["static"], msp=image["msp"],
+                                tasks=image["task_stacks"], elf_sha256=image["sha256"]):
+                raise ValueError("product reader disagrees with reference ELF")
             from elftools.elf.elffile import ELFFile
             elf = ELFFile(io.BytesIO(blob))
             names = {s.name for s in elf.get_section_by_name(".symtab").iter_symbols()}
             for port in ("i2c", "adc", "spi"):
                 if (port.upper() + "_SAMPLE" in names) != (port in ports):
                     raise ValueError("peripheral sample marker mismatch")
-            sizes = tuple(image[k] for k in ("load", "static", "msp", "task_stacks", "reserved_diagnostics"))
+            sizes = tuple(image[k] for k in ("load", "static", "msp", "task_stacks", "reserved_diagnostics", "ram"))
             if key == "off":
                 base = sizes
             ref = (flash[rtos], (2384 if rtos else 32) + 8*(key == "all"))
@@ -328,8 +333,8 @@ def main():
     if (args.group == "mh") != (args.folder is None):
         parser.error("provide the matching image directory for radio groups only")
     print("### Reference ELF budgets (bytes, stack reservations only)\n")
-    print("| Profile | Flash | Δ | Static | Δ | MSP | Tasks | Diagnostics | ELF SHA-256 |")
-    print("|---|---:|---:|---:|---:|---:|---:|---:|---|")
+    print("| Profile | Flash | Δ | Static | Δ | MSP | Tasks | Diagnostics | Free RAM | Largest gap | ELF SHA-256 |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
     if args.group == "mh":
         with tempfile.TemporaryDirectory(prefix="mf-ports-") as work:
             peripherals(Path(work))

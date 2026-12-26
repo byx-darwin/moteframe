@@ -32,7 +32,7 @@ class ImageTests(unittest.TestCase):
     def test_summary_lists_diagnostic_region(self):
         rows = [dict(chip="fr8029d", runtime=rt, services=opts, storage="Flash", load=1,
                      delta_load=0, static=1, delta_static=0, msp=1, task_stacks=0,
-                     reserved_diagnostics=256, payload_sha256="a"*64)
+                     reserved_diagnostics=256, ram=dict(free=32, largest_gap=16), payload_sha256="a"*64)
                 for rt in ("bare", "freertos") for opts in budget.PROFILES]
         self.assertEqual(budget.summary(rows, ["fr8029d"]).count("| 256 |"), 10)
         with self.assertRaises(ValueError):

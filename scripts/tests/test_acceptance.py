@@ -50,7 +50,7 @@ class MatrixTests(unittest.TestCase):
     def test_mislabelled_dp_rows_are_rejected(self):
         from pathlib import Path
         with patch.object(profiles, "radio_graph", return_value=["peripheral"]), \
-                patch.object(profiles, "radio_elf", return_value=(100, 100, 1, 0, 0)), \
+                patch.object(profiles, "radio_elf", return_value=(100, 100, 1, 0, 0, dict(free=1, largest_gap=1))), \
                 patch.object(Path, "read_bytes", return_value=b"test"), patch("builtins.print"):
             with self.assertRaisesRegex(ValueError, "matrix"):
                 profiles.radio("dp", Path("."))

@@ -12,6 +12,103 @@ PORTABLE = {"moteframe-" + name for name in ("assets", "ble", "core", "display",
 RANK = {"crates": 0, "chips": 1, "boards": 2}
 
 
+MEMBERS = {
+    "fr8029d-evb": "boards/fr8029d-evb",
+    "fr802x-common": "chips/freqchip/fr802x/common",
+    "mh1902t-chip": "chips/megahunt/mh1902t",
+    **{n+"-chip": "chips/freqchip/fr802x/"+n for n in ("fr8026d", "fr8029d", "fr8029dp")},
+    **{n: "crates/"+n for n in ("ble-controller", "ble-host-trouble", "moteframe-services",
+                               "moteframe-bd1866", "moteframe-gh3026", "moteframe-sgm41562",
+                               "moteframe-sc7a20", "moteframe-gx112", "moteframe-ota",
+                               "moteframe-wearable-protocol")},
+}
+
+
+def membership(actual):
+    if actual != MEMBERS:
+        raise ValueError("review device workspace names and paths")
+
+
+def runtime(value):
+    return "freertos" in re.sub(r"[-_.+]", "", value.lower())
+
+
+def target_tree(text, expected=None):
+    """Read Cargo's depth-prefixed selected edges, preserving the offending path."""
+    path, found = [], set()
+    for line in text.splitlines():
+        if not line or line == "[build-dependencies]":
+            continue
+        match = re.fullmatch(r"([0-9]+)([^ ]+) v.+\|([^ ]*)(?: \(\*\))?", line)
+        if not match or int(match[1]) > len(path):
+            raise ValueError("unrecognized target graph")
+        name = match[2]
+        path[int(match[1]):] = [name]
+        flags = set(match[3].split(",")) if match[3] else set()
+        if runtime(name) or any(map(runtime, flags)):
+            raise ValueError("runtime dependency via " + " -> ".join(path))
+        if expected is not None and name in PORTABLE | MEMBERS.keys() and name not in expected:
+            raise ValueError("unexpected framework path " + " -> ".join(path))
+        if expected is not None and name in expected:
+            if flags != expected[name]:
+                raise ValueError("unexpected target features via " + " -> ".join(path))
+            found.add(name)
+    if not path or (expected is not None and found != expected.keys()):
+        raise ValueError("incomplete target graph")
+
+
+def device_features(selection):
+    if selection == ("--all-features",):
+        return None
+    expected = {name: set() for name in MEMBERS}
+    expected["moteframe-i2c"] = {"controller"}
+    expected["fr802x-common"] = {"radio-records"}
+    if not selection:
+        expected.update({
+            "ble-host-trouble": {"compact-peripheral", "default", "peripheral"},
+            "fr8026d-chip": {"default", "factory-trim", "fr802x-common", "jedec"},
+            "fr8029d-chip": {"default", "factory-trim", "gpio", "pwm", "saradc", "timer0", "touchkey"},
+            "fr8029d-evb": {"default", "gpio", "mic1", "touchkey"},
+            "fr8029dp-chip": {"default"}, "mh1902t-chip": {"default"}, "moteframe-services": {"default"},
+        })
+        expected["fr802x-common"].update({"factory-trim", "gpio", "pmu", "pwm", "saradc", "timer0", "touchkey"})
+    return expected
+
+
+def root_features(root, selection):
+    merged = device_features(selection)
+    expected = {root: merged[root]}
+    if root == "fr8026d-chip" and not selection:
+        expected["fr802x-common"] = {"factory-trim"}
+    if root == "fr8029d-chip":
+        expected["fr802x-common"] = merged["fr802x-common"]
+    if root == "fr8029d-evb":
+        expected["fr8029d-chip"] = set() if selection else {"gpio", "saradc", "touchkey"}
+        expected["fr802x-common"] = {"radio-records"}
+        if not selection:
+            expected["fr802x-common"].update({"gpio", "pmu", "saradc", "touchkey"})
+    if root == "fr802x-common":
+        expected[root] = set()
+    return expected
+
+
+def resolved_trees():
+    for target in ("thumbv8m.main-none-eabi", "thumbv7m-none-eabi"):
+        args = ("tree", "--workspace", "--target", target, "--prefix", "depth", "--format", "{p}|{f}")
+        for selection in ((), ("--no-default-features",), ("--all-features",)):
+            target_tree(cargo(*args, "--manifest-path", "devices/Cargo.toml", "-e", "normal,build", *selection),
+                        device_features(selection))
+        for selection in ((), ("--no-default-features",)):
+            for root, path in MEMBERS.items():
+                if path.startswith(("boards/", "chips/")):
+                    target_tree(cargo("tree", "-p", root, *args[2:], "--manifest-path", "devices/Cargo.toml",
+                                      "-e", "normal,build", *selection), root_features(root, selection))
+            expected = {n: set() for n in PORTABLE}
+            if not selection:
+                expected["moteframe-ui"] = {"default", "layout", "refresh", "damage"}
+            target_tree(cargo(*args, "-e", "normal", *selection), expected)
+
+
 def layers(graph):
     # A non-increasing rank on every edge also constrains every transitive path.
     for source, targets in graph.items():
@@ -38,14 +135,14 @@ def device_graph(packages):
         src = Path(pkg["manifest_path"]).resolve().parent.relative_to(ROOT / "devices").as_posix()
         features = pkg["features"]
         declared = set(features).union(*features.values())
-        if any("freertos" in f.lower().replace("-", "").replace("_", "") for f in declared):
+        if any(map(runtime, declared)):
             raise ValueError("runtime selection belongs in firmware")
         for dep in pkg["dependencies"]:
             if dep["kind"] == "dev":
                 continue
             name = dep["name"]
-            if "freertos" in name.lower() or any("freertos" in flag.lower() for flag in dep["features"]):
-                raise ValueError("runtime dependency belongs in firmware")
+            if runtime(name) or runtime(dep.get("rename") or "") or any(map(runtime, dep["features"])):
+                raise ValueError(f"runtime dependency via {src} -> {name}")
             if "path" not in dep:
                 if name in paths.values() or name in PORTABLE:
                     raise ValueError("foreign framework dependency")
@@ -76,9 +173,13 @@ def contracts():
     policy_map((path, path.read_text()) for path in (ROOT / "docs/standards").glob("*.md"))
     meta = ("metadata", "--format-version", "1", "--no-deps", "--all-features")
     defaults(json.loads(cargo(*meta))["packages"])
-    count = device_graph(json.loads(cargo(*meta, "--manifest-path", "devices/Cargo.toml"))["packages"])
+    packages = json.loads(cargo(*meta, "--manifest-path", "devices/Cargo.toml"))["packages"]
+    count = device_graph(packages)
+    membership({p["name"]: Path(p["manifest_path"]).resolve().parent.relative_to(ROOT/"devices").as_posix()
+                for p in packages})
+    resolved_trees()
     artifacts = cargo("build", "--lib", "--workspace", "--message-format=json")
-    if count != 16:
+    if count != len(MEMBERS) or count != len(packages):
         raise ValueError("review device workspace membership")
     if __package__:
         from .cargo_artifacts import library_flags, target_libraries
@@ -100,6 +201,7 @@ def contracts():
 # Ordered, independent expectations. Each key names a step and the receipts it must emit.
 JOBS = {
     "offline-regression": {
+        "secrets": ("make secrets", ()),
         "portable": ("make skills check build sdk-switch", ("contracts", "native")),
         "sanitize": ("make sdk-sanitize power-replay", ("sanitize", "joint")),
         "setup": ("cargo +nightly-2026-05-12 miri setup", ()),
@@ -111,9 +213,26 @@ JOBS = {
         "summaries": ("make peripheral-summary ", ("product", "mh", "services")),
         "psram": ("scripts/profile_budget.py dp ", ("dp",)),
         "digest": ("scripts/profile_budget.py digest ", ("digest",)),
+        "python_tests": ("python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates"
+                         " scripts.tests.test_contract_review scripts.tests.test_delivery"
+                         " scripts.tests.test_acceptance scripts.tests.test_assurance", ()),
         "guides": ("make guide-tests", ("guides",)),
     },
-    "mac-probe-regression": {"swift": ("swift -D BLE_CONNECT_TESTS ", ())},
+    "mac-probe-regression": {
+        "connect": ('swift -D BLE_CONNECT_TESTS devices/scripts/ble_connect.swift', ()),
+        "compat": ('swift -D BLE_SDK_COMPAT_TESTS devices/scripts/ble_sdk_compat.swift', ()),
+        "ota": ('swift -D BLE_OTA_TESTS devices/scripts/ble_ota.swift', ()),
+        "faults": ('swift -D BLE_OTA_TESTS -D BLE_OTA_FAULTS devices/scripts/ble_ota.swift', ()),
+        "peripheral": ('swift -D BLE_PERIPHERAL_TESTS devices/scripts/ble_peripheral.swift', ()),
+        "type_peripheral": ('swiftc -warnings-as-errors -typecheck devices/scripts/ble_peripheral.swift', ()),
+        "type_ota": ('swiftc -typecheck devices/scripts/ble_ota.swift', ()),
+        "secure_build": ('swiftc -warnings-as-errors devices/scripts/ble_wearable_secure.swift -o "$RUNNER_TEMP/ble_wearable_secure"', ()),
+        "secure": ('exec "$RUNNER_TEMP/ble_wearable_secure" --self-test', ()),
+        "finish": ('exec "$RUNNER_TEMP/ble_wearable_secure" --self-test-finish-retry', ()),
+        "fr26": ('exec "$RUNNER_TEMP/ble_wearable_secure" --self-test-fr26', ()),
+        "mic1": ('swiftc devices/scripts/ble_mic1.swift -o "$RUNNER_TEMP/ble_mic1"', ()),
+        "m4": ('swiftc devices/scripts/ble_m4.swift -o "$RUNNER_TEMP/ble_m4"', ()),
+    },
 }
 
 
@@ -127,7 +246,6 @@ def commands(key, primary):
         "summaries": ['make external-product PYTHON="$model"',
                       'make peripheral-summary PYTHON="$model" >> "$GITHUB_STEP_SUMMARY"',
                       'make firmware-summary PYTHON="$model" >> "$GITHUB_STEP_SUMMARY"'],
-        "swift": ["swift -D BLE_CONNECT_TESTS devices/scripts/ble_connect.swift"],
         "policy": ["make supply-chain", "typos --hidden --exclude .git"],
     }.get(key, [primary])
 
@@ -169,7 +287,17 @@ def receipts(job, args):
 
 def workflow(source):
     """Check the repository's locked block-style workflow, not arbitrary YAML."""
-    chunks = re.split(r"(?m)^  ([a-z-]+):\n", source.split("\njobs:\n", 1)[-1])
+    header, separator, jobs = source.partition("\njobs:\n")
+    if not separator or re.search(r"(?m)^[\x22\x27]?defaults[\x22\x27]?\s*:", header):
+        raise ValueError("unexpected top-level defaults")
+    all_commands = [line.strip().removeprefix("run: ").removeprefix("- run: ")
+                    for line in jobs.splitlines()]
+    for group in JOBS.values():
+        for key, (primary, _) in group.items():
+            if key in JOBS["mac-probe-regression"] or key in {"secrets", "python_tests"}:
+                if all_commands.count(primary) != 1:
+                    raise ValueError("missing or duplicate independent gate")
+    chunks = re.split(r"(?m)^  ([a-z-]+):\n", jobs)
     if chunks[0] or chunks[1::2] != list(JOBS):
         raise ValueError("unexpected CI job set")
     for job, body in zip(chunks[1::2], chunks[2::2]):
@@ -188,6 +316,9 @@ def workflow(source):
                 command = JOBS[job][key][0]
                 lines = [line.removeprefix("        run: ").removeprefix("          ")
                          for line in step.splitlines() if line.startswith(("        run: ", "          "))]
+                if job == "mac-probe-regression" or key in {"python_tests", "secrets"}:
+                    if lines != [command] or step.splitlines()[-1] != "        run: " + command:
+                        raise ValueError("expected a single standalone command")
                 last = -1
                 for required in commands(key, command):
                     if lines.count(required) != 1 or lines.index(required) <= last:

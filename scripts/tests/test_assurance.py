@@ -88,6 +88,17 @@ class Assurance(unittest.TestCase):
         with self.assertRaises(ValueError):
             layout(*args)
         data["sh_size"] -= 1
+        for name in (".freertos_stacks", ".diagnostics"):
+            section = Section(name, 64, 8)
+            section.update(sh_flags=1, sh_type="SHT_NOBITS")
+            elf.iter_sections.return_value = [data, bss, section]
+            with self.assertRaises(ValueError):
+                layout(*args)
+        elf.iter_sections.return_value = [data, bss]
+        segment.update(p_vaddr=origin, p_memsz=16)
+        with self.assertRaises(ValueError):
+            layout(*args)
+        segment.update(p_vaddr=0x20000000, p_memsz=48)
         syms["b"]["st_value"] -= 1
         with self.assertRaises(ValueError):
             layout(*args)
@@ -234,3 +245,179 @@ class Assurance(unittest.TestCase):
                          ("steps.miri.outcome", "steps.setup.outcome")]:
             with self.subTest(old=old), self.assertRaises(ValueError):
                 workflow(text.replace(old, new))
+
+    def test_segment_tail_without_collision(self):
+        from devices.scripts.firmware_budget import coverage, region
+        coverage((16, 48, 16), [(16, 16, True), (48, 16, False)])
+        for span in [(16, 49, 16), (16, 48, 17), (0, 64, 32)]:
+            with self.assertRaises(ValueError):
+                coverage(span, [(16, 16, True), (48, 16, False)])
+        self.assertEqual(region(0, 64, [(0, 16), (80, 16)], [(64, 128, 0)]),
+                         dict(free=32, largest_gap=32))
+        self.assertEqual(region(0, 64, [(0, 16), (32, 16)]), dict(free=32, largest_gap=16))
+        for bad in [[(0, 16), (72, 16)], [(60, 12)], [(129, 1)]]:
+            with self.assertRaises(ValueError):
+                region(0, 64, bad, [(64, 128, 0)])
+
+    def test_indirect_dependencies(self):
+        from scripts import assurance as gate
+        for flag in ("free-rtos", "Free_RTOS", "freertos", "free.rtos"):
+            pkg = dict(name="a", manifest_path=str(ROOT / "devices/crates/a/Cargo.toml"),
+                       dependencies=[dict(name="other", features=[flag], kind=None)], features={})
+            with self.assertRaises(ValueError):
+                gate.device_graph([pkg])
+            with self.assertRaisesRegex(ValueError, "root -> indirect -> vendor"):
+                gate.target_tree("0root v1|\n1indirect v1|\n2vendor v1|" + flag)
+        members = dict(gate.MEMBERS)
+        members["replacement"] = members.pop("fr8029d-chip")
+        with self.assertRaises(ValueError):
+            gate.membership(members)
+        with self.assertRaises(ValueError):
+            gate.target_tree("0moteframe-ui v1|damage,default,layout,refresh,frame-pacing",
+                             {"moteframe-ui": {"damage", "default", "layout", "refresh"}})
+
+    def test_mandatory_subcommands(self):
+        from scripts.assurance import workflow
+        source = (ROOT / ".github/workflows/check.yml").read_text()
+        for key in ("BLE_OTA_FAULTS", "--self-test-finish-retry", "run: make secrets",
+                    "scripts.tests.test_skills", "BLE_PERIPHERAL_TESTS", "--self-test-fr26"):
+            line, = [s for s in source.splitlines(True) if key in s]
+            for replacement in ("", line + line, line.rstrip()+" || true\n"):
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    workflow(source.replace(line, replacement))
+
+    def test_examples_are_not_policies(self):
+        with self.assertRaises(ValueError):
+            delivery.policy_map([(Path("r.md"), "text `a\n**RT-99 sample**\nb` end")])
+        for wrapper in ("~~~txt\n%s\n~~~", "```\n%s\n```", "<!--\n%s\n-->"):
+            text = "**RT-01 Must**\n" + wrapper % "**RT-99 fake**"
+            self.assertEqual(delivery.policy_map([(Path("r.md"), text)]), {"RT-01": "r.md"})
+
+    def test_stop_intake_before_drain(self):
+        events = ("start ready post:x open:A dma:A stopping rejected:y dispatch:x done:x "
+                  "cancel:A idle:A release:A stop:A off").split()
+        self.assertEqual(contract_review.joint(events)["rejected"], 1)
+        for change in ("post:y", "open:B", "stopping", "arm", "dma:B"):
+            with self.assertRaises(ValueError):
+                contract_review.joint([change if s == "rejected:y" else s for s in events])
+
+    def test_deadlines(self):
+        for tick, result in [(0, "complete"), (1, "timeout"), (2, "timeout")]:
+            events = ["start", "ready", "open:A", "dma:A", result+":A", "take:A",
+                      "idle:A", "release:A", "stop:A", "stopping", "off"]
+            trace = dict(events=events, clock={"A": dict(start=4294967294, wait=3, at=tick,
+                                                        signals=["cancel", "complete"])})
+            self.assertEqual(contract_review.joint(trace)["taken"], 1)
+            for replacement in ([], ["take:A", "take:A"], ["take:B"]):
+                with self.assertRaises(ValueError):
+                    contract_review.joint(dict(trace, events=events[:5]+replacement+events[6:]))
+            for wrong in {"timeout", "complete", "cancel"} - {result}:
+                with self.assertRaises(ValueError):
+                    contract_review.joint(dict(trace, events=events[:4]+[wrong+":A"]+events[5:]))
+            for at in (4294967293, -1, True, 4294967296):
+                trace["clock"]["A"]["at"] = at
+                with self.assertRaises(ValueError):
+                    contract_review.joint(trace)
+
+    def test_product_change_renews_evidence(self):
+        rules = {k: dict(mode="inherit", evidence="old", source="downstream.md", scope="app")
+                 for k in ("DS-01", "DS-02")}
+        old = dict(revision="a"*40, lock_sha256="c"*64, bin="demo", rules=rules,
+                   profile=dict(target="thumbv7m-none-eabi", features=[], framework={"moteframe-core": []}),
+                   artifact=dict(product_revision="d"*40, source="src/main.rs", runtime="bare",
+                                 elf_sha256="b"*64, flash=256, static_ram=16, msp=128, tasks=0))
+        delivery.validate_record(old)
+        for field, value in (("product_revision", "e"*40), ("source", "src/other.rs"),
+                             ("elf_sha256", "f"*64), ("flash", 255)):
+            new = copy.deepcopy(old)
+            new["artifact"][field] = value
+            with self.assertRaisesRegex(ValueError, "refresh"):
+                delivery.upgrade(old, new)
+            new["rules"]["DS-02"]["evidence"] = "rerun"
+            delivery.upgrade(old, new)
+            with self.assertRaises(ValueError):
+                delivery.check_rollback(old, new)
+        new.pop("artifact")
+        with self.assertRaises(ValueError):
+            delivery.upgrade(old, new)
+
+    def test_elf_identity_and_measurement(self):
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "product.elf"
+            path.write_bytes(b"first")
+            metrics = dict(flash=200, static_ram=10, msp=20, tasks=0)
+            row = dict(metrics, elf_sha256=delivery.digest(path.read_bytes()))
+            record = dict(bin="app", artifact=dict(row))
+            budget = path.with_suffix(".json")
+            budget.write_text(json.dumps(dict(app=dict(limit=metrics, baseline=metrics,
+                growth=dict.fromkeys(metrics, 0), minimum=dict(msp=20, tasks=0)))))
+            with patch.object(delivery, "linked_bytes", return_value=row):
+                delivery.check_artifact(record, path, budget)
+                record["artifact"]["flash"] -= 1
+                with self.assertRaisesRegex(ValueError, "metrics"):
+                    delivery.check_artifact(record, path, budget)
+                path.write_bytes(b"other")
+                with self.assertRaisesRegex(ValueError, "wrong product ELF"):
+                    delivery.check_artifact(record, path, budget)
+
+    def test_timed_teardown(self):
+        events = ("start ready open:A dma:A stopping cancel:A take:A idle:A "
+                  "ignored:A release:A stop:A off").split()
+        record = dict(start=3, wait=3, at=5, signals=["cancel"])
+        trace = dict(events=events, clock={"A": record})
+        self.assertEqual(contract_review.joint(trace)["ignored"], 1)
+        for field, value in (("wait", 0), ("wait", 2**31), ("signals", ["cancel", "cancel"]),
+                             ("signals", []), ("at", 6)):
+            with self.assertRaises(ValueError):
+                contract_review.joint(dict(trace, clock={"A": dict(record, **{field: value})}))
+        with self.assertRaises(ValueError):
+            contract_review.joint(dict(trace, clock={"B": record}))
+
+    def test_independent_device_roots(self):
+        from scripts.assurance import device_features, target_tree, root_features
+        for selection in [(), ("--no-default-features",)]:
+            expected = device_features(selection)
+            text = "\n".join("0"+k+" v1|"+",".join(v) for k, v in expected.items())
+            target_tree(text, expected)
+            with self.assertRaises(ValueError):
+                target_tree(text+"\n1moteframe-ui v1|frame-pacing,refresh", expected)
+        expected = root_features("fr8026d-chip", ())
+        text = "0fr8026d-chip v1|default,factory-trim,fr802x-common,jedec\n1fr802x-common v1|factory-trim"
+        target_tree(text, expected)
+        with self.assertRaises(ValueError):
+            target_tree(text+",pwm", expected)
+
+    def test_standalone_steps(self):
+        from scripts.assurance import workflow
+        source = (ROOT / ".github/workflows/check.yml").read_text()
+        with self.assertRaises(ValueError):
+            workflow(source.replace("jobs:", "defaults:\n  run:\n    shell: echo {0}\njobs:"))
+        for key in ("BLE_OTA_FAULTS", "run: make secrets", "scripts.tests.test_skills"):
+            line, = [s for s in source.splitlines(True) if key in s]
+            with self.assertRaises(ValueError):
+                workflow(source.replace(line, line+"      - name: duplicate\n"+line))
+
+    def test_intake_guards_without_other_faults(self):
+        for content in ("stopping open:A stop:A", "open:A stopping dma:A stop:A idle:A release:A",
+                        "open:A stop:A stopping arm sleep irq restored ack",
+                        "open:A stop:A stopping post:y dispatch:y done:y"):
+            with self.assertRaises(ValueError):
+                contract_review.joint(("start ready "+content+" off").split())
+
+    def test_chronology_and_unconsumed_result(self):
+        def ticket(name):
+            return [op+":"+name for op in ("open","dma","complete","idle","take","release","stop")]
+        a, b = ticket("A"), ticket("B")
+        clock = dict(start=100, wait=10, at=104, signals=["complete"])
+        events = ["start", "ready"]+a+b+["stopping", "off"]
+        for start, at in ((104,105), (105,106)):
+            contract_review.joint(dict(events=events, clock=dict(A=clock, B=dict(clock, start=start, at=at))))
+        contract_review.joint(dict(events=events, clock=dict(A=dict(clock, start=2**32-6, at=2**32-2),
+                                                             B=dict(clock, start=0, at=2))))
+        with self.assertRaises(ValueError):
+            contract_review.joint(dict(events=events, clock=dict(A=clock, B=dict(clock, start=101, at=102))))
+        events = ["start","ready"]+a[:4]+"arm sleep irq restored ack".split()+a[4:]+["stopping","off"]
+        with self.assertRaises(ValueError):
+            contract_review.joint(dict(events=events, clock=dict(A=clock)))

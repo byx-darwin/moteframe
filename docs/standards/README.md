@@ -82,3 +82,15 @@ MoteFrame 自行维护 18 个入口。四项新增指南和增强版 `embedded-n
 | 15 | [联合回放](../../scripts/probes/joint-example.json)、公开 API、所有权 | `make power-replay` 运行电源及联合样例。用 `python3 -B -m unittest scripts.tests.test_assurance` 复核反例。Miri 和原生 Debug、Release 共用资源占用检查，C 端仍单独用消毒器。 |
 
 单条联合记录用 `python3 -B scripts/contract_review.py joint "$TRACE"`。按 [模块规则](module-design.md#事件队列)和[共享会话](runtime-safety.md#联合回放)解释事件。工具只验证记录自洽性，不能推断缺失的电气观测。
+
+## 第十六至第十八阶段
+
+在框架根运行 `make check`。离线前缓存根和 devices 工作区的锁定依赖。指南入口与公开白名单沿用 V5。
+
+| 阶段 | 增量检查 | 验收边界 |
+| --- | --- | --- |
+| 16 | [模块和区域](module-design.md)核对成员身份、两种 ARM 目标的实际特性和加载区间。五组预算增加 RAM 余量与最大连续空闲区。 | 目标依赖树、链接结果分别检查。未覆盖的板型和物理别名须单独审阅。 |
+| 17 | [交付](downstream.md#产品镜像证据)比对本地产品提交、入口、镜像和资源。规范解析排除注释和围栏样例。 | 独立核对密钥扫描、Python 专项和 13 个 Mac 步骤的执行结果。作业缺失或取消须在对应提交核实。 |
+| 18 | [停机与定时回放](runtime-safety.md#定时联合记录)和[消费者](../../scripts/probes/consumer.rs)覆盖排空、竞争、异常及重试。 | 合成时钟与主机调用不能证明中断时序或外围硬件已经停稳。 |
+
+快速反例检查用 `python3 -B -m unittest scripts.tests.test_assurance`。再运行 `make assurance power-replay`。预算、SDK 与 Miri 沿用各自的独立入口。

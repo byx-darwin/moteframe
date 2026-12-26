@@ -68,8 +68,15 @@ def policies(revision="HEAD"):
 
 
 def policy_map(documents):
+    if __package__:
+        from .check_skills import markdown
+    else:
+        from check_skills import markdown
     result = {}
     for path, text in documents:
+        text = "\n".join(line for kind, line in markdown(text) if kind is None)
+        if "`" in text:
+            raise ValueError("use single-line inline code in standards")
         for key in re.findall(r"^(?:## |\| |(?:- )?\*\*)([A-Z]+-\d\d)\b", text, re.M):
             if key in result:
                 raise ValueError("ambiguous policy")
@@ -100,11 +107,115 @@ def selection(profile):
             raise ValueError("expected sorted unique feature names")
 
 
+def artifact_fields(item):
+    fields = {"product_revision", "source", "runtime", "elf_sha256", "flash", "static_ram", "msp", "tasks"}
+    if not isinstance(item, dict) or item.get("runtime") not in ("bare", "freertos"):
+        raise ValueError("invalid product runtime")
+    if item["runtime"] == "freertos":
+        fields.add("task_symbols")
+        names = item.get("task_symbols")
+        if not isinstance(names, list) or not names or sorted(set(map(label, names))) != names:
+            raise ValueError("missing or duplicate task stack symbols")
+    if (set(item) != fields or not re.fullmatch("[0-9a-f]{40}", label(item["product_revision"]))
+            or not re.fullmatch("[0-9a-f]{64}", label(item["elf_sha256"]))
+            or not isinstance(item["source"], str)
+            or not re.fullmatch(r"(?:[A-Za-z0-9_][\w.-]*/)*[A-Za-z0-9_][\w.-]*\.rs", item["source"])
+            or any(type(item[k]) is not int or not 0 <= item[k] < 2**32
+                   for k in ("flash", "static_ram", "msp", "tasks"))
+            or not item["flash"] or not item["msp"] or bool(item["tasks"]) != ("task_symbols" in item)):
+        raise ValueError("invalid product artifact")
+
+
+def product_checkout(folder, artifact):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=folder, stderr=subprocess.DEVNULL,
+                                       text=True, timeout=30).strip()
+
+    source = folder.resolve() / artifact["source"]
+    if (source.resolve() != source or not source.is_file()
+            or git("rev-parse", "HEAD") != artifact["product_revision"]
+            or git("status", "--porcelain", "--untracked-files=all")
+            or not git("ls-files", "--error-unmatch", "--", "Cargo.toml", "Cargo.lock", artifact["source"])):
+        raise ValueError("unmatched product checkout")
+
+
+def linked_bytes(blob, task_symbols):
+    """Optional private Cortex-M XIP convention. No product code is executed."""
+    from io import BytesIO
+    from elftools.elf.elffile import ELFFile
+
+    elf = ELFFile(BytesIO(blob))
+    if (elf["e_machine"] != "EM_ARM" or elf["e_type"] != "ET_EXEC"
+            or elf.elfclass != 32 or not elf.little_endian):
+        raise ValueError("expected a linked ARM image")
+    loads = sorted((s["p_paddr"], s["p_filesz"]) for s in elf.iter_segments()
+                   if s["p_type"] == "PT_LOAD" and s["p_filesz"])
+    if not loads or any(a+n != b for (a, n), (b, _) in zip(loads, loads[1:])):
+        raise ValueError("expected one contiguous load image")
+    table = elf.get_section_by_name(".symtab")
+
+    import sys
+    if not __package__:
+        sys.path.insert(0, str(ROOT))
+    from devices.scripts.firmware_budget import mapped_region
+
+    symbols = {}
+    for name in ["__stack_bottom", "__stack_top", *task_symbols]:
+        entry, = table.get_symbol_by_name(name)
+        symbols[name] = entry
+    image_end = loads[-1][0]+loads[-1][1]
+    if not 0 < loads[0][0] < image_end <= 0x20000000:
+        raise ValueError("unsupported flash layout")
+    mapped_region(elf, loads[0][0], image_end, 0x20000000, 0x40000000, symbols, task_symbols)
+    data, bss = (elf.get_section_by_name(n) for n in (".data", ".bss"))
+    begin, end = data["sh_addr"], bss["sh_addr"]+bss["sh_size"]
+    bottom, top = (symbols[n]["st_value"] for n in ("__stack_bottom", "__stack_top"))
+    separate = elf.get_section_by_name(".freertos_stacks")
+    area = separate if separate is not None else bss
+    cursor = area["sh_addr"]
+    limit = cursor + area["sh_size"]
+    if separate is not None and not end <= cursor <= limit <= bottom:
+        raise ValueError("invalid stack section")
+    total = 0
+    for address, size in sorted((symbols[n]["st_value"], symbols[n]["st_size"]) for n in task_symbols):
+        if not size or not cursor <= address < address+size <= limit:
+            raise ValueError("invalid task reservation")
+        cursor = address+size
+        total += size
+    if separate is not None and total != separate["sh_size"]:
+        raise ValueError("incomplete stack inventory")
+    return dict(flash=sum(size for _, size in loads), static_ram=end-begin,
+                msp=top-bottom, tasks=total, elf_sha256=digest(blob))
+
+
+def check_artifact(record, elf, budget):
+    if __package__:
+        from .acceptance import product, load
+    else:
+        from acceptance import product, load
+    item = record["artifact"]
+    if not elf.is_file() or elf.is_symlink() or elf.stat().st_size > 64*1024*1024:
+        raise ValueError("invalid product ELF")
+    blob = elf.read_bytes()
+    if digest(blob) != item["elf_sha256"]:
+        raise ValueError("wrong product ELF")
+    try:
+        measured = linked_bytes(blob, item.get("task_symbols", []))
+    except Exception:
+        raise ValueError("unsupported product layout or missing ELF reader") from None
+    if any(item[key] != value for key, value in measured.items()):
+        raise ValueError("product metrics disagree with ELF")
+    product(load(budget), {record["bin"]: measured})
+
+
 def validate_record(record, today=None, rules=None):
     required = {"revision", "lock_sha256", "bin", "rules"}
     if isinstance(record, dict) and "profile" in record:
         selection(record["profile"])
         required.add("profile")
+        if "artifact" in record:
+            artifact_fields(record["artifact"])
+            required.add("artifact")
     if (not isinstance(record, dict) or set(record) != required
             or not re.fullmatch("[0-9a-f]{40}", label(record["revision"]))
             or not re.fullmatch("[0-9a-f]{64}", label(record["lock_sha256"]))
@@ -141,7 +252,9 @@ def upgrade(old, new):
         raise ValueError("review missing product or policy coverage")
     if "profile" in old and "profile" not in new:
         raise ValueError("cannot remove release selection")
-    changed = any(old.get(key) != new.get(key) for key in ("revision", "lock_sha256", "profile"))
+    if "artifact" in old and "artifact" not in new:
+        raise ValueError("cannot drop product evidence")
+    changed = any(old.get(key) != new.get(key) for key in ("revision", "lock_sha256", "profile", "artifact"))
     for key, rule in old["rules"].items():
         replacement = new["rules"][key]
         if (rule["mode"] == "exception" and replacement["mode"] != "exception"
@@ -170,6 +283,8 @@ def check_rollback(original, current):
         raise ValueError("rollback target differs")
     if "profile" in original and original["profile"] != current.get("profile"):
         raise ValueError("rollback profile differs")
+    if original.get("artifact") != current.get("artifact"):
+        raise ValueError("rollback artifact differs")
     upgrade(original, current)
     if original["rules"]["DS-02"]["evidence"] == current["rules"]["DS-02"]["evidence"]:
         raise ValueError("rollback requires fresh verification")
@@ -217,6 +332,8 @@ def resolved(record, manifest, framework=ROOT):
     if (sorted(nodes[root]["features"]) != profile["features"]
             or not set(binary.get("required-features", [])) <= set(profile["features"])):
         raise ValueError("disabled release bin or different selection")
+    if "artifact" in record and Path(binary["src_path"]).resolve() != manifest.parent.resolve()/record["artifact"]["source"]:
+        raise ValueError("wrong product bin source")
     providers = {}
     for base in (framework, framework / "devices"):
         raw = subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--no-deps", "--frozen",
@@ -264,7 +381,7 @@ def resolved(record, manifest, framework=ROOT):
         raise ValueError("missing normal dependency")
 
 
-def downstream(path, binary, previous=None, strict=False, rollback=None, framework=ROOT):
+def downstream(path, binary, previous=None, strict=False, rollback=None, framework=ROOT, elf=None, budget=None):
     """Check declarations, optionally resolving the frozen product graph."""
     try:
         import tomllib
@@ -291,6 +408,8 @@ def downstream(path, binary, previous=None, strict=False, rollback=None, framewo
     revision = head()
     record = json.loads(read(path), object_pairs_hook=unique)
     check_index(record, revision, lock, binary, policies(revision), date.today())
+    if ("artifact" in record) != bool(elf) or bool(elf) != bool(budget):
+        raise ValueError("provide both ELF and budget for artifact evidence")
     if previous:
         old = json.loads(read(previous), object_pairs_hook=unique)
         validate_record(old, rules=policies(old["revision"]))
@@ -315,11 +434,19 @@ def downstream(path, binary, previous=None, strict=False, rollback=None, framewo
                 stderr=subprocess.DEVNULL, timeout=30)
         if not clean():
             raise ValueError("expected a clean framework")
+        if elf:
+            product_checkout(path.parent, record["artifact"])
         resolved(record, path.with_name("Cargo.toml"), framework)
+        if elf:
+            check_artifact(record, elf, budget)
+            product_checkout(path.parent, record["artifact"])
         if (not clean() or lock != read(path.with_name("Cargo.lock")) or
                 manifest != tomllib.loads(read(path.with_name("Cargo.toml")).decode())):
             raise ValueError("inputs changed during resolution")
-        print("Frozen product dependency graph matches selection (not build evidence)")
+        if elf:
+            print("Product revision, selected bin, ELF digest and linked budgets matched")
+        else:
+            print("Frozen product dependency graph matches selection (not build evidence)")
     else:
         print("Downstream declarations match HEAD, bin, rules and product lock (not build evidence)")
 
@@ -328,12 +455,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--index", type=Path)
     parser.add_argument("--bin")
+    parser.add_argument("--elf", type=Path)
+    parser.add_argument("--budget", type=Path)
     parser.add_argument("--previous", type=Path)
     parser.add_argument("--resolved", action="store_true")
     parser.add_argument("--rollback", type=Path)
     parser.add_argument("--framework", type=Path, default=ROOT)
     args = parser.parse_args()
-    if not any((args.index, args.bin, args.previous, args.resolved, args.rollback, args.framework != ROOT)):
+    if not any((args.index, args.bin, args.previous, args.resolved, args.rollback, args.elf, args.budget, args.framework != ROOT)):
         if __package__:
             from .sdk_probe import sdk_switch
         else:
@@ -341,7 +470,7 @@ if __name__ == "__main__":
         sdk_switch()
     elif args.index and args.bin:
         try:
-            downstream(args.index, args.bin, args.previous, args.resolved, args.rollback, args.framework)
+            downstream(args.index, args.bin, args.previous, args.resolved, args.rollback, args.framework, args.elf, args.budget)
         except (ValueError, KeyError, AttributeError, TypeError, OSError, RecursionError, subprocess.SubprocessError):
             raise SystemExit("invalid downstream declarations or unreadable product inputs") from None
     else:

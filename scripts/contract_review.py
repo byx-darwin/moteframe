@@ -161,8 +161,38 @@ def label_event(event):
     return action, separator, token
 
 
+def decision(sample):
+    """Resolve simultaneous signals at one observation tick in the u32 half range."""
+    if not isinstance(sample, dict) or set(sample) != {"start", "wait", "at", "signals"}:
+        raise ValueError("missing timing evidence")
+    start, wait, at = (sample[k] for k in ("start", "wait", "at"))
+    signals = sample["signals"]
+    if (any(type(n) is not int or not 0 <= n < 2**32 for n in (start, wait, at))
+            or not 0 < wait < 2**31 or not isinstance(signals, list)
+            or any(s not in ("complete", "cancel") for s in signals)
+            or len(set(signals)) != len(signals)):
+        raise ValueError("invalid clock or pending signals")
+    elapsed = (at-start) % 2**32
+    if elapsed >= 2**31:
+        raise ValueError("ambiguous clock interval")
+    if elapsed >= wait:
+        return "timeout"
+    if not signals:
+        raise ValueError("no terminal signal")
+    return "complete" if "complete" in signals else "cancel"
+
+
 def joint(events):
     """One module, two FIFO slots, one DMA channel. Replay both views of each ticket."""
+    timed = isinstance(events, dict)
+    pending, taken = set(), set()
+    previous = None
+    if timed:
+        if set(events) != {"events", "clock"} or not isinstance(events["clock"], dict) or not events["clock"]:
+            raise ValueError("missing clock records")
+        clock = events["clock"]
+        decisions = {label(k): decision(v) for k, v in clock.items()}
+        events = events["events"]
     if not isinstance(events, list) or events[:1] != ["start"] or events[-1:] != ["off"] or "stopping" not in events:
         raise ValueError("incomplete lifecycle")
     rail, ownership = ["on"], []
@@ -180,10 +210,10 @@ def joint(events):
                 raise ValueError("duplicate admission identifier")
             posted.add(token)
             full = len(queue) == 2
-            if action == "rejected" and (not ready or full or sleeping):
+            if action == "rejected" and (not ready or stopping or full or sleeping):
                 rejected += 1
                 overflow += int(full)
-            elif action == "post" and ready and not full and not sleeping:
+            elif action == "post" and ready and not stopping and not full and not sleeping:
                 queue.append(token)
             else:
                 raise ValueError("invalid queue admission")
@@ -191,6 +221,11 @@ def joint(events):
             ready = True
         elif not ready:
             raise ValueError("event before initialization")
+        elif stopping and action in ("open", "dma", "arm", "stopping"):
+            raise ValueError("new work after intake closed")
+        elif action == "take" and sep and timed and token in pending and not sleeping:
+            pending.remove(token)
+            taken.add(token)
         elif action == "dispatch" and sep and running is None and queue and queue[0] == token and not sleeping:
             running = queue.pop(0)
         elif action == "done" and sep and running == token:
@@ -200,11 +235,20 @@ def joint(events):
             if action == "dma":
                 if owner is not None:
                     raise ValueError("busy buffer")
+                if timed:
+                    if token not in decisions or (previous is not None and
+                            (clock[token]["start"] - previous) % 2**32 >= 2**31):
+                        raise ValueError("missing or out-of-order observation")
+                    previous = clock[token]["at"]
                 owner, terminal = token, False
             if action in ("complete", "cancel", "timeout"):
+                if timed:
+                    if decisions.pop(token, None) != action:
+                        raise ValueError("wrong terminal priority or ticket")
+                    pending.add(token)
                 terminal = True
             if action == "release":
-                if sleeping or owner != token:
+                if sleeping or owner != token or token in pending:
                     raise ValueError("wrong release")
                 owner = None
             else:
@@ -212,14 +256,16 @@ def joint(events):
             ownership.append(["submit" if action == "dma" else action, token])
         elif action in ("open", "stop") and sep:
             if action == "stop" and token == owner and not terminal:
+                if timed:
+                    raise ValueError("record timed cancellation before stopping the session")
                 ownership.append(["cancel", token])
                 terminal = True
             rail.append(event)
-        elif event == "stopping" and running is None and not queue and not sleeping:
-            # Final teardown requires drained callbacks. No new admissions.
-            ready, stopping = False, True
+        elif event == "stopping" and not sleeping:
+            # Close intake first. Existing FIFO items, callbacks and DMA still need draining.
+            stopping = True
         elif event in ("irq", "arm", "blocked", "sleep", "restored", "restore_failed", "ack"):
-            if event == "arm" and (queue or running is not None):
+            if event == "arm" and (queue or pending or running is not None):
                 raise ValueError("work queued")
             if event == "arm":
                 armed = True
@@ -230,9 +276,11 @@ def joint(events):
             rail.append(event)
         else:
             raise ValueError(f"invalid lifecycle event {i}")
-    if not stopping or ready or owner is not None or running is not None or queue:
+    if not stopping or owner is not None or running is not None or queue or (timed and (pending or decisions)):
         raise ValueError("incomplete teardown")
     report = power(rail + ["off"])
+    if timed:
+        report["taken"] = len(taken)
     buffers = replay(ownership) if ownership else dict(released=0, ignored=0)
     if buffers["ignored"] != report["ignored"]:
         raise ValueError("inconsistent late callbacks")
