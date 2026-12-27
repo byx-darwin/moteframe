@@ -92,29 +92,111 @@ fn failed_cleanup() {
 }
 
 #[cfg(feature = "full")]
-fn shared_route() {
-    use moteframe_services::resources::{Completion, Map};
-    let routes = Map::new(0, 1);
-    let mut owner = Some(routes.claim(0, 1).unwrap());
-    let mut subscribers = 3u8;
-    let mut delivered = Vec::new();
-    let mut releases = 0;
-    for (unsubscribe, callback) in [(1, 1), (1, 2), (2, 2), (2, 1)] {
-        subscribers &= !unsubscribe;
-        if subscribers == 0
-            && let Some(lease) = owner.take()
-        {
-            lease.release(Completion::Idle).unwrap();
-            releases += 1;
-        }
-        if subscribers & callback != 0 {
-            assert!(owner.as_ref().unwrap().readable(1));
-            delivered.push(callback);
-        }
-        assert_eq!(routes.held(), u32::from(subscribers != 0));
+mod shared {
+    use moteframe_services::resources::{Completion, Lease, Map};
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Actor {
+        Owner,
+        A,
+        B,
     }
-    assert_eq!(delivered, [2]);
-    assert_eq!(releases, 1);
+
+    struct Session<'a> {
+        generation: u32,
+        lease: Option<Lease<'a>>,
+        subscribers: [bool; 2],
+    }
+
+    impl<'a> Session<'a> {
+        fn open(routes: &'a Map, generation: u32) -> Self {
+            Self {
+                generation,
+                lease: Some(routes.claim(0, 1).unwrap()),
+                subscribers: [true; 2],
+            }
+        }
+
+        // The caller comes from the dispatcher, independently of the requested subscriber.
+        fn unsubscribe(&mut self, generation: u32, caller: Actor, subscriber: Actor) -> bool {
+            if caller != subscriber || generation != self.generation {
+                return false;
+            }
+            let index = match subscriber {
+                Actor::A => 0,
+                Actor::B => 1,
+                Actor::Owner => return false,
+            };
+            std::mem::take(&mut self.subscribers[index])
+        }
+
+        fn release(&mut self, generation: u32, caller: Actor, completion: Completion) -> bool {
+            if caller != Actor::Owner
+                || generation != self.generation
+                || self.subscribers.contains(&true)
+            {
+                return false;
+            }
+            let Some(lease) = self.lease.take() else {
+                return false;
+            };
+            if let Err(pending) = lease.release(completion) {
+                assert!(!pending.writable(1));
+                self.lease = Some(pending);
+                return false;
+            }
+            true
+        }
+
+        fn deliver(&self, generation: u32, subscriber: Actor) -> bool {
+            let active = match subscriber {
+                Actor::A => self.subscribers[0],
+                Actor::B => self.subscribers[1],
+                Actor::Owner => false,
+            };
+            generation == self.generation
+                && active
+                && self.lease.as_ref().is_some_and(|lease| lease.readable(1))
+        }
+    }
+
+    pub(super) fn exercise() {
+        use Actor::{A, B, Owner};
+        let routes = Map::new(0, 1);
+        for generation in [1, 2] {
+            let mut session = Session::open(&routes, generation);
+            if generation == 2 {
+                assert!(!session.unsubscribe(1, A, A));
+                assert!(!session.deliver(1, A));
+            }
+            assert!(!session.unsubscribe(generation, A, B));
+            assert!(session.deliver(generation, A));
+            assert!(session.deliver(generation, B));
+            assert!(session.unsubscribe(generation, A, A));
+            assert!(!session.unsubscribe(generation, A, A));
+            assert!(!session.deliver(generation, A));
+            assert!(!session.release(generation, Owner, Completion::Idle));
+            assert!(session.deliver(generation, B));
+            assert!(session.unsubscribe(generation, B, B));
+            // No subscribers remain. Only identity and generation can prevent release.
+            assert!(!session.release(generation, B, Completion::Idle));
+            if generation == 2 {
+                assert!(!session.release(1, Owner, Completion::Idle));
+            }
+            assert_eq!(routes.held(), 1);
+            assert!(!session.release(generation, Owner, Completion::Uncertain));
+            assert_eq!(routes.held(), 1);
+            assert_eq!(
+                routes.claim(0, 1).unwrap_err(),
+                moteframe_services::resources::Error::Busy
+            );
+            assert!(session.release(generation, Owner, Completion::Idle));
+            assert!(!session.release(generation, Owner, Completion::Idle));
+            assert!(!session.deliver(generation, B));
+            assert_eq!(routes.held(), 0);
+        }
+        println!("full: rollback and shared ownership verified");
+    }
 }
 
 fn main() {
@@ -124,8 +206,7 @@ fn main() {
         exercise(Some(2));
         exercise(Some(4));
         failed_cleanup();
-        shared_route();
-        println!("full: rollback verified");
+        shared::exercise();
     }
     #[cfg(not(feature = "full"))]
     println!("minimal: no services");

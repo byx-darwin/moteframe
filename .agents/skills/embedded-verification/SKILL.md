@@ -42,3 +42,8 @@ as the ELF digest. Follow the [archive rules](../../../AGENTS.md).
 Verify the [independent profile inventory](../../../scripts/acceptance.py) before interpreting deltas. Downstream users compare declarations against [product limits](../../../docs/standards/downstream.md#产品资源预算) and separately verify the measured ELF.
 
 Inspect load and run intervals separately. Reject overlapping task stacks. Require both the CI step result and the matching budget output for each image group. See [execution checks](../../../docs/standards/README.md#第十三至第十五阶段).
+
+For [DS-05](../../../docs/standards/downstream.md#产品镜像证据), compare Rust
+target properties with the supported little-endian ARM32 bare-metal ELF
+layout. Matching labels in the index and budget cannot establish this.
+Verify the exact CPU, ABI and board separately.

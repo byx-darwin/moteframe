@@ -75,7 +75,7 @@ def host_product(work, env):
         check_features(graph, ("resources", "logging", "diagnostics") if full else ())
         for profile in ([], ["--release"]):
             output = cargo(work, env, "run", "--quiet", *profile, *flags).strip()
-            if output != ("full: rollback verified" if full else "minimal: no services"):
+            if output != ("full: rollback and shared ownership verified" if full else "minimal: no services"):
                 raise ValueError("unexpected host acceptance result")
             print("release" if profile else "debug", output)
 

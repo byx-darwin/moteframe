@@ -1,4 +1,4 @@
-"""Host-only acceptance failures for phase 7–9."""
+"""Host-only acceptance failures for downstream delivery and OTA image tests."""
 import copy
 from pathlib import Path
 import sys
@@ -162,6 +162,84 @@ class Delivery(unittest.TestCase):
         budget.reference_routes(source, chip)
         with self.assertRaises(ValueError):
             budget.reference_routes(source.replace("Pwm4Pa4", "Pwm4Pb4"), chip)
+
+    def test_long_ota_case_still_requires_its_own_result(self):
+        progress = "test boot has been running for over 60 seconds\n"
+        passed = "test boot ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
+        cases.verify("boot", progress + passed)
+        for wrong in (progress, progress.replace("boot", "other") + passed, progress + passed + passed):
+            with self.assertRaises(ValueError):
+                cases.verify("boot", wrong)
+
+    def test_manifest_requires_digest_fixture(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, FR29_AB_TEST_IMAGES=tmp), \
+                patch.object(cases, "run_case") as run, patch("scripts.assurance.receipt") as emit:
+            for runtime in ("bare", "freertos"):
+                for slot in ("a", "b"):
+                    path = Path(tmp) / f"{runtime}-{slot}.bin"
+                    path.write_bytes(b"image")
+            path.unlink()
+            with self.assertRaises(ValueError):
+                cases.run_ota("manifest")
+            run.assert_not_called()
+            emit.assert_not_called()
+            path.write_bytes(b"image")
+            cases.run_ota("manifest")
+            run.assert_called_once()
+            emit.assert_called_once_with("ota_manifest")
+
+    def test_ota_group_receipts_require_actual_exact_results(self):
+        from scripts import assurance
+        from subprocess import CompletedProcess
+        import os
+
+        def success(name):
+            return CompletedProcess([], 0, f"test {name} ... ok\n"
+                "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n")
+
+        def simulate(command, **kwargs):
+            self.assertNotIn("GITHUB_OUTPUT", kwargs["env"])
+            return success(command[-4])
+
+        for group, names in cases.OTA.items():
+            step = {"dp": "psram", "manifest": "digest"}.get(group, group)
+            with self.subTest(group=group), patch.object(assurance, "receipt") as emit, \
+                    patch.dict(os.environ, GITHUB_OUTPUT="unused"), patch("builtins.print"), \
+                    patch.object(cases, "check_manifest_fixture"), \
+                    patch.object(cases.subprocess, "run", side_effect=simulate) as run:
+                cases.run_ota(group)
+                self.assertEqual([call.args[0][-4] for call in run.call_args_list], list(names))
+                emit.assert_called_once_with("ota_" + group)
+                self.assertIn("ota_" + group, assurance.JOBS["device-regression"][step][1])
+                emit.reset_mock()
+                last = success(names[-1]).stdout
+                for bad in ("", "test result: ok. 0 passed", success("other").stdout,
+                            last + "test extra ... ok\n", last + "test extra ... ignored\n",
+                            last.replace("0 ignored", "1 ignored")):
+                    run.side_effect = [success(n) for n in names[:-1]] + [CompletedProcess([], 0, bad)]
+                    with self.assertRaises(ValueError):
+                        cases.run_ota(group)
+                    emit.assert_not_called()
+                run.side_effect = [CompletedProcess([], 1, success(names[0]).stdout)]
+                with self.assertRaises(SystemExit):
+                    cases.run_ota(group)
+                emit.assert_not_called()
+                run.side_effect = simulate
+                for bad in ((), names + names, ("other",)):
+                    with patch.dict(cases.OTA, {group: bad}), self.assertRaises(ValueError):
+                        cases.run_ota(group)
+                    emit.assert_not_called()
+
+    def test_ota_workflow_requires_group_and_budget_together(self):
+        from scripts import assurance
+        text = (cases.ROOT / ".github/workflows/check.yml").read_text()
+        for group in cases.OTA:
+            line, = [line for line in text.splitlines() if line.endswith("--ota " + group)]
+            for replacement in ("", line+"\n"+line, "          if false; then\n"+line+"\n          fi"):
+                with self.subTest(group=group, replacement=replacement), self.assertRaises(ValueError):
+                    assurance.workflow(text.replace(line, replacement))
 
     def test_ci_uses_each_reviewed_group_once(self):
         text = (cases.ROOT / ".github/workflows/check.yml").read_text()

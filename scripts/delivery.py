@@ -206,12 +206,25 @@ def product_limits(record, policy):
     return {name: limits}
 
 
+def check_image_target(target):
+    """Only the ARM32 little-endian bare-metal layout is supported by linked_bytes."""
+    try:
+        cfg = subprocess.check_output(["rustc", "--print", "cfg", "--target", label(target)],
+                                      cwd=ROOT, stderr=subprocess.DEVNULL, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("unable to resolve product target") from exc
+    required = {'target_arch="arm"', 'target_pointer_width="32"', 'target_endian="little"', 'target_os="none"'}
+    if not required <= set(cfg.splitlines()):
+        raise ValueError("target incompatible with bare-metal little-endian ARM32 ELF")
+
+
 def check_artifact(record, elf, budget):
     if __package__:
         from .acceptance import product, load
     else:
         from acceptance import product, load
     item = record["artifact"]
+    check_image_target(record["profile"]["target"])
     if not elf.is_file() or elf.is_symlink() or elf.stat().st_size > 64*1024*1024:
         raise ValueError("invalid product ELF")
     blob = elf.read_bytes()

@@ -141,6 +141,8 @@ python3 -B scripts/delivery.py --index "$INDEX" --bin "$BIN" --resolved --elf "$
 | elf_sha256 | 最终 ELF 全文件 SHA-256 小写十六进制 |
 | flash、static_ram、msp、tasks | 同一文件的连续 Flash 载荷、静态跨度、主栈和任务栈预留字节 |
 
+提供 artifact 时，由框架根的 rustc 按 profile.target 查询目标配置，要求 ARM、32 位、小端、目标系统 none。FreeRTOS 也使用无操作系统的 Rust 交叉编译目标。查询失败或信息不全时拒绝验收。ELF 另查机器类型、字长、字节序和可执行类型。此检查不区分同架构的具体内核、浮点 ABI 或板型，仍须复核构建参数与芯片能力。不提供 artifact 的产品声明不受此布局限制。
+
 仅适用于带符号的 32 位小端 ARM 连续 Flash 镜像，使用 .data、.bss、__stack_bottom、__stack_top 和可选的 .freertos_stacks。产品须核实任务清单完整、加载区间、映射与板级保留区。其他布局继续用产品自己的提取工具及声明预算。匹配结果不能单独证明构建来源、实际运行时或栈水位。
 
 升级时追加 --previous，回滚另按 DS-04 提供 --rollback。引入或更改镜像证据须刷新 DS-02 及保留例外的审批和依据，禁止移除已有镜像证据。回滚须恢复历史产品、镜像与配置并重新验收。规范编号仅识别正文，代码围栏、行内代码和 HTML 注释不能引入条款。

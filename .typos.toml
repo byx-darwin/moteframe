@@ -32,3 +32,10 @@ extend-glob = ["ble_peripheral.swift"]
 [type.corebluetooth.extend-identifiers]
 # CBAttributePermissions uses this spelling in Apple's Swift API.
 writeable = "writeable"
+
+[type.mh-header-check]
+extend-glob = ["sdk_probe.py", "test_assurance.py"]
+[type.mh-header-check.extend-identifiers]
+# GPIO output enable and SPI slave enable register names.
+OEN = "OEN"
+SER = "SER"

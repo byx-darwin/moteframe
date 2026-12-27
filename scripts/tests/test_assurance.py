@@ -369,6 +369,19 @@ class Assurance(unittest.TestCase):
         with self.assertRaises(ValueError):
             delivery.upgrade(old, new)
 
+    def test_image_target_requires_all_four_properties(self):
+        import subprocess
+        from unittest.mock import patch
+        required = ['target_arch="arm"', 'target_pointer_width="32"', 'target_endian="little"', 'target_os="none"']
+        with patch.object(delivery.subprocess, "check_output") as query:
+            for missing in required:
+                query.return_value = "\n".join(line for line in required if line != missing)
+                with self.subTest(missing=missing), self.assertRaises(ValueError):
+                    delivery.check_image_target("thumbv7m-none-eabi")
+            query.side_effect = subprocess.TimeoutExpired("rustc", 30)
+            with self.assertRaises(ValueError):
+                delivery.check_image_target("thumbv7m-none-eabi")
+
     def test_elf_identity_and_measurement(self):
         import tempfile
         from unittest.mock import patch
@@ -388,6 +401,18 @@ class Assurance(unittest.TestCase):
             record["artifact"]["budget_sha256"] = delivery.digest(budget.read_bytes())
             with patch.object(delivery, "linked_bytes", return_value=row):
                 delivery.check_artifact(record, path, budget)
+                # A matching, independently hashed inventory must not authorize a foreign ELF.
+                for target in ("riscv32imac-unknown-none-elf", "x86_64-unknown-linux-gnu",
+                               "armv7-unknown-linux-gnueabihf", "armebv7r-none-eabi"):
+                    wrong = copy.deepcopy(record)
+                    wrong["profile"]["target"] = target
+                    policy = json.loads(budget.read_bytes())
+                    policy["app"]["inventory"]["target"] = target
+                    other = path.with_suffix(".other.json")
+                    other.write_text(json.dumps(policy))
+                    wrong["artifact"]["budget_sha256"] = delivery.digest(other.read_bytes())
+                    with self.subTest(target=target), self.assertRaisesRegex(ValueError, "target incompatible"):
+                        delivery.check_artifact(wrong, path, other)
                 changed = json.loads(budget.read_bytes())
                 changed["app"]["limit"]["flash"] += 1
                 original = budget.read_bytes()
@@ -610,9 +635,34 @@ class Assurance(unittest.TestCase):
         with self.assertRaises(ValueError):
             contract_review.joint(dict(events="start ready open:A dma:A complete:A take:A idle:A release:A stop:A stopping off".split(), clock={}))
 
-    def test_synthetic_arm_header_contract(self):
-        from scripts.sdk_probe import compile_headers
-        header = b"""
+    @staticmethod
+    def synthetic_header():
+        # Invented padding and compact declarations, independent of vendor files.
+        return b"""
+        #define GPIO_BASE 0x4001d000u
+        #define TIMM0_BASE 0x40013000u
+        #define I2C0_BASE 0x40011000u
+        #define SPIM0_BASE 0x4001a000u
+        #define WDG_BASE 0x4001c000u
+        #define ADC_BASE 0x40014000u
+        enum { TIM0_0_IRQn = 9 };
+        typedef struct { unsigned IODR, BSRR, OEN, PUE; } Bank;
+        typedef struct { Bank GPIO[4]; unsigned gap[80], ALT[4]; } GPIO_MODULE_TypeDef;
+        typedef struct { unsigned LoadCount, pad, ControlReg, EOI, IntStatus; } Channel;
+        typedef struct { Channel TIM[6]; unsigned gap[14], TIM_ReloadCount[6]; } TIM_Module_TypeDef;
+        typedef struct {
+            unsigned IC_CON, IC_TAR, gap1[2], IC_DATA_CMD, IC_SS_SCL_HCNT, IC_SS_SCL_LCNT,
+                gap2[5], IC_INTR_MASK, IC_RAW_INTR_STAT, gap3[2], IC_CLR_INTR,
+                gap4[10], IC_ENABLE, IC_STATUS, gap5[2], IC_SDA_HOLD, IC_TX_ABRT_SOURCE,
+                gap6[6], IC_ENABLE_STATUS, IC_FS_SPKLEN;
+        } I2C_TypeDef;
+        typedef struct {
+            unsigned short CTRLR0, fill;
+            unsigned gap, SSIENR, pad, SER, BAUDR, space[4], SR, IMR, reserved, RISR, tail[10], DR;
+        } SPI_TypeDef;
+        typedef struct { unsigned WDT_CR, gap[2], WDT_CRR, pad[3], WDT_RLD; } WDT_TypeDef;
+        typedef struct { unsigned ADC_CR1, ADC_SR, ADC_FIFO, ADC_DATA, gap[2], ADC_CR2; } ADC_TypeDef;
+        #define GPIO ((GPIO_MODULE_TypeDef *)GPIO_BASE)
         #define UART0_BASE 0x40016000u
         typedef unsigned char uint8_t;
         typedef struct {
@@ -623,6 +673,10 @@ class Assurance(unittest.TestCase):
         void UART_SendData(UART_TypeDef *, uint8_t);
         uint8_t UART_ReceiveData(UART_TypeDef *);
         """
+
+    def test_synthetic_arm_header_contract(self):
+        from scripts.sdk_probe import compile_headers
+        header = self.synthetic_header()
         compile_headers({"mhscpu_uart.h": header})
         for alias in (b"RBR", b"THR", b"DLL", b"DLH", b"IER"):
             fields = header.replace(b"unsigned RBR, THR, DLL;", b"unsigned RBR; unsigned THR; unsigned DLL;")
@@ -645,6 +699,32 @@ class Assurance(unittest.TestCase):
                          (b"uint8_t UART_ReceiveData", b"unsigned UART_ReceiveData"),
                          (b"void UART_SendData", b"int UART_SendData")):
             with self.subTest(old=old), self.assertRaises(ValueError):
+                compile_headers({"mhscpu_uart.h": header.replace(old, new)})
+
+    def test_mh_register_and_interrupt_drift(self):
+        from scripts.sdk_probe import compile_headers
+        header = self.synthetic_header()
+        for old, new in (
+            (b"0x4001d000u", b"0x4001d004u"),
+            (b"gap[80]", b"gap[79]"),
+            # Padding keeps every later register offset unchanged.
+            (b"GPIO[4]; unsigned gap[80]", b"GPIO[3]; unsigned gap[84]"),
+            (b"ALT[4]", b"ALT[3]"),
+            (b"TIM[6]; unsigned gap[14]", b"TIM[4]; unsigned gap[24]"),
+            (b"TIM_ReloadCount[6]", b"TIM_ReloadCount[4]"),
+            (b"short CTRLR0, fill", b"char CTRLR0[2], fill[2]"),
+            (b"ControlReg, EOI", b"EOI, ControlReg"),
+            (b"TIM0_0_IRQn = 9", b"TIM0_0_IRQn = 10"),
+            (b"gap[14]", b"gap[13]"),
+            (b"IC_TX_ABRT_SOURCE", b"other"),
+            (b"IC_ENABLE, IC_STATUS", b"IC_STATUS, IC_ENABLE"),
+            (b"short CTRLR0, fill", b"CTRLR0"),
+            (b"tail[10]", b"tail[11]"),
+            (b"pad[3]", b"pad[4]"),
+            (b"ADC_DATA, gap[2]", b"gap[2], ADC_DATA"),
+        ):
+            self.assertEqual(header.count(old), 1)
+            with self.subTest(field=old), self.assertRaises(ValueError):
                 compile_headers({"mhscpu_uart.h": header.replace(old, new)})
 
     def test_device_command_inventory(self):

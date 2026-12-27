@@ -59,4 +59,6 @@ Run `make sdk-switch sdk-sanitize` at the framework root for native linkage, lay
 
 For a reviewed local MH1902T SDK, follow the [private header check](../../../docs/standards/README.md#原厂头文件离线核对).
 Run `make sdk-local` from the framework root with a separately pinned header digest.
-Report missing inputs as unverified. This checks the UART header ABI only.
+Report missing inputs as unverified. Check UART0, GPIO, timer IRQ9, PWM,
+I²C, SPI, watchdog and ADC against the reviewed register layout. Header
+checks do not verify interrupt delivery or electrical behavior.

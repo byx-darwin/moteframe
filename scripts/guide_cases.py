@@ -1,6 +1,7 @@
 """Run only reviewed, exact host tests. Markdown is never passed to a shell."""
 from pathlib import Path
 import argparse
+import os
 import sys
 import unittest
 import re
@@ -36,9 +37,12 @@ def check_binding(block, command):
 
 def verify(name, output):
     results = re.findall(r"^test result: (.*)$", output, re.M)
+    progress = f"test {name} has been running for over 60 seconds"
+    outcomes = [line for line in output.splitlines()
+                if line.startswith("test ") and not line.startswith("test result: ") and line != progress]
     if len(results) != 1 or not re.fullmatch(
         r"ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out(?:; .*)?", results[0]
-    ) or output.splitlines().count(f"test {name} ... ok") != 1:
+    ) or outcomes != [f"test {name} ... ok"]:
         raise ValueError(f"{name}: expected exactly one passing test, no skips")
 
 
@@ -138,7 +142,9 @@ OTA = {
 
 
 def run_case(name, command, cwd):
-    result = subprocess.run(command, cwd=cwd, text=True, stdout=subprocess.PIPE, timeout=300)
+    env = os.environ.copy()
+    env.pop("GITHUB_OUTPUT", None)
+    result = subprocess.run(command, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, timeout=300)
     if result.returncode:
         print(result.stdout, file=sys.stderr)
         raise SystemExit(f"{name}: Cargo failed ({result.returncode})")
@@ -147,6 +153,19 @@ def run_case(name, command, cwd):
 
 
 def ota(group):
+    if __package__:
+        from . import device_evidence
+    else:
+        import device_evidence
+    # Keep the actual selection tied to the separately reviewed deferred tests.
+    expected = {
+        "digest": device_evidence.IMAGES,
+        "signed": device_evidence.SIGNED_IMAGES[2:],
+        "manifest": (device_evidence.SIGNED_IMAGES[2],),
+        "dp": ("actual_role_slot_images_resume_and_confirm_or_roll_back",),
+    }
+    if not OTA[group] or OTA[group] != expected[group]:
+        raise ValueError("unexpected OTA test inventory")
     # The tests themselves load and validate every required image/manifest.
     dp = group == "dp"
     package, target = ("fr8029dp", "ab_ota") if dp else ("fr8029d", "ota_ab")
@@ -157,12 +176,36 @@ def ota(group):
                  ROOT / "devices/firmware" / (package + "-bringup"))
 
 
+def check_manifest_fixture():
+    # The layout case also passes on signed role images. Require the four
+    # non-role payloads from the digest fixture in this directory as well.
+    root = Path(os.environ.get("FR29_AB_TEST_IMAGES", ""))
+    if not root.is_absolute():
+        raise ValueError("expected an absolute digest image directory")
+    for runtime in ("bare", "freertos"):
+        for slot in ("a", "b"):
+            payload = root / f"{runtime}-{slot}.bin"
+            if payload.is_symlink() or not payload.is_file() or not payload.stat().st_size:
+                raise ValueError("missing digest fixture payload")
+
+
+def run_ota(group):
+    if __package__:
+        from .assurance import receipt
+    else:
+        from assurance import receipt
+    if group == "manifest":
+        check_manifest_fixture()
+    ota(group)
+    receipt("ota_" + group)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--ota", choices=OTA)
     args = parser.parse_args()
     if args.ota:
-        return ota(args.ota)
+        return run_ota(args.ota)
     pairs = coverage()
     for case in CASES + RUST:
         for name in (case[4], COMPANIONS[case[0]]):

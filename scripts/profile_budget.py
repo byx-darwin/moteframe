@@ -14,11 +14,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 if __package__:
     from .acceptance import verify_group
-    from .delivery import linked_bytes, startup
+    from .delivery import check_image_target, linked_bytes, startup
 else:
     sys.path.insert(0, str(ROOT))
     from scripts.acceptance import verify_group
-    from scripts.delivery import linked_bytes, startup
+    from scripts.delivery import check_image_target, linked_bytes, startup
 from devices.scripts.firmware_budget import check_budget, check_ram_sections, layout, measure
 
 # Rust 1.100.1, slot A, bare then FreeRTOS. Flash, static span (including gaps).
@@ -288,6 +288,7 @@ def peripherals(work):
     verify_group("mh", [("mh1902t", r, key) for r in ("bare", "freertos") for key in MH])
     rows = []
     target = "thumbv7m-none-eabi"
+    check_image_target(target)
     binary = "mh1902t-reference"
     manifest = ROOT / "devices/firmware/mh1902t-bringup/Cargo.toml"
     reference_routes((manifest.parent / "src/optional.rs").read_text(),
@@ -307,7 +308,18 @@ def peripherals(work):
             blob = (work / target / "release" / binary).read_bytes()
             image = measure(blob, "mh1902t", rtos)
             # Exercise the downstream reader against real linked reference artifacts.
-            evidence = linked_bytes(blob, ["idle_stack", "heartbeat_stack"] if rtos else [])
+            stacks = ["idle_stack", "heartbeat_stack"] if rtos else []
+            evidence = linked_bytes(blob, stacks)
+            if key == "off":
+                # Change only e_machine to EM_RISCV in memory. No artifact is rewritten.
+                foreign = blob[:18] + struct.pack("<H", 243) + blob[20:]
+                try:
+                    linked_bytes(foreign, stacks)
+                except ValueError as error:
+                    if str(error) != "expected a linked ARM image":
+                        raise
+                else:
+                    raise ValueError("foreign product ELF accepted")
             if evidence != dict(flash=image["load"], static_ram=image["static"], msp=image["msp"],
                                 tasks=image["task_stacks"], elf_sha256=image["sha256"]):
                 raise ValueError("product reader disagrees with reference ELF")

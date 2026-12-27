@@ -305,10 +305,10 @@ JOBS = {
         "roles": ("python3 -B scripts/assurance.py device roles", ("checked",)),
         "handoff": ("python3 -B scripts/assurance.py device handoff", ("checked",)),
         "mh1902t": ("python3 -B scripts/assurance.py device mh1902t", ("checked",)),
-        "signed": ("scripts/profile_budget.py signed ", ("signed",)),
+        "signed": ("scripts/profile_budget.py signed ", ("signed", "ota_signed")),
         "summaries": ("make peripheral-summary ", ("product", "mh", "services")),
-        "psram": ("scripts/profile_budget.py dp ", ("dp",)),
-        "digest": ("scripts/profile_budget.py digest ", ("digest",)),
+        "psram": ("scripts/profile_budget.py dp ", ("dp", "ota_dp")),
+        "digest": ("scripts/profile_budget.py digest ", ("digest", "ota_digest", "ota_manifest")),
         "recovery": ("python3 -B scripts/assurance.py device recovery", ("checked",)),
         "python_tests": ("python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates"
                          " scripts.tests.test_contract_review scripts.tests.test_delivery"
@@ -337,8 +337,11 @@ def commands(key, primary):
     if key in ("signed", "psram", "digest"):
         group, variable = {"signed": ("signed", "lab"), "psram": ("dp", "dp_images"),
                            "digest": ("digest", "images")}[key]
-        return [f'"$RUNNER_TEMP/fr80-model/bin/python" -B ../../../scripts/profile_budget.py {group} '
-                f'"${variable}" >> "$GITHUB_STEP_SUMMARY"']
+        env = "FR29DP" if group == "dp" else "FR29"
+        ota = f'{env}_AB_TEST_IMAGES="${variable}" python3 -B ../../../scripts/guide_cases.py --ota '
+        budget = (f'"$RUNNER_TEMP/fr80-model/bin/python" -B ../../../scripts/profile_budget.py {group} '
+                  f'"${variable}" >> "$GITHUB_STEP_SUMMARY"')
+        return [ota + group, budget] + ([ota + "manifest"] if group == "digest" else [])
     return {
         "summaries": ['make external-product PYTHON="$model"',
                       'make peripheral-summary PYTHON="$model" >> "$GITHUB_STEP_SUMMARY"',
@@ -441,7 +444,10 @@ def workflow(source):
                 for required in commands(key, command):
                     if lines.count(required) != 1 or lines.index(required) <= last:
                         raise ValueError("missing or reordered gate command")
-                    last = lines.index(required)
+                    index = lines.index(required)
+                    if key in ("signed", "psram", "digest") and last >= 0 and index != last + 1:
+                        raise ValueError("OTA tests and budget must run together")
+                    last = index
                 seen.append(key)
         if seen != list(JOBS[job]):
             raise ValueError("missing, reordered or duplicate gate")

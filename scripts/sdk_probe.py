@@ -123,7 +123,7 @@ def sdk_switch(mode="native"):
     receipt(mode)
 
 
-# A deliberately small, read-only SDK contract for the MH1902T Cortex-M3 port.
+# Read-only ABI checks for the MH1902T Cortex-M3 reference routes.
 # Keep inputs private. Never search a supplier tree for executable build steps.
 HEADERS = (
     "Libraries/CMSIS/Include/core_cm3.h",
@@ -150,6 +150,81 @@ UART_REG(LCR, 12);
 UART_REG(LSR, 20);
 _Static_assert(_Generic(&UART_SendData, void (*)(UART_TypeDef *, uint8_t): 1, default: 0), "tx");
 _Static_assert(_Generic(&UART_ReceiveData, uint8_t (*)(UART_TypeDef *): 1, default: 0), "rx");
+"""
+
+
+# Additional register layouts are in the same pinned device header. Use the
+# port's selected routes only (timer channel 0 for IRQ, channel 4 for PWM).
+PERIPHERAL_PROBE = rb"""
+#define BASE(name, value) _Static_assert(name##_BASE == (value), #name)
+#define REG(type, member, offset, width) _Static_assert(\
+    __builtin_offsetof(type##_TypeDef, member) == (offset) && \
+    sizeof(((type##_TypeDef *)0)->member) == (width), #type "." #member)
+#define COUNT(type, array, needed) _Static_assert(\
+    sizeof(((type##_TypeDef *)0)->array) / sizeof(((type##_TypeDef *)0)->array[0]) >= (needed), #array)
+BASE(GPIO, 0x4001d000u);
+/* The SDK also defines GPIO as a pointer macro after declaring the array. */
+#undef GPIO
+COUNT(GPIO_MODULE, GPIO, 4);
+COUNT(GPIO_MODULE, ALT, 4);
+REG(GPIO_MODULE, GPIO[0].IODR, 0, 4);
+REG(GPIO_MODULE, GPIO[0].BSRR, 4, 4);
+REG(GPIO_MODULE, GPIO[0].OEN, 8, 4);
+REG(GPIO_MODULE, GPIO[0].PUE, 12, 4);
+REG(GPIO_MODULE, GPIO[3].IODR, 48, 4);
+REG(GPIO_MODULE, ALT[0], 0x180, 4);
+REG(GPIO_MODULE, ALT[3], 0x18c, 4);
+
+BASE(TIMM0, 0x40013000u);
+COUNT(TIM_Module, TIM, 5);
+COUNT(TIM_Module, TIM_ReloadCount, 5);
+_Static_assert(TIM0_0_IRQn == 9, "timer interrupt");
+REG(TIM_Module, TIM[0].LoadCount, 0, 4);
+REG(TIM_Module, TIM[0].ControlReg, 8, 4);
+REG(TIM_Module, TIM[0].EOI, 12, 4);
+REG(TIM_Module, TIM[0].IntStatus, 16, 4);
+REG(TIM_Module, TIM[4].LoadCount, 0x50, 4);
+REG(TIM_Module, TIM[4].ControlReg, 0x58, 4);
+REG(TIM_Module, TIM_ReloadCount[4], 0xc0, 4);
+
+BASE(I2C0, 0x40011000u);
+REG(I2C, IC_CON, 0, 4);
+REG(I2C, IC_TAR, 4, 4);
+REG(I2C, IC_DATA_CMD, 0x10, 4);
+REG(I2C, IC_SS_SCL_HCNT, 0x14, 4);
+REG(I2C, IC_SS_SCL_LCNT, 0x18, 4);
+REG(I2C, IC_INTR_MASK, 0x30, 4);
+REG(I2C, IC_RAW_INTR_STAT, 0x34, 4);
+REG(I2C, IC_CLR_INTR, 0x40, 4);
+REG(I2C, IC_ENABLE, 0x6c, 4);
+REG(I2C, IC_STATUS, 0x70, 4);
+REG(I2C, IC_SDA_HOLD, 0x7c, 4);
+REG(I2C, IC_TX_ABRT_SOURCE, 0x80, 4);
+REG(I2C, IC_ENABLE_STATUS, 0x9c, 4);
+REG(I2C, IC_FS_SPKLEN, 0xa0, 4);
+
+BASE(SPIM0, 0x4001a000u);
+REG(SPI, CTRLR0, 0, 2);
+_Static_assert(_Generic(((SPI_TypeDef *)0)->CTRLR0, unsigned short: 1, default: 0), "SPI halfword");
+REG(SPI, SSIENR, 8, 4);
+REG(SPI, SER, 0x10, 4);
+REG(SPI, BAUDR, 0x14, 4);
+REG(SPI, SR, 0x28, 4);
+REG(SPI, IMR, 0x2c, 4);
+REG(SPI, RISR, 0x34, 4);
+REG(SPI, DR, 0x60, 4);
+
+BASE(WDG, 0x4001c000u);
+REG(WDT, WDT_CR, 0, 4);
+REG(WDT, WDT_CRR, 12, 4);
+REG(WDT, WDT_RLD, 0x1c, 4);
+
+BASE(ADC, 0x40014000u);
+REG(ADC, ADC_CR1, 0, 4);
+REG(ADC, ADC_SR, 4, 4);
+REG(ADC, ADC_FIFO, 8, 4);
+REG(ADC, ADC_DATA, 12, 4);
+REG(ADC, ADC_CR2, 0x18, 4);
 """
 
 
@@ -180,10 +255,10 @@ def compile_headers(data):
             raise ValueError("need external scratch directory")
         for name, content in data.items():
             (work / name).write_bytes(content)
-        result = subprocess.run([compiler, *FLAGS, "-"], cwd=work, input=UART_PROBE,
+        result = subprocess.run([compiler, *FLAGS, "-"], cwd=work, input=UART_PROBE + PERIPHERAL_PROBE,
                                 env={"PATH": os.defpath}, capture_output=True, timeout=30)
         if result.returncode:
-            raise ValueError("SDK UART ABI check failed")
+            raise ValueError("SDK register or UART ABI check failed")
     return hashlib.sha256(Path(compiler).read_bytes()).hexdigest()
 
 
@@ -205,10 +280,10 @@ def local_sdk(fingerprint):
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", version):
             raise ValueError("expected a public version label")
         compiler = verify_headers(base, digest)
-        print("MH1902T UART header ABI verified", version, digest, "clang", compiler, *FLAGS)
+        print("MH1902T UART, GPIO, TIM, IRQ9, I2C, SPI, PWM, WDT and ADC header checks passed", version, digest, "clang", compiler, *FLAGS)
         print("Not tested: vendor linkage, runtime behavior and hardware")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-        raise SystemExit("Local SDK unverified: check private inputs, version, pin, Clang and UART ABI") from None
+        raise SystemExit("Local SDK unverified: check private inputs, version, pin, Clang and peripheral layout") from None
 
 
 if __name__ == "__main__":

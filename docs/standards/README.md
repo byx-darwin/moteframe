@@ -107,11 +107,20 @@ MoteFrame 自行维护 18 个入口。四项新增指南和增强版 `embedded-n
 
 ### 原厂头文件离线核对
 
-已获准使用本地 SDK 时，可在框架根单独运行以下入口。首个支持范围为 MH1902T 的 UART0。使用可信、已审阅的仓外 SDK 原件，MF_SDK_ROOT 是包含 Libraries 的绝对目录。变量只在本地环境设置，避免把路径留在命令或日志中。
+已获准使用本地 SDK 时，可在框架根单独运行以下入口。当前覆盖 MH1902T 的 UART0、GPIO、定时器、中断号和五项可选外设。使用可信、已审阅的仓外 SDK 原件，MF_SDK_ROOT 是包含 Libraries 的绝对目录。变量只在本地环境设置，避免把路径留在命令或日志中。
 
 1. `make sdk-fingerprint` 只列候选摘要。按[固定清单](../../scripts/sdk_probe.py)依次拼接相对路径、零字节和各文件 SHA-256 原始字节，再计算整体 SHA-256。核对供应来源和版本，在私有项目独立保管已审摘要。不得用同轮自动生成的值替代审批基线。
 2. 设置 MF_SDK_VERSION 为可公开的版本标签、MF_SDK_SHA256 为已审摘要，再运行 `make sdk-local`。记录版本标签、六份头文件的组合摘要、Clang 可执行文件摘要和编译参数。标签由调用方提供。缺项、链接替代、摘要或接口不符均失败。
-3. 工具在仓外临时目录对已核对的头文件做 ARM 语法和静态断言检查，包括基地址、偏移 0 的 RBR / THR / DLL、偏移 4 的 DLH / IER、偏移 12 的 LCR 和偏移 20 的 LSR。每个成员须占 4 B，另核对单字节收发签名。它不运行供应商脚本，不链接库，不操作串口。启动、调度、时序和实板另验。未提供原件时标明未验，合成探针不能代替本项。
+3. 工具在仓外临时目录对已核对的头文件做 ARM 语法和静态断言检查，包括基地址、偏移 0 的 RBR / THR / DLL、偏移 4 的 DLH / IER、偏移 12 的 LCR 和偏移 20 的 LSR。每个成员须占 4 B，另核对单字节收发签名。同一批头文件还要通过下表的基地址、成员偏移和宽度检查。工具只调用 Clang，不运行供应商脚本、不链接库、不操作串口。未提供原件时标明未验，合成探针不能代替本项。
+
+| MH1902T 参考路径 | 核对点 |
+| --- | --- |
+| GPIO | 至少四组数据与复用寄存器，首组数据、置位、方向、上拉和末组跨度 |
+| 定时器、中断和 PWM | 通道 0 的装载、控制、清中断、状态及 IRQ9，通道 4 的装载、控制与重载，两组数组均须覆盖下标 4 |
+| I²C0、SPI 主机 0 | 地址、数据、总线时钟、使能、状态和错误相关字段，特别核对 SPI 控制寄存器为 16 位无符号标量 |
+| 看门狗、ADC | 控制、喂狗、重载和采样状态、FIFO、数据与参考配置 |
+
+检查的是选定寄存器布局与常量。对照 Rust 端的[地址和访问宽度](../../devices/chips/megahunt/mh1902t/src/peripherals.rs)及[可选外设](../../devices/chips/megahunt/mh1902t/src/peripherals/)，改动任一端时重新评审。启动向量、实际中断派发、总线时序与电气行为另验。
 
 ## 第二十二至第二十四阶段
 
@@ -124,3 +133,15 @@ MoteFrame 自行维护 18 个入口。四项新增指南和增强版 `embedded-n
 新增、删除或改名用例时，独立审查清单差异并按维护指南刷新锁文件。Rust 汇总和逐项结果都要核对。Flash 恢复须有两条 Tcl 进度标记、[尾段核对](../../scripts/probes/flash-evidence.tcl)及 16 项 Python 成功记录。尾段逐项核对 34 个模拟中断切点的恢复和 3 次损坏拒绝。MH1902T 要求裸机、FreeRTOS 各一次启动与坏初始化拒绝、各 9 种配置的 IRQ9 回放和整组 17 项故障验证。空跑、跳过必测项、重复或等量替换均不能签发回执。构建和静态检查保留退出码判定。快速复查用 `python3 -B -m unittest scripts.tests.test_assurance`。
 
 在验收记录中分别保留本地结果与后续 CI 链接。按实际检出提交核对三个作业及对应尝试，PR 合并检出与分支提交分开记。历史日志可用于解析回归，不能给当前候选签发回执。
+
+## 第二十五至第二十七阶段
+
+| 阶段 | 入口 | 验收要求 |
+| --- | --- | --- |
+| 25 | [OTA 镜像回放](../../scripts/guide_cases.py)与[作业汇总](../../scripts/assurance.py) | signed、digest、manifest、dp 分别运行 2、2、1、1 次精确测试。每组最后一项通过才写独立回执。缺任一回执即失败，即使所有预算都通过。 |
+| 26 | [DS-05 产品镜像](downstream.md#产品镜像证据) | Rust 目标与 ELF 分别核验。即使索引和预算同步改为错误目标，也须拒绝。 |
+| 27 | [共享路由](../../examples/external-services/src/main.rs)与[原厂头文件](#原厂头文件离线核对) | Debug 和 Release 验证越权、跨订阅者操作和旧代次均被拒绝。完成状态不确定时保持隔离，确认空闲后再释放。CI 用合成头文件验证布局漂移。原厂检查仅在有已审输入的本地执行。 |
+
+有匹配镜像时，在框架根设置 FR29_AB_TEST_IMAGES 指向对应的签名或预置摘要夹具，运行 `python3 -B scripts/guide_cases.py --ota signed` 或将组名换成 digest、manifest。manifest 使用预置摘要组的绝对目录，须保留裸机和 FreeRTOS 各自的 A、B 基础包。DP 使用 FR29DP_AB_TEST_IMAGES 和组名 dp。签名和预置摘要各验证一次布局，不跨夹具共用结果。回执名依次为 ota_signed、ota_digest、ota_manifest、ota_dp，分别归入 signed、digest、digest、psram 步骤。执行回执只表示该组主机回放通过。
+
+快速复查用 `python3 -B -m unittest scripts.tests.test_delivery scripts.tests.test_assurance`。独立消费者运行 `make external-product`。

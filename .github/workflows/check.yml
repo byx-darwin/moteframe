@@ -612,14 +612,18 @@ jobs:
           MF_MH1902T_CHECKED: ${{ steps.mh1902t.outputs.checked }}
           MF_SIGNED: ${{ steps.signed.outcome }}
           MF_SIGNED_SIGNED: ${{ steps.signed.outputs.signed }}
+          MF_SIGNED_OTA_SIGNED: ${{ steps.signed.outputs.ota_signed }}
           MF_SUMMARIES: ${{ steps.summaries.outcome }}
           MF_SUMMARIES_PRODUCT: ${{ steps.summaries.outputs.product }}
           MF_SUMMARIES_MH: ${{ steps.summaries.outputs.mh }}
           MF_SUMMARIES_SERVICES: ${{ steps.summaries.outputs.services }}
           MF_PSRAM: ${{ steps.psram.outcome }}
           MF_PSRAM_DP: ${{ steps.psram.outputs.dp }}
+          MF_PSRAM_OTA_DP: ${{ steps.psram.outputs.ota_dp }}
           MF_DIGEST: ${{ steps.digest.outcome }}
           MF_DIGEST_DIGEST: ${{ steps.digest.outputs.digest }}
+          MF_DIGEST_OTA_DIGEST: ${{ steps.digest.outputs.ota_digest }}
+          MF_DIGEST_OTA_MANIFEST: ${{ steps.digest.outputs.ota_manifest }}
           MF_RECOVERY: ${{ steps.recovery.outcome }}
           MF_RECOVERY_CHECKED: ${{ steps.recovery.outputs.checked }}
           MF_PYTHON_TESTS: ${{ steps.python_tests.outcome }}

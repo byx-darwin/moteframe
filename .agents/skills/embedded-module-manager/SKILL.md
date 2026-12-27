@@ -61,3 +61,9 @@ BOARD and BOOT bytes. A path to a disabled service is a failure even if link
 optimization removes its code.
 
 The guide gate also checks indirect reactivation and startup cycles. Use `make external-product` to run the same cleanup assertions in debug and release builds.
+
+In the full [host consumer](../../../examples/external-services/src/main.rs),
+try removing another subscriber, releasing as a non-owner after everyone
+leaves, and replaying an old session after reacquiring the same route.
+Require one owner release per generation and unchanged live subscriptions
+on rejection. The dispatcher supplies identity in this model.
