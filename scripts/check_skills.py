@@ -347,6 +347,7 @@ RESOURCES = (
     "devices/firmware/fr8026d-bringup/check_profiles.sh", "devices/firmware/fr8026d-bringup/check_maintenance.sh",
     "devices/firmware/fr8029d-bringup/tools/gatt_notify_memory.py",
     "devices/firmware/fr8029d-bringup/tools/pack_probe.py",
+    "scripts/ci_cases.py", "scripts/doctor.py", "scripts/ci_details.py", "scripts/tests/test_verification.py",
     "scripts/device_profiles.py", "scripts/profile_checks.py", "scripts/acceptance_report.py", "scripts/tests/test_profiles.py", "scripts/probes/profile-tests.json",
     "scripts/assurance.py", "scripts/device_evidence.py", "scripts/probes/flash-evidence.tcl", "scripts/tests/test_assurance.py",
     "scripts/probes/joint-example.json", "scripts/probes/consumer.rs",

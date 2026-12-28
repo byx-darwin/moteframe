@@ -397,14 +397,14 @@ class AuditTests(unittest.TestCase):
         origin, reset, top, ram = 0x20002000, 0x20002111, 0x20008000, 0x20007000
         blob = bytearray(1536)
         tool.ELF_HEADER.pack_into(blob, 0, bytes.fromhex("7f454c46010101"), 2, 40, 1, reset, 52, 1024,
-                                  0x05000200, 52, 32, 2, 40, 8, 1)
+                                  0x05000200, 52, 32, 2, 40, 9, 1)
         tool.PROGRAM.pack_into(blob, 52, 1, 128, origin, origin, 296, 296, 5, 4)
         tool.PROGRAM.pack_into(blob, 84, 1, 424, ram, origin+296, 4, 4, 6, 4)
         struct.pack_into("<II", blob, 128, top, reset)
         symbols = [(b"Reset_Handler", reset), (b"__stack_bottom", ram+512), (b"__stack_top", top),
                    (b"__vectors", origin), (b"__sdata", ram), (b"__edata", ram+4),
                    (b"__sbss", ram+8), (b"__ebss", ram+8), (b"__sidata", origin+296)]
-        strings = b"\0.strtab\0.symtab\0.vectors\0.text\0.data\0.bss\0.ARM.exidx\0" + b"".join(n+b"\0" for n,_ in symbols)
+        strings = b"\0.strtab\0.symtab\0.vectors\0.text\0.data\0.bss\0.ARM.exidx\0.ARM.attributes\0" + b"".join(n+b"\0" for n,_ in symbols)
         blob[432:432+len(strings)] = strings
         tool.SECTION.pack_into(blob, 1064, 1, 3, 0, 0, 432, len(strings), 0, 0, 1, 0)
         tool.SECTION.pack_into(blob, 1104, 9, 2, 0, 0, 640, 160, 1, 1, 4, 16)
@@ -414,11 +414,26 @@ class AuditTests(unittest.TestCase):
         tool.SECTION.pack_into(blob, 1264, strings.index(b".bss"), 8, 3, ram+8, 428, 0, 0, 0, 8, 0)
         tool.SECTION.pack_into(blob, 1304, strings.index(b".ARM.exidx"), 0x70000001, 0x82,
                                origin+280, 408, 16, 4, 0, 4, 0)
+
+        def put_attributes(image, isa):
+            payload = b"\x06\x11\x07M" + isa
+            attrs = struct.pack("<BI6sBI", ord("A"), len(payload)+15, b"aeabi\0", 1, len(payload)+5) + payload
+            image[808:808+len(attrs)] = attrs
+            tool.SECTION.pack_into(image, 1344, strings.index(b".ARM.attributes"), 0x70000003,
+                                   0, 0, 808, len(attrs), 0, 0, 1, 0)
+
+        put_attributes(blob, b"\x08\x00\x09\x03")
         for i, (name, value) in enumerate(symbols, 1):
             tool.SYMBOL.pack_into(blob, 640+i*16, strings.index(name), value, 8 if i==1 else 0,
                                   0x12 if i==1 else 0x10, 0, 4 if i==1 else 0xfff1)
         pc.inspect(bytes(blob), "fr26", "boot")
-        for offset in [4, 18, 24, 36, 52, 56, 68, 76, 128, 132, 660, 668, 670, 1164, 1240, 1276, 1316, 1320, 1324]:
+        # Shorten all three lengths consistently. This is missing evidence, not a malformed record.
+        for isa in (b"\x08\x00", b"\x09\x03", b""):
+            bad = blob.copy()
+            put_attributes(bad, isa)
+            with self.subTest(isa=isa), self.assertRaisesRegex(ValueError, "ISA"):
+                pc.inspect(bytes(bad), "fr26", "boot")
+        for offset in [4, 18, 24, 36, 52, 56, 68, 76, 128, 132, 660, 668, 670, 1164, 1240, 1276, 1316, 1320, 1324, 1348, 1364, 808, 825, 827]:
             bad = blob.copy()
             bad[offset] ^= 1
             with self.subTest(offset=offset), self.assertRaises(ValueError):
@@ -436,7 +451,8 @@ class AuditTests(unittest.TestCase):
 
 
 class ReportTests(unittest.TestCase):
-    def test_make_environment(self):
+    @patch("scripts.doctor.check", return_value=True)
+    def test_make_environment(self, check):
         from scripts import acceptance_report as ar
         flags = dict(MAKEFLAGS="n", MFLAGS="-n", GNUMAKEFLAGS="-n", MAKEFILES="other.mk")
         with patch.dict(ar.os.environ, flags), patch.object(ar, "fingerprint", return_value=("a","b")), \
@@ -447,14 +463,15 @@ class ReportTests(unittest.TestCase):
             for c in runner.call_args_list:
                 self.assertFalse(flags.keys() & c.kwargs["env"].keys())
                 self.assertIn("TARGET=thumbv8m.main-none-eabi", c.args[0])
-                self.assertIn("PYTHON=python3", c.args[0])
+                self.assertIn(f"PYTHON={ar.sys.executable}", c.args[0])
             runner.return_value.returncode = 1
             self.assertFalse(ar.local())
 
-    def test_pinned_execution_summary(self):
+    @patch("scripts.ci_details.details", return_value=(True, "matched"))
+    def test_pinned_execution_summary(self, details):
         from scripts import acceptance_report as ar
         revision, source = "a"*40, "f"*64
-        run = dict(id=10, event="push", name="portable-check", run_attempt=2, path=".github/workflows/check.yml",
+        run = dict(id=10, event="push", head_branch="main", name="portable-check", run_attempt=2, path=".github/workflows/check.yml",
                    head_sha=revision, html_url=ar.ACTIONS+"10", status="completed", conclusion="success")
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -464,11 +481,23 @@ class ReportTests(unittest.TestCase):
             self.assertFalse(ar.report(folder, revision, source)[1])
             for i, name in enumerate(ar.JOBS, 1):
                 steps = [dict(name=s, status="completed", conclusion="success") for s in ar.step_names(name)]
-                job = dict(id=i, name=name, workflow_name=run["name"], head_sha=revision, run_id=10, run_attempt=2,
+                job = dict(id=i, name=name, head_branch="main", workflow_name=run["name"], head_sha=revision, run_id=10, run_attempt=2,
                            steps=steps, status="completed", conclusion="success", html_url=run["html_url"]+f"/job/{i}")
                 path = folder/(name+".json")
                 path.write_text(json.dumps(job))
             self.assertTrue(ar.report(folder, revision, source)[1])
+            details.return_value = False, "incomplete"
+            self.assertFalse(ar.report(folder, revision, source)[1])
+            details.return_value = True, "matched"
+            with self.assertRaises(ValueError):
+                ar.report(folder, revision, source, branch="dev")
+            device = folder/"device-regression.json"
+            original = json.loads(device.read_text())
+            for step in original["steps"]:
+                if step["name"].startswith("Prepare "):
+                    device.write_text(json.dumps(original | dict(steps=[s for s in original["steps"] if s != step])))
+                    self.assertFalse(ar.report(folder, revision, source)[1])
+            device.write_text(json.dumps(original))
             (folder/"run.json").write_text(json.dumps(run | dict(event="pull_request")))
             with self.assertRaisesRegex(ValueError, "push"):
                 ar.report(folder, revision, source)
@@ -483,7 +512,7 @@ class ReportTests(unittest.TestCase):
             self.assertFalse(ok)
             self.assertIn("completed/skipped", text)
             self.assertIn("missing · "+steps[0]["name"], text)
-            for changes in [dict(run_attempt=1), dict(head_sha="d"*40), dict(run_id=11), dict(id=1)]:
+            for changes in [dict(head_branch="topic"), dict(run_attempt=1), dict(head_sha="d"*40), dict(run_id=11), dict(id=1)]:
                 path.write_text(json.dumps(job | changes))
                 with self.assertRaises(ValueError):
                     ar.report(folder, revision, source)

@@ -8,10 +8,12 @@ import subprocess
 import sys
 
 if __package__:
+    from . import ci_details, doctor
     from .assurance import JOBS
     from .check_product import ROOT, fingerprint
     from .contract_review import unique
 else:
+    import ci_details, doctor
     from assurance import JOBS
     from check_product import ROOT, fingerprint
     from contract_review import unique
@@ -24,14 +26,16 @@ LIMITS = "Hardware, production SDK qualification and the separate MH1902T P1 rem
 
 def local():
     """Collect results at one source fingerprint. Keep stdout suitable for a private JSON file."""
+    if not doctor.check():
+        return False
     before = fingerprint()
-    env = dict(os.environ, CARGO_NET_OFFLINE="true", RUSTUP_NO_UPDATE_CHECK="1")
+    env = dict(os.environ, FREERTOS_KERNEL_DIR=str(doctor.kernel_path()), CARGO_NET_OFFLINE="true", RUSTUP_NO_UPDATE_CHECK="1")
     for key in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "MAKEFLAGS", "MFLAGS", "MAKEFILES",
                 "GNUMAKEFLAGS", "MAKEOVERRIDES", "MAKELEVEL", "MAKE"):
         env.pop(key, None)
     results = {}
     for task in LOCAL:
-        status = subprocess.run(["make", "-f", "Makefile", "PYTHON=python3", "TARGET=thumbv8m.main-none-eabi", task],
+        status = subprocess.run(["make", "-f", "Makefile", f"PYTHON={sys.executable}", "TARGET=thumbv8m.main-none-eabi", task],
                                 cwd=ROOT, env=env, stdout=sys.stderr).returncode
         results[task] = "failed" if status else "passed"
     if before != fingerprint():
@@ -68,15 +72,17 @@ def state(doc):
     return f"{label(doc.get('status'))}/{label(doc.get('conclusion'))}"
 
 
-def report(folder, revision, source):
+def report(folder, revision, source, branch="main"):
     """Check one attempt only. Partial reruns must not borrow a job from a previous attempt."""
     run = read(folder/"run.json")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./_-]*", branch) or run.get("head_branch") != branch:
+        raise ValueError("wrong push branch")
     run_id, attempt = number(run["id"]), number(run["run_attempt"])
     url = ACTIONS + str(run_id)
     if (run.get("event") != "push" or run["html_url"] != url or run["name"] != "portable-check" or run["path"] != ".github/workflows/check.yml"
             or not re.fullmatch("[a-f0-9]{40}", revision) or run["head_sha"] != revision):
         raise ValueError("expected push evidence for this repository, workflow and checkout")
-    lines = [f"## MoteFrame verification · {revision}", f"[Run {run_id}, attempt {attempt}]({url}/attempts/{attempt})"]
+    lines = [f"## MoteFrame verification · {branch} · {revision}", f"[Run {run_id}, attempt {attempt}]({url}/attempts/{attempt})"]
     passed = run["status"] == "completed" and run["conclusion"] == "success"
     lines.append(f"- Workflow · {state(run)}")
     local_path = folder/"local.json"
@@ -102,7 +108,7 @@ def report(folder, revision, source):
             continue
         doc = read(path)
         ident = number(doc["id"])
-        if (doc["name"] != job or doc["workflow_name"] != run["name"] or doc["head_sha"] != revision
+        if (doc.get("head_branch") != branch or doc["name"] != job or doc["workflow_name"] != run["name"] or doc["head_sha"] != revision
                 or number(doc["run_id"]) != run_id or number(doc["run_attempt"]) != attempt
                 or ident in ids or doc["html_url"] != f"{url}/job/{ident}"):
             raise ValueError("mixed workflow job evidence")
@@ -114,6 +120,11 @@ def report(folder, revision, source):
         selected = [step["name"] for step in steps if step["name"] in wanted]
         ok = (doc["status"] == "completed" and doc["conclusion"] == "success"
               and successes == len(steps) and selected == wanted)
+        note = None
+        if job in ci_details.SPECIAL:
+            key = ci_details.SPECIAL[job]
+            valid, note = ci_details.details(folder, doc, wanted[list(JOBS[job]).index(key)], JOBS[job][key][0])
+            ok &= valid
         passed &= ok
         lines.append(f"- [{job}]({url}/job/{ident}) · {'passed' if ok else 'incomplete or failed'} · "
                      f"{state(doc)} · {successes}/{len(steps)} steps")
@@ -123,13 +134,15 @@ def report(folder, revision, source):
                                                        and s.get("conclusion") not in {"success", "skipped"}])]:
             if names:
                 lines.append("  - " + issue + " · " + ", ".join(names))
+        if note:
+            lines.append("  - " + note)
         if skipped:
             lines.append(f"  - {len(skipped)} steps skipped in total")
         if selected != [n for n in wanted if n in selected]:
             lines.append("  - Duplicate or reordered required steps")
     lines.append(f"- Overall · {'passed' if passed else 'incomplete or failed'}")
     lines.append("- Local counts cover command exits only. Review logs for internal skips. "
-                 "Miri and QEMU require separate CI evidence.")
+                 "Specialized counts use matched private CI logs.")
     lines.extend(["", LIMITS])
     return "\n".join(lines), passed
 
@@ -138,6 +151,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["local", "report"])
     parser.add_argument("folder", type=Path, nargs="?")
+    parser.add_argument("--branch", default="main", help="required push branch for report (default main)")
     args = parser.parse_args()
     if args.mode == "local" and not args.folder:
         return local()
@@ -145,7 +159,7 @@ def main():
         if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT):
             raise ValueError("use a clean candidate checkout")
         candidate = fingerprint()
-        text, passed = report(args.folder, *candidate)
+        text, passed = report(args.folder, *candidate, branch=args.branch)
         if candidate != fingerprint():
             raise ValueError("checkout changed during report")
         print(text)

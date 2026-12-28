@@ -152,9 +152,68 @@ def policy_changes(before, after):
     return report
 
 
+def manifest_at(revision, name):
+    def git(*args):
+        return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=ROOT, text=True,
+                                       stderr=subprocess.DEVNULL, timeout=30)
+    if not git("ls-tree", "-z", revision, "--", ":(literal)"+name):
+        return None
+    return git("show", revision+":"+name)
+
+
+def review_scope(files, before, after):
+    """Conservative manual review list. A changed source is not necessarily an API break."""
+    import tomllib
+    result = dict(standards=[], tools=[], interface_candidates=[], platform_inputs=[], manifests=[],
+                  defaults={}, other=[])
+
+    def features(revision, name):
+        text = manifest_at(revision, name)
+        if text is None:
+            return None
+        values = tomllib.loads(text).get("features", {}).get("default", [])
+        if not isinstance(values, list) or any(not isinstance(v, str) for v in values):
+            raise ValueError("expected a Cargo default feature list")
+        return sorted(values)
+
+    files = sorted(files)
+    for name in files:
+        path = Path(name)
+        if name.startswith("docs/standards/"):
+            result["standards"].append(name)
+        if (name.startswith((".github/workflows/", "scripts/", ".agents/skills/"))
+                or (name.startswith("devices/") and ("tools" in path.parts or "scripts" in path.parts
+                                                     or path.suffix in {".sh", ".py", ".swift"}))
+                or ".cargo" in path.parts or path.name in {".gitleaks.toml",
+                    "Makefile", "AGENTS.md", "embedded-skills.lock.json", "rust-toolchain", "rust-toolchain.toml",
+                    "build.rs", "rustfmt.toml", ".rustfmt.toml", "clippy.toml", ".clippy.toml",
+                    ".pre-commit-config.yaml", "deny.toml", ".typos.toml"}):
+            result["tools"].append(name)
+        if (name.startswith(("crates/", "devices/")) and "tests" not in path.parts
+                and (path.suffix in {".h", ".hpp"} or path.suffix == ".rs" and path.name != "build.rs")):
+            result["interface_candidates"].append(name)
+        if name.startswith("devices/") and path.suffix.lower() in {".c", ".s", ".x", ".ld", ".h", ".inc"}:
+            result["platform_inputs"].append(name)
+        if path.name in ("Cargo.toml", "Cargo.lock"):
+            result["manifests"].append(name)
+        if path.name == "Cargo.toml":
+            old, new = features(before, name), features(after, name)
+            if old != new:
+                result["defaults"][name] = dict(before=old, after=new)
+    classified = {p for entries in result.values() for p in entries}
+    result["other"] = sorted(set(files)-classified)
+    return result
+
+
 def compare_policies(before, after):
     changes = policy_changes(policy_documents(before), policy_documents(after))
-    print(json.dumps(dict(before=before, after=after, changes=changes), sort_keys=True))
+    # Treat renames as removal plus addition to show both ends of a moved API.
+    paths = subprocess.check_output(
+        ["git", "--no-replace-objects", "diff", "--no-ext-diff", "--no-renames",
+         "--name-only", "-z", before, after, "--"], cwd=ROOT, timeout=30)
+    files = [part.decode() for part in paths.split(b"\0") if part]
+    print(json.dumps(dict(before=before, after=after, changes=changes,
+                          review=review_scope(files, before, after)), sort_keys=True))
 
 
 def digest(data):

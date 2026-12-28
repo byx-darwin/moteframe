@@ -926,7 +926,7 @@ class ProbeAndHistoryTests(unittest.TestCase):
         from scripts import assurance as gate
         from unittest.mock import patch
         job = gate.JOBS["mac-probe-regression"]
-        self.assertEqual({k for k, (_, outputs) in job.items() if not outputs},
+        self.assertEqual({k for k, (_, outputs) in job.items() if not outputs and k not in gate.PREPARATIONS},
                          {"type_peripheral", "type_ota", "secure_build", "mic1", "m4"})
         self.assertEqual(len(set(gate.SWIFT_PASS.values())), 8)
         for key, line in gate.SWIFT_PASS.items():

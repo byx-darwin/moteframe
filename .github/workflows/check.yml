@@ -12,19 +12,26 @@ jobs:
     timeout-minutes: 35
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Prepare source checkout
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Prepare Python 3.11
+        id: py311
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
       - name: Prepare pinned Rust toolchain
+        id: rust_tools
         run: rustup show
       - name: Fetch locked dependencies before offline verification
+        id: offline_fetch
         run: |
           cargo fetch --locked
           cargo fetch --locked --manifest-path devices/Cargo.toml
       - name: Install Gitleaks for the worktree scan regression
+        id: gitleaks_setup
         run: |
           mkdir -p "$RUNNER_TEMP/gitleaks"
           cd "$RUNNER_TEMP/gitleaks"
@@ -52,6 +59,7 @@ jobs:
         id: miri
         run: make callback-miri
       - name: Prepare pinned policy tools and advisory data
+        id: policy_setup
         run: |
           cargo install --locked --version 0.19.8 cargo-deny
           cargo install --locked --version 1.47.0 typos-cli
@@ -68,6 +76,11 @@ jobs:
       - name: Require execution receipts
         if: always()
         env:
+          MF_CHECKOUT: ${{ steps.checkout.outcome }}
+          MF_PY311: ${{ steps.py311.outcome }}
+          MF_RUST_TOOLS: ${{ steps.rust_tools.outcome }}
+          MF_OFFLINE_FETCH: ${{ steps.offline_fetch.outcome }}
+          MF_GITLEAKS_SETUP: ${{ steps.gitleaks_setup.outcome }}
           MF_SECRETS: ${{ steps.secrets.outcome }}
           MF_PORTABLE: ${{ steps.portable.outcome }}
           MF_PORTABLE_CONTRACTS: ${{ steps.portable.outputs.contracts }}
@@ -78,6 +91,7 @@ jobs:
           MF_SETUP: ${{ steps.setup.outcome }}
           MF_MIRI: ${{ steps.miri.outcome }}
           MF_MIRI_MIRI: ${{ steps.miri.outputs.miri }}
+          MF_POLICY_SETUP: ${{ steps.policy_setup.outcome }}
           MF_POLICY: ${{ steps.policy.outcome }}
           MF_POLICY_AUDIT: ${{ steps.policy.outputs.audit }}
         run: python3 -B scripts/assurance.py receipts offline-regression
@@ -86,17 +100,22 @@ jobs:
     timeout-minutes: 75
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Prepare source checkout
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Prepare pinned Rust toolchain
+        id: rust_tools
         run: rustup show
       - name: Fetch locked guide and device dependencies before offline builds
+        id: device_fetch
         run: |
           for manifest in Cargo.toml devices/Cargo.toml devices/firmware/*/Cargo.toml; do
             cargo fetch --locked --manifest-path "$manifest"
           done
       - name: Prepare RISC-V compiler target
+        id: riscv_setup
         run: rustup target add riscv32imac-unknown-none-elf
       - name: Cross-compile the shared protocol and OTA engine
         id: portable_arm
@@ -138,7 +157,7 @@ jobs:
         id: scan
         run: |
           set -eo pipefail
-          cargo test --locked --offline --manifest-path devices/Cargo.toml -p fr802x-common --features radio-scan --test passive_scan
+          cargo test --locked --offline --manifest-path devices/Cargo.toml -p fr802x-common --features radio-scan --test passive_scan | python3 -B scripts/ci_cases.py scan_1
           cargo clippy --locked --offline --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-scan --features ble-passive-scan-probe -- -D warnings
           cargo build --locked --offline --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-scan --features ble-passive-scan-probe
           printf 'checked=passed\n' >> "$GITHUB_OUTPUT"
@@ -146,8 +165,8 @@ jobs:
         id: initiator
         run: |
           set -eo pipefail
-          cargo test --locked --offline --manifest-path devices/Cargo.toml -p fr802x-common --features radio-initiator --lib --test direct_initiation
-          cargo test --locked --offline --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features ble-central-radio-records --test connection
+          cargo test --locked --offline --manifest-path devices/Cargo.toml -p fr802x-common --features radio-initiator --lib --test direct_initiation | python3 -B scripts/ci_cases.py initiator_1
+          cargo test --locked --offline --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features ble-central-radio-records --test connection | python3 -B scripts/ci_cases.py initiator_2
           cargo clippy --locked --offline --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --lib --target thumbv8m.main-none-eabi --features ble-central-radio-records -- -D warnings
           printf 'checked=passed\n' >> "$GITHUB_OUTPUT"
       - name: Build FR8029D Central SRAM probe
@@ -163,11 +182,11 @@ jobs:
         working-directory: devices
         run: |
           set -eo pipefail
-          cargo test --locked --offline -p fr802x-common --features spi-master --lib spi::tests
-          cargo test --locked --offline -p fr802x-common --features pwm --lib pwm::tests
-          cargo test --locked --offline -p fr802x-common --features i2c --lib i2c::
-          cargo test --locked --offline -p fr802x-common --features boot-power-check --lib boot_power::tests
-          cargo test --locked --offline -p fr8029dp-chip --features psram,spi-master,i2c0,pwm-backlight,gpio-output
+          cargo test --locked --offline -p fr802x-common --features spi-master --lib spi::tests | python3 -B ../scripts/ci_cases.py dp_io_1
+          cargo test --locked --offline -p fr802x-common --features pwm --lib pwm::tests | python3 -B ../scripts/ci_cases.py dp_io_2
+          cargo test --locked --offline -p fr802x-common --features i2c --lib i2c:: | python3 -B ../scripts/ci_cases.py dp_io_3
+          cargo test --locked --offline -p fr802x-common --features boot-power-check --lib boot_power::tests | python3 -B ../scripts/ci_cases.py dp_io_4
+          cargo test --locked --offline -p fr8029dp-chip --features psram,spi-master,i2c0,pwm-backlight,gpio-output | python3 -B ../scripts/ci_cases.py dp_io_5
           cargo clippy --locked --offline -p fr8029dp-chip --features psram,spi-master,i2c0,pwm-backlight,gpio-output --all-targets -- -D warnings
           cargo clippy --locked --offline -p fr8029dp-chip --features psram,spi-master,i2c0,pwm-backlight,gpio-output --target thumbv8m.main-none-eabi -- -D warnings
           cargo build --locked --offline -p fr8029dp-chip --release --no-default-features --target thumbv8m.main-none-eabi
@@ -178,25 +197,26 @@ jobs:
           set -eo pipefail
           cargo clippy --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --all-targets -- -D warnings
           cargo clippy --locked --release --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features probe --target thumbv8m.main-none-eabi -- -D warnings
-          cargo test --locked --manifest-path devices/Cargo.toml --workspace
-          cargo test --locked --manifest-path devices/Cargo.toml -p ble-host-trouble --features smp
-          cargo test --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features wearable-product-ota --test ota
-          cargo test --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features wearable-guest-probe,ble-gatt-event-driven --test gatt
-          cargo test --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features ble-gatt-probe
-          cargo test --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features ble-gatt-probe,ble-gatt-event-driven
+          cargo test --locked --manifest-path devices/Cargo.toml --workspace | python3 -B scripts/ci_cases.py bare_host_1
+          cargo test --locked --manifest-path devices/Cargo.toml -p ble-host-trouble --features smp | python3 -B scripts/ci_cases.py bare_host_2
+          cargo test --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features wearable-product-ota --test ota | python3 -B scripts/ci_cases.py bare_host_3
+          cargo test --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features wearable-guest-probe,ble-gatt-event-driven --test gatt | python3 -B scripts/ci_cases.py bare_host_4
+          cargo test --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features ble-gatt-probe | python3 -B scripts/ci_cases.py bare_host_5
+          cargo test --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features ble-gatt-probe,ble-gatt-event-driven | python3 -B scripts/ci_cases.py bare_host_6
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-board
           printf 'checked=passed\n' >> "$GITHUB_OUTPUT"
       - name: Check optional data length and the SDK GATT profile
         id: gatt_dle
         run: |
           set -eo pipefail
-          cargo test --locked --manifest-path devices/Cargo.toml --workspace --all-features
-          cargo test --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features ble-gatt-dle
-          cargo test --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features ble-gatt-dle,ble-gatt-event-driven
+          cargo test --locked --manifest-path devices/Cargo.toml --workspace --all-features | python3 -B scripts/ci_cases.py gatt_dle_1
+          cargo test --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features ble-gatt-dle | python3 -B scripts/ci_cases.py gatt_dle_2
+          cargo test --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features ble-gatt-dle,ble-gatt-event-driven | python3 -B scripts/ci_cases.py gatt_dle_3
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-xip,ble-gatt-event-driven,ble-gatt-dle
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-xip,ble-gatt-dle
           printf 'checked=passed\n' >> "$GITHUB_OUTPUT"
       - name: Prepare FreeRTOS kernel checkout
+        id: kernel_setup
         run: git clone --depth 1 --branch V11.2.0 https://github.com/FreeRTOS/FreeRTOS-Kernel.git devices/target/fr8029d-freertos/kernel
       - name: Check FR8029D FreeRTOS build
         id: rtos
@@ -207,6 +227,7 @@ jobs:
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-freertos,ble-gatt-xip,ble-gatt-dle
           printf 'checked=passed\n' >> "$GITHUB_OUTPUT"
       - name: Prepare offline MH1902T emulator
+        id: qemu_setup
         run: |
           rustup target add thumbv7m-none-eabi
           sudo apt-get update
@@ -218,6 +239,7 @@ jobs:
         id: central
         run: python3 -B scripts/assurance.py profile central
       - name: Prepare Cortex-M33 model tools
+        id: model_setup
         run: |
           python3 -m venv "$RUNNER_TEMP/fr80-model"
           "$RUNNER_TEMP/fr80-model/bin/pip" install pyelftools==0.32 unicorn==2.1.4
@@ -290,7 +312,8 @@ jobs:
         env:
           FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
         run: |
-          cargo test --locked --offline --all-features
+          set -eo pipefail
+          cargo test --locked --offline --all-features | python3 -B ../../../scripts/ci_cases.py psram_1
           for features in spi-panel-probe spi-panel-probe,freertos psram-display psram-display,freertos; do
             cargo build --locked --offline --release --target thumbv8m.main-none-eabi --lib --features "$features"
           done
@@ -438,11 +461,11 @@ jobs:
         working-directory: devices/firmware/fr8029d-bringup
         run: |
           set -eo pipefail
-          cargo test --locked --features ota-ab,qspi-config,ble-gatt-event-driven
+          cargo test --locked --features ota-ab,qspi-config,ble-gatt-event-driven | python3 -B ../../../scripts/ci_cases.py receivers_1
           # Exercise the RTOS interval policy with the scripted radio on the host.
           RUSTFLAGS='--cfg feature="ble-gatt-freertos"' \
-            cargo test --locked --features ota-v1,ble-gatt-event-driven,ble-gatt-dle --test gatt
-          cargo test --locked --features ota-ab,ble-gatt-event-driven,ble-gatt-dle --test gatt --test ota_ab
+            cargo test --locked --features ota-v1,ble-gatt-event-driven,ble-gatt-dle --test gatt | python3 -B ../../../scripts/ci_cases.py receivers_2
+          cargo test --locked --features ota-ab,ble-gatt-event-driven,ble-gatt-dle --test gatt --test ota_ab | python3 -B ../../../scripts/ci_cases.py receivers_3
           for runtime in bare freertos; do
             extra=""
             if [ "$runtime" = freertos ]; then extra=",ble-gatt-freertos"; fi
@@ -534,12 +557,14 @@ jobs:
       - name: Test Flash recovery and SRAM acceptance tools offline
         id: recovery
         run: python3 -B scripts/assurance.py device recovery
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Prepare Python 3.14
+        id: py314
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
       - name: Verify guides and execute reviewed host cases on Python 3.14
         id: python_tests
-        run: python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates scripts.tests.test_contract_review scripts.tests.test_delivery scripts.tests.test_acceptance scripts.tests.test_assurance scripts.tests.test_profiles
+        run: python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates scripts.tests.test_contract_review scripts.tests.test_delivery scripts.tests.test_acceptance scripts.tests.test_assurance scripts.tests.test_profiles scripts.tests.test_verification
       - name: Run reviewed host cases
         id: guides
         run: |
@@ -548,6 +573,10 @@ jobs:
       - name: Require execution receipts
         if: always()
         env:
+          MF_CHECKOUT: ${{ steps.checkout.outcome }}
+          MF_RUST_TOOLS: ${{ steps.rust_tools.outcome }}
+          MF_DEVICE_FETCH: ${{ steps.device_fetch.outcome }}
+          MF_RISCV_SETUP: ${{ steps.riscv_setup.outcome }}
           MF_PORTABLE_ARM: ${{ steps.portable_arm.outcome }}
           MF_PORTABLE_ARM_CHECKED: ${{ steps.portable_arm.outputs.checked }}
           MF_I2C_DRIVERS: ${{ steps.i2c_drivers.outcome }}
@@ -572,12 +601,15 @@ jobs:
           MF_BARE_HOST_CHECKED: ${{ steps.bare_host.outputs.checked }}
           MF_GATT_DLE: ${{ steps.gatt_dle.outcome }}
           MF_GATT_DLE_CHECKED: ${{ steps.gatt_dle.outputs.checked }}
+          MF_KERNEL_SETUP: ${{ steps.kernel_setup.outcome }}
           MF_RTOS: ${{ steps.rtos.outcome }}
           MF_RTOS_CHECKED: ${{ steps.rtos.outputs.checked }}
+          MF_QEMU_SETUP: ${{ steps.qemu_setup.outcome }}
           MF_MH1902T: ${{ steps.mh1902t.outcome }}
           MF_MH1902T_CHECKED: ${{ steps.mh1902t.outputs.checked }}
           MF_CENTRAL: ${{ steps.central.outcome }}
           MF_CENTRAL_CHECKED: ${{ steps.central.outputs.checked }}
+          MF_MODEL_SETUP: ${{ steps.model_setup.outcome }}
           MF_SIGNED: ${{ steps.signed.outcome }}
           MF_SIGNED_SIGNED: ${{ steps.signed.outputs.signed }}
           MF_SIGNED_OTA_SIGNED: ${{ steps.signed.outputs.ota_signed }}
@@ -612,6 +644,7 @@ jobs:
           MF_M4_CHECKED: ${{ steps.m4.outputs.checked }}
           MF_RECOVERY: ${{ steps.recovery.outcome }}
           MF_RECOVERY_CHECKED: ${{ steps.recovery.outputs.checked }}
+          MF_PY314: ${{ steps.py314.outcome }}
           MF_PYTHON_TESTS: ${{ steps.python_tests.outcome }}
           MF_GUIDES: ${{ steps.guides.outcome }}
           MF_GUIDES_GUIDES: ${{ steps.guides.outputs.guides }}
@@ -621,7 +654,9 @@ jobs:
     timeout-minutes: 15
     runs-on: macos-26-intel
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Prepare source checkout
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Offline Swift connect
@@ -666,6 +701,7 @@ jobs:
       - name: Require execution receipts
         if: always()
         env:
+          MF_CHECKOUT: ${{ steps.checkout.outcome }}
           MF_CONNECT: ${{ steps.connect.outcome }}
           MF_CONNECT_TESTED: ${{ steps.connect.outputs.tested }}
           MF_COMPAT: ${{ steps.compat.outcome }}

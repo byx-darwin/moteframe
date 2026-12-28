@@ -196,7 +196,7 @@ make firmware-summary peripheral-summary
 | 35 | [配置和 ELF](../../scripts/profile_checks.py) | 25 个单功能构建核对库及其功能集合。无线配置核对 Cargo 根特性、运行时、装载地址、入口和链接标记。 |
 | 36 | [下游变更](downstream.md#版本与边界)与[验收汇总](../../scripts/acceptance_report.py) | 列出条款变化。按源码摘要、提交、运行编号和尝试次数合并离线与 CI 结果。 |
 
-从框架根运行 `python3 -B -m unittest scripts.tests.test_profiles` 复查反例。第 34 阶段的 13 步与原有六组 76 项分别计数。13 步包含跨架构构建、I²C 驱动、BLE 控制器、被动扫描、发起连接、Central 探针、DP 外设、裸机、长包、FreeRTOS、I²C0 探针、OTA 接收器及 SRAM 向量。安装目标与准备内核独立执行。多行命令按退出码验收，步骤通过不证明每个筛选条件都命中了测试。
+从框架根运行 `python3 -B -m unittest scripts.tests.test_profiles` 复查反例。第 34 阶段的 13 步与原有六组 76 项分别计数。13 步包含跨架构构建、I²C 驱动、BLE 控制器、被动扫描、发起连接、Central 探针、DP 外设、裸机、长包、FreeRTOS、I²C0 探针、OTA 接收器及 SRAM 向量。安装目标与准备内核独立执行。多行构建命令检查退出码。第 37 阶段为直接运行的 Cargo 测试增加逐条命中检查。
 
 更新多行步骤时先核对工作目录、命令、循环输入、出错退出和末行回执。DEVICE_STEPS 记录去掉首行列表前缀及块末空白后整个步骤的 UTF-8 SHA-256。受检命令在工作流中只能出现一次，复制步骤后去掉编号仍要拒绝。分别检查改动前后的命令，复跑该步及缺失、重复、跳过和替换反例，再按维护流程更新指南锁。用例变动时逐套核对名称与数量，单独复核摘要，禁止用本轮输出自动批准新的基准。
 
@@ -204,7 +204,7 @@ make firmware-summary peripheral-summary
 
 ### 合并本地与远端验收
 
-先准备好离线工具、依赖和公告库。在框架根执行下列命令，保存本地检查结果和日志。目录放在忽略区，不能加入公开索引。
+先运行下文的 `make doctor`，准备好离线工具、依赖和公告库。在框架根执行下列命令，保存本地检查结果和日志。目录放在忽略区，不能加入公开索引。
 
 ~~~sh
 mkdir -p target
@@ -212,10 +212,32 @@ out=$(mktemp -d target/acceptance.XXXXXXXX)
 python3 -B scripts/acceptance_report.py local > "$out/local.json" 2> "$out/local.log"
 ~~~
 
-本地任务固定为 check、build、external-product、sdk-switch、sdk-sanitize、power-replay、guide-tests、supply-chain、secrets。忽略继承的 Make 预览与覆盖选项，固定目标和 Python 入口。汇总只统计各命令退出码，内部用例是否跳过另查日志。核对检查前后的提交及非忽略源码摘要。提交前结果只能用于文件集合与内容均未改变的候选。三项 CI 各自生成带链接的执行摘要。推送后在匹配的干净检出中，仅合并 push 触发的运行。PR 的合并检出需另验。将同一次 GitHub Actions 尝试的运行元数据和三个独立作业的 GitHub REST JSON 放到同一私有目录，分别命名为 run.json、offline-regression.json、device-regression.json、mac-probe-regression.json。使用已有的可信导出，工具不联网、不获取凭据。
+本地任务固定为 check、build、external-product、sdk-switch、sdk-sanitize、power-replay、guide-tests、supply-chain、secrets。忽略继承的 Make 预览与覆盖选项，固定目标并沿用通过预检的 Python 解释器。九项本地任务只统计各命令退出码，内部用例是否跳过另查日志。核对检查前后的提交及非忽略源码摘要。提交前结果只能用于文件集合与内容均未改变的候选。三项 CI 各自生成带链接的执行摘要。推送后在匹配的干净检出中，仅合并 push 触发的运行。PR 的合并检出需另验。将同一次 GitHub Actions 尝试的运行元数据和三个独立作业的 GitHub REST JSON 放到同一私有目录，分别命名为 run.json、offline-regression.json、device-regression.json、mac-probe-regression.json。同时保存同一尝试的两份原始作业日志 offline-regression.log 和 device-regression.log，保留 GitHub UTC 时间戳，每份最多 32 MiB。使用已有的可信导出，工具不联网、不获取凭据。
 
 ~~~sh
-python3 -B scripts/acceptance_report.py report "$out" > "$out/report.md"
+python3 -B scripts/acceptance_report.py report "$out" --branch main > "$out/report.md"
 ~~~
 
-检查命令退出码。作业缺失、跳过、失败或缺本地结果时标记未验并返回非零。提交不同、混用重跑批次或源码摘要不同则拒绝合并。部分重跑不能借用旧尝试补齐。摘要不认证导出来源，保留对应 CI 链接及日志。Miri 和 QEMU 的实际执行细节另查匹配的日志。硬件验收和 MH1902T 独立 P1 不在报告通过范围内。
+检查命令退出码。作业缺失、跳过、失败或缺本地结果时标记未验并返回非零。提交不同、混用重跑批次或源码摘要不同则拒绝合并。部分重跑不能借用旧尝试补齐。摘要不认证导出来源，保留对应 CI 链接及日志。专项明细由两份日志生成。缺失或不匹配时总评不能通过。硬件验收和 MH1902T 独立 P1 不在报告通过范围内。
+
+## 第三十七至第三十九阶段
+
+| 阶段 | 入口 | 通过条件 |
+| --- | --- | --- |
+| 37 | [设备用例](../../scripts/ci_cases.py)与[日志核对](../../scripts/ci_details.py) | 每条直接测试命令独立核对套件、名称、数量和延后项。专项摘要匹配实际 Miri、QEMU 和模型故障输出。 |
+| 38 | [架构属性](../../scripts/profile_checks.py)与[环境预检](../../scripts/doctor.py) | FR802x 参考镜像通过 MOD-10。离线环境具备所选检查所需工具和输入。 |
+| 39 | [汇总](../../scripts/acceptance_report.py)与[升级](downstream.md#条款变更清单) | 核对推送分支、准备步骤和作业日志。同步审阅规范、接口、默认功能与工具变更。 |
+
+从框架根执行 `python3 -B -m unittest scripts.tests.test_verification scripts.tests.test_profiles` 快速检查反例。修改后运行 `make skills boundary python-tests` 及受影响的工作流步骤。
+
+### 测试与专项日志
+
+第 34 阶段的六个含 Rust 测试的步骤与 FR8029DP 独立步骤合计 21 条直接命令。原有构建、静态检查及另有校验器的脚本保留各自判据。使用 pipefail 同时检查 Cargo 和校验器。按套件顺序分别排序成功名和忽略名，使用无额外空白的 JSON 数组计算 SHA-256，另存套件数、通过数和允许延后的名称。允许基准中列出的空套件，整条命令必须有通过项。五次延后来自三项 ARM 夹具用例，实际运行另查对应的 OTA 步骤。调整用例时人工比较新旧输出，复核增删、改名及延后原因，再更新清单和步骤摘要。
+
+FR8029DP 的 `psram` 步骤由[工作流检查](../../scripts/assurance.py)独立核对 15 处循环的变量、取值和顺序，包含裸机的空参数、FreeRTOS、显示、背光、GATT 角色、时序、槽位与代次。另核对整个步骤的摘要，防止循环保留而实际构建使用固定参数。调整矩阵时先复核组合与命令，补反例并重跑该步骤，再更新步骤摘要和指南锁。执行验收还需该步骤成功及 `ota_dp`、`dp` 两项回执。
+
+汇总默认要求 main，可用 `--branch` 指定其他推送分支。检出、Python 环境及其他关键准备步骤和业务步骤均按名称及顺序检查，自动生成的收尾步骤不按固定数量判断。两份原始日志各需一条由执行回执打印的提交、运行、尝试和作业标记。核对 refs/heads 分支、独立命令区间、专项步骤时间和回执步骤的标记位置及时间，再逐项检查 Miri 回调、裸机和 FreeRTOS 各一次启动、各九项 SDK 回放以及 17 项模型故障。旧日志可单独回放解析，不得补造标记用于提交验收。报告不复制原始日志或私有路径。
+
+### 离线环境
+
+在框架根运行 `make doctor PYTHON=python3`。预检本地九项任务的工具、ARM 目标、锁定工作区依赖、公告缓存和干净的内核检出。优先使用 FREERTOS_KERNEL_DIR，否则查找 devices/target/fr8029d-freertos/kernel。缺少必需项时 local 在首个 Make 任务前退出。预检仅核对可见性、版本及依赖解析，仍需实际构建、内核原件检查和依赖审计。运行 `make doctor-strict` 时另要求 RISC-V、Unicorn、提供 mps2-an385 的 QEMU 和固定日期的 Miri 与 rust-src。普通预检对缺少的专项条件显示 DEFERRED。预检不下载依赖，不启动模拟板。

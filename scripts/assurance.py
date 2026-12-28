@@ -4,14 +4,15 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
 
 if __package__:
-    from . import device_evidence, device_profiles
+    from . import ci_details, device_evidence, device_profiles
 else:
-    import device_evidence, device_profiles
+    import ci_details, device_evidence, device_profiles
 
 ROOT = Path(__file__).resolve().parents[1]
 PORTABLE = {"moteframe-" + name for name in ("assets", "ble", "core", "display", "i2c", "input", "storage", "ui")}
@@ -360,29 +361,56 @@ DEVICE_STEPS = {
     "portable_arm": "2fcee70aff0bec45f5f3651b1c28d152a9ffb7f7e155105d4bb00d0abc72f638",
     "i2c_drivers": "c71c40e09515be65875ebd93a49e765d6b0d12e97637ebbea5500b21badcb770",
     "controller": "eaa7c66cce7ad0ef5a09bba71a461254c4827093efbd660ab88ddb5c5750a7b2",
-    "scan": "58ed78b7252fb69d611159c17142c98b46f38451fdeec6802ccbf59175dfd0e3",
-    "initiator": "ef6917239b759e1605b07fbd48772979e1ba7e9cfbd5cc474d224df4b0112509",
+    "scan": "21a38b6c3453614f1df6e8016e3ed0cb475a8b8abf8073a8b02c4d8f80168579",
+    "initiator": "10323467ca047e485ac9ed8174c24f27e0c8cdb4ac0f64205a953aeb49ba44e1",
     "central_probe": "342d4803b58cbafd223911a2dfc6194914fd2b34bed5bf64464a45aae3502a46",
-    "dp_io": "53668138fb0b029e92ee7a8c8aa8271e49f7e4a52b432b97d6f71e7d2bc0fcd4",
-    "bare_host": "0d592921f2e984a8d99ce4cdd16f7afa34cbee098929e53d401a5dfb04977e69",
-    "gatt_dle": "868dc65ff542a1f5119389e8e5696f3f53c93bef6f8e848164a56b864db44cc7",
+    "dp_io": "83ebc749160ac23d086daf0456235a85fefa2b13728849914859dc78fc3f29bf",
+    "bare_host": "346e359b2cd769add70899fe2c937d42830186b04694a42070109bc1b069f5a4",
+    "gatt_dle": "99d394ac89642b26ce8fef045c1b1ce48cc0731ef9af641f1bb5b5dddf5c96eb",
     "rtos": "cb479c82c5eef8be94428caf44321d26a73ecac01f540fb731d1a4c2887ac9c6",
     "i2c_probe": "342e3d982abee895c615bd95c87b19a83048c5943e8dcf1086f31922deed8db7",
-    "receivers": "fe9eed2d2bfa2ff716a8d4e72d71dda52c7e971780d347dc8f0c64a2c3b94f49",
+    "receivers": "4d9de52fbe670499927b6fbbfd77a060691df44349e1d86a13312c8a0e4226a4",
     "vectors": "6b1cdb617fb6011988a19051fef3ccc7a920a015d4deb6b4ad4ad06f6a5e3f47",
+}
+
+
+PREPARATIONS = {
+    "setup": "f159fd2c66cce38aeb8c3e4675da095fe3b9afab1cf6fae9fe88932471463c8c",
+    "py314": "535dc4a44a223b10a6813332db3a976b8f443db43d6cc0d89d0b394128d7106b",
+    "py311": "b38d30403720d5a66dfc7f8ae6fada620406cd8163b5d38c384e25f113ca6312",
+    "checkout": "3e7913fe8460cca12c6efcf818783ed058f7b37b2e14591d75c2bd33cd57f1b0",
+    "rust_tools": "0290fa4bfb34fd1ea28fe826793baede6f42e109d87b700364d5c745e0ff7434",
+    "offline_fetch": "3656af452e305fe7b6620eeb9f06725311dd9a283841fe106b2cf4702e08239d",
+    "gitleaks_setup": "dcaa37b75f7e5dbc7c8f6058cc866787a7e5362bd89aa14f22055b3b109ea4e8",
+    "policy_setup": "208291af294cf254e455a7350a62d2e858541c6972b11e0cf8eb39172a99d4f9",
+    "device_fetch": "caad29c22e8fd4ec39d73d274f925751c758b28df9003d4e62bc8a544bd1c569",
+    "riscv_setup": "58ea9d9219d6f414d7914b5b8dbb71c36b1ae286e0a8d967d44210c1100ec408",
+    "kernel_setup": "e6f5fba042b3cec89eb0498c19e862a2b08e6d08ee8427412aa8f466b01e1d12",
+    "qemu_setup": "a5edbbb34e9c1e0e78006c613f34b0fcf47565e36d6073b9e48c5cd3e515485c",
+    "model_setup": "f58dd8e67853a3b99ed81d23832fb33ed2d78033503568d34490eb7ef7e5b6b3",
 }
 
 
 JOBS = {
     "offline-regression": {
+        "checkout": ("Prepare source checkout", ()),
+        "py311": ("Prepare Python 3.11", ()),
+        "rust_tools": ("Prepare pinned Rust toolchain", ()),
+        "offline_fetch": ("Fetch locked dependencies before offline verification", ()),
+        "gitleaks_setup": ("Install Gitleaks for the worktree scan regression", ()),
         "secrets": ("make secrets", ()),
         "portable": ("make skills check build sdk-switch", ("contracts", "native")),
         "sanitize": ("make sdk-sanitize power-replay", ("sanitize", "joint")),
-        "setup": ("cargo +nightly-2026-05-12 miri setup", ()),
+        "setup": ("Prepare isolated Miri runtime", ()),
         "miri": ("make callback-miri", ("miri",)),
+        "policy_setup": ("Prepare pinned policy tools and advisory data", ()),
         "policy": ("make supply-chain", ("audit",)),
     },
     "device-regression": {
+        "checkout": ("Prepare source checkout", ()),
+        "rust_tools": ("Prepare pinned Rust toolchain", ()),
+        "device_fetch": ("Fetch locked guide and device dependencies before offline builds", ()),
+        "riscv_setup": ("Prepare RISC-V compiler target", ()),
         "portable_arm": ("Cross-compile the shared protocol and OTA engine", ("checked",)),
         "i2c_drivers": ("Check shared I2C peripheral drivers on host and Cortex-M33", ("checked",)),
         "controller": ("Lint the shared BLE controller", ("checked",)),
@@ -395,9 +423,12 @@ JOBS = {
         "dp_io": ("Check FR8029DP PSRAM, SPI, I2C0 and startup power", ("checked",)),
         "bare_host": ("Check FR8029D host and bare-metal build", ("checked",)),
         "gatt_dle": ("Check optional data length and the SDK GATT profile", ("checked",)),
+        "kernel_setup": ("Prepare FreeRTOS kernel checkout", ()),
         "rtos": ("Check FR8029D FreeRTOS build", ("checked",)),
+        "qemu_setup": ("Prepare offline MH1902T emulator", ()),
         "mh1902t": ("python3 -B scripts/assurance.py device mh1902t", ("checked",)),
         "central": ("python3 -B scripts/assurance.py profile central", ("checked",)),
+        "model_setup": ("Prepare Cortex-M33 model tools", ()),
         "signed": ("scripts/profile_budget.py signed ", ("signed", "ota_signed")),
         "summaries": ("make peripheral-summary ", ("product", "mh", "services")),
         "psram": ("scripts/profile_budget.py dp ", ("dp", "ota_dp")),
@@ -412,12 +443,14 @@ JOBS = {
         "touch": ("python3 -B scripts/assurance.py profile touch", ("checked",)),
         "m4": ("python3 -B scripts/assurance.py profile m4", ("checked",)),
         "recovery": ("python3 -B scripts/assurance.py device recovery", ("checked",)),
+        "py314": ("Prepare Python 3.14", ()),
         "python_tests": ("python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates"
                          " scripts.tests.test_contract_review scripts.tests.test_delivery"
-                         " scripts.tests.test_acceptance scripts.tests.test_assurance scripts.tests.test_profiles", ()),
+                         " scripts.tests.test_acceptance scripts.tests.test_assurance scripts.tests.test_profiles scripts.tests.test_verification", ()),
         "guides": ("make guide-tests", ("guides",)),
     },
     "mac-probe-regression": {
+        "checkout": ("Prepare source checkout", ()),
         "connect": swift_test("connect", 'swift -D BLE_CONNECT_TESTS devices/scripts/ble_connect.swift'),
         "compat": swift_test("compat", 'swift -D BLE_SDK_COMPAT_TESTS devices/scripts/ble_sdk_compat.swift'),
         "ota": swift_test("ota", 'swift -D BLE_OTA_TESTS devices/scripts/ble_ota.swift'),
@@ -504,7 +537,7 @@ def receipts(job, args):
                 print(link, file=stream)
             if job == "mac-probe-regression":
                 print("Self-tests require a .tested receipt. Compile/typecheck only: " +
-                      ", ".join(k for k in JOBS[job] if k not in SWIFT_PASS), file=stream)
+                      ", ".join(k for k in JOBS[job] if k not in SWIFT_PASS and k not in PREPARATIONS), file=stream)
             count = sum(args.count(item) == 1 for item in expected)
             print(f"{count}/{len(expected)} expected outcomes and receipts matched.", file=stream)
             for item in expected:
@@ -517,15 +550,58 @@ def receipts(job, args):
         raise ValueError("missing, skipped or failed CI evidence")
 
 
+# Keep the separate OTA replay and budget receipts. Review the loop domains
+# independently of changes to the shell commands or the guide lock.
+DP_STEP_SHA256 = "ac461fcfa000c2333c1239a33ea6f7997ffa99a0d877582a77d047dbcb255b0e"
+
+
+def dp_matrix(step):
+    """Read only literal for headers of the reviewed block. Never evaluate shell code."""
+    runtimes = ("runtime_feature", "", "freertos,")
+    roles = ("role", "ble-gatt-peripheral", "ble-gatt-dual")
+    slots = ("slot", "A", "B")
+    expected = (
+        ("features", "spi-panel-probe", "spi-panel-probe,freertos", "psram-display", "psram-display,freertos"),
+        ("features", "pwm-backlight,spi-panel-probe", "pwm-backlight,spi-panel-probe,freertos"),
+        ("features", "", "freertos", "ble-scan", "freertos,ble-scan", "psram,ble-scan", "freertos,psram,ble-scan",
+         "ble-central", "freertos,ble-central", "psram,ble-central", "freertos,psram,ble-central"),
+        runtimes, ("field", "command", "result", "fault", "gated_us"),
+        ("role", "ble-gatt-client", "ble-gatt-peripheral", "ble-gatt-dual"),
+        ("features", "$role", "freertos,$role", "psram,$role", "freertos,psram,$role",
+         "$role,ble-service-timing", "freertos,psram,$role,ble-service-timing",
+         "$role,psram-display", "freertos,$role,psram-display"),
+        ("timing", "", ",ble-service-timing"),
+        roles, ("runtime", "bare", "rtos"), slots, ("sequence", "16", "17"),
+        roles, runtimes, slots,
+    )
+    loops = re.findall(r"^ +for (\w+) in (.+); do$", step.replace("\\\n", ""), re.M)
+    if tuple((key, *shlex.split(values)) for key, values in loops) != expected:
+        raise ValueError("missing, duplicate or changed FR8029DP build matrix entries")
+    # The headers alone cannot establish that each build uses its loop variables.
+    if sha256(step.rstrip().encode()).hexdigest() != DP_STEP_SHA256:
+        raise ValueError("changed FR8029DP build or verification commands")
+
+
 def workflow(source):
     """Check the repository's locked block-style workflow, not arbitrary YAML."""
     header, separator, jobs = source.partition("\njobs:\n")
+    if not header.startswith("name: portable-check\non: [push, pull_request]\n"):
+        raise ValueError("unexpected CI triggers")
     if not separator or re.search(r"(?m)^[\x22\x27]?defaults[\x22\x27]?\s*:", header):
         raise ValueError("unexpected top-level defaults")
     all_commands = [line.strip().removeprefix("run: ").removeprefix("- run: ")
                     for line in jobs.splitlines()]
+    if __package__:
+        from .ci_cases import CASES
+    else:
+        from ci_cases import CASES
+    verified = re.findall(r"(?m)^ +cargo test .+ \| python3 -B (?:\.\./)*scripts/ci_cases.py (\w+)$", jobs)
+    if verified != list(CASES) or len(re.findall(r"\bcargo[ \t]+test\b", jobs)) != len(verified):
+        raise ValueError("unchecked, reordered or duplicated device tests")
     for group in JOBS.values():
         for key, (primary, _) in group.items():
+            if key in PREPARATIONS:
+                continue
             if key in JOBS["mac-probe-regression"] or key in DEVICE_GROUPS or key in device_profiles.EXPECTED or key in {"secrets", "python_tests"}:
                 if all_commands.count(primary) != 1:
                     raise ValueError("missing or duplicate independent gate")
@@ -541,11 +617,19 @@ def workflow(source):
         seen = []
         for step in re.split(r"(?m)^      - ", body):
             ids = re.findall(r"(?m)^        id: (.+)$", step)
+            if not ids and step.startswith(("uses:", "name:", "run:")):
+                raise ValueError("unregistered CI step")
             if ids:
                 key, = ids
                 if key not in JOBS[job]:
                     raise ValueError("unknown gate")
                 command = JOBS[job][key][0]
+                if key in PREPARATIONS:
+                    if (not step.startswith("name: " + command + "\n")
+                            or sha256(step.rstrip().encode()).hexdigest() != PREPARATIONS[key]):
+                        raise ValueError(f"missing or changed preparation: {key}")
+                    seen.append(key)
+                    continue
                 if job == "device-regression" and key in DEVICE_STEPS:
                     if (not step.startswith("name: " + command + "\n")
                             or all_commands.count("- name: " + command) != 1
@@ -563,6 +647,10 @@ def workflow(source):
                 if job == "mac-probe-regression" or key in DEVICE_GROUPS or key in device_profiles.EXPECTED or key in {"python_tests", "secrets"}:
                     if lines != [command] or step.splitlines()[-1] != "        run: " + command:
                         raise ValueError("expected a single standalone command")
+                if key == "psram" and lines[1:4] != [
+                        "|", "set -eo pipefail",
+                        "cargo test --locked --offline --all-features | python3 -B ../../../scripts/ci_cases.py psram_1"]:
+                    raise ValueError("missing DP test evidence")
                 last = -1
                 copies = {
                     "signed": 'if [ "$generation" = 2 ]; then cp "$elf" "$artifact.elf"; fi',
@@ -581,6 +669,8 @@ def workflow(source):
                     if key in ("signed", "psram", "digest") and last >= 0 and index != last + 1:
                         raise ValueError("OTA tests and budget must run together")
                     last = index
+                if key == "psram":
+                    dp_matrix(step)
                 seen.append(key)
         if seen != list(JOBS[job]):
             raise ValueError("missing, reordered or duplicate gate")
@@ -601,6 +691,9 @@ if __name__ == "__main__":
         receipt("audit")
     elif sys.argv[1] == "receipts":
         job = sys.argv[2]
+        if os.environ.get("GITHUB_ACTIONS") == "true" and job in ci_details.SPECIAL:
+            print(ci_details.identity(os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"],
+                                      os.environ["GITHUB_RUN_ATTEMPT"], job, os.environ["GITHUB_REF"]))
         receipts(job, [key + "=" + os.environ.get(variable(key), "") for key, _, _ in fields(job)])
     else:
         raise SystemExit("unexpected assurance arguments")

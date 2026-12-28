@@ -280,7 +280,8 @@ def rust(output, cases, deferred=()):
 def python_suite(output, cases):
     passed = re.findall(r"^(test_\w+) \(([\w.]+)\) \.\.\. ok$", output, re.M)
     exact((case for name, case in passed if case.endswith("."+name)), cases)
-    if (len(passed) != len(cases) or re.findall(r"^Ran (\d+) tests? in ", output, re.M) != [str(len(cases))]
+    if (len(passed) != len(cases) or len(re.findall(r"^test_", output, re.M)) != len(cases)
+            or re.findall(r"^Ran (\d+) tests? in ", output, re.M) != [str(len(cases))]
             or not output.rstrip().endswith("\nOK")):
         raise ValueError("incomplete or skipped Python tests")
 

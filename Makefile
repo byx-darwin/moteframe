@@ -15,19 +15,19 @@ endif
 
 .PHONY: cache-report cache-prune-dry cache-prune check-lean
 cache-report:
-	$(PYTHON) -B scripts/build_cache.py report
+	"$(PYTHON)" -B scripts/build_cache.py report
 
 cache-prune-dry:
-	$(PYTHON) -B scripts/build_cache.py preview
+	"$(PYTHON)" -B scripts/build_cache.py preview
 
 cache-prune:
-	$(PYTHON) -B scripts/build_cache.py prune "$$PLAN"
+	"$(PYTHON)" -B scripts/build_cache.py prune "$$PLAN"
 
 check-lean: export MOTEFRAME_MAKE := $(MAKE)
 check-lean:
-	$(PYTHON) -B scripts/build_cache.py lean "$$MOTEFRAME_MAKE"
+	"$(PYTHON)" -B scripts/build_cache.py lean "$$MOTEFRAME_MAKE"
 ifeq ($(origin PLAN),command line)
-	$(PYTHON) -B scripts/build_cache.py prune "$$PLAN"
+	"$(PYTHON)" -B scripts/build_cache.py prune "$$PLAN"
 endif
 
 fmt:
@@ -47,89 +47,96 @@ test:
 doc:
 	RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --all-features --offline --locked
 
+.PHONY: doctor doctor-strict
+doctor:
+	"$(PYTHON)" -B scripts/doctor.py
+
+doctor-strict:
+	"$(PYTHON)" -B scripts/doctor.py --strict
+
 .PHONY: assurance
 assurance:
-	$(PYTHON) -B scripts/assurance.py
+	"$(PYTHON)" -B scripts/assurance.py
 
 .PHONY: skills guide-tests external-product firmware-summary
 skills:
-	$(PYTHON) -B scripts/check_skills.py
+	"$(PYTHON)" -B scripts/check_skills.py
 
 guide-tests: skills
-	$(PYTHON) -B scripts/guide_cases.py
+	"$(PYTHON)" -B scripts/guide_cases.py
 
 external-product:
-	$(PYTHON) -B scripts/check_product.py
+	"$(PYTHON)" -B scripts/check_product.py
 
 .PHONY: sdk-switch sdk-sanitize callback-miri power-replay peripheral-summary
 sdk-sanitize:
-	$(PYTHON) -B scripts/sdk_probe.py sanitize
+	"$(PYTHON)" -B scripts/sdk_probe.py sanitize
 
 callback-miri:
-	$(PYTHON) -B scripts/sdk_probe.py miri
+	"$(PYTHON)" -B scripts/sdk_probe.py miri
 
 power-replay:
-	$(PYTHON) -B scripts/contract_review.py joint scripts/probes/joint-example.json
-	$(PYTHON) -B scripts/contract_review.py power scripts/probes/power-example.json
-	$(PYTHON) -B -m unittest scripts.tests.test_acceptance.PowerTests
+	"$(PYTHON)" -B scripts/contract_review.py joint scripts/probes/joint-example.json
+	"$(PYTHON)" -B scripts/contract_review.py power scripts/probes/power-example.json
+	"$(PYTHON)" -B -m unittest scripts.tests.test_acceptance.PowerTests
 
 .PHONY: sdk-local sdk-fingerprint
 sdk-fingerprint:
-	$(PYTHON) -B scripts/sdk_probe.py fingerprint
+	"$(PYTHON)" -B scripts/sdk_probe.py fingerprint
 
 sdk-local:
-	$(PYTHON) -B scripts/sdk_probe.py headers
+	"$(PYTHON)" -B scripts/sdk_probe.py headers
 
 sdk-switch:
-	$(PYTHON) -B scripts/delivery.py
+	"$(PYTHON)" -B scripts/delivery.py
 
 peripheral-summary:
-	@$(PYTHON) -B scripts/profile_budget.py mh
+	@"$(PYTHON)" -B scripts/profile_budget.py mh
 
 firmware-summary:
-	@$(PYTHON) -B scripts/acceptance.py services --summary
+	@"$(PYTHON)" -B scripts/acceptance.py services --summary
 
 boundary:
-	$(PYTHON) scripts/check_boundary.py
+	"$(PYTHON)" scripts/check_boundary.py
 
 python-tests:
-	$(PYTHON) -m unittest discover -s scripts/tests
+	"$(PYTHON)" -m unittest discover -s scripts/tests
 
 build:
 	cargo build --workspace --lib --target $(TARGET) --release --offline --locked
 
 example:
-	$(PYTHON) -c "from pathlib import Path; Path('target').mkdir(exist_ok=True)"
+	"$(PYTHON)" -c "from pathlib import Path; Path('target').mkdir(exist_ok=True)"
 	cargo run -p moteframe-ui --example offline --offline --locked -- "$(or $(MOTEFRAME_CHECK_DIR),target)/moteframe-demo.ppm"
-	$(PYTHON) scripts/check_example.py "$(or $(MOTEFRAME_CHECK_DIR),target)/moteframe-demo.ppm"
+	"$(PYTHON)" scripts/check_example.py "$(or $(MOTEFRAME_CHECK_DIR),target)/moteframe-demo.ppm"
 
 ui-config:
-	$(PYTHON) scripts/check_ui_configuration.py
-	$(PYTHON) scripts/check_ui_memory.py
+	"$(PYTHON)" scripts/check_ui_configuration.py
+	"$(PYTHON)" scripts/check_ui_memory.py
 
 core-compat:
-	$(PYTHON) scripts/check_core_compatibility.py
+	"$(PYTHON)" scripts/check_core_compatibility.py
 
 i2c-compat:
-	$(PYTHON) scripts/check_i2c_compatibility.py
+	"$(PYTHON)" scripts/check_i2c_compatibility.py
 
 ui-low-memory:
-	$(PYTHON) scripts/check_ui_low_memory.py
+	"$(PYTHON)" scripts/check_ui_low_memory.py
 
 portable:
-	$(PYTHON) scripts/check_portable_modules.py
+	"$(PYTHON)" scripts/check_portable_modules.py
 
 assets-input:
-	$(PYTHON) scripts/check_assets_input.py
+	"$(PYTHON)" scripts/check_assets_input.py
 
 device-foundation:
-	$(PYTHON) scripts/check_device_foundation.py
+	"$(PYTHON)" scripts/check_device_foundation.py
 
 packages:
-	$(PYTHON) scripts/check_packages.py
+	"$(PYTHON)" scripts/check_packages.py
 
 memory:
-	$(PYTHON) scripts/check_memory.py
+	"$(PYTHON)" scripts/check_memory.py
 
 independent:
 	cargo test --manifest-path crates/moteframe-core/Cargo.toml --all-targets --offline --locked
@@ -143,7 +150,7 @@ independent:
 
 .PHONY: firmware-budget
 firmware-budget:
-	@$(PYTHON) -B scripts/acceptance.py services
+	@"$(PYTHON)" -B scripts/acceptance.py services
 
 supply-chain:
 	cargo deny --offline --locked check --disable-fetch
@@ -155,13 +162,13 @@ supply-chain:
 		echo "Auditing $$manifest"; \
 		cargo deny --manifest-path "$$manifest" --offline --locked check --config deny.toml --disable-fetch; \
 	done
-	@$(PYTHON) -B scripts/assurance.py audit-passed
+	@"$(PYTHON)" -B scripts/assurance.py audit-passed
 
 secrets:
-	$(PYTHON) scripts/check_secrets.py
+	"$(PYTHON)" scripts/check_secrets.py
 
 hooks-install:
 	pre-commit install --hook-type pre-commit --hook-type commit-msg
 
 hooks:
-	$(PYTHON) -c "import subprocess; files = subprocess.check_output(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z']).decode().split('\0'); subprocess.run(['pre-commit', 'run', '--files'] + [f for f in files if f], check=True)"
+	"$(PYTHON)" -c "import subprocess; files = subprocess.check_output(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z']).decode().split('\0'); subprocess.run(['pre-commit', 'run', '--files'] + [f for f in files if f], check=True)"
