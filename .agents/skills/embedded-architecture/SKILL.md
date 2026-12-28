@@ -42,3 +42,8 @@ cargo test --frozen --manifest-path devices/Cargo.toml -p moteframe-gx112 --test
 In `make guide-tests`, also verify that a portable member importing a device crate fails the [dependency boundary](../../../scripts/tests/test_boundary.py).
 
 Run `make assurance` to check all device members. Reject upward dependencies even through optional helpers. Check the selected target graph separately. See [execution checks](../../../docs/standards/verification.md#架构与执行回执).
+
+For downstream upgrades, check the [policy diff](../../../docs/standards/downstream.md#条款变更清单)
+and the [evidence checklist](../../../docs/standards/verification.md#条款验收方式).
+Inspect dependency sources and moved bin paths in the private checkout.
+Require new evidence for a newly strengthened constraint or a revised obligation.

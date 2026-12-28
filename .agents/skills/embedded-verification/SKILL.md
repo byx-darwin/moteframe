@@ -51,3 +51,9 @@ kernel markers and static stack inventory. Try dropping a task from both
 inputs. Check the exact part, board, dynamic tasks and watermarks separately.
 Use the [profile checks](../../../docs/standards/verification.md#设备配置矩阵)
 to distinguish target lint, links and model runs.
+
+Use the [Rust replay checks](../../../docs/standards/verification.md#rust-命令与延后补验)
+to match each deferred case to its later image test. Check the
+[exported budgets](../../../docs/standards/verification.md#预算归档) against
+the same runtime, slot and growth limits used at link time. A missing test
+or an exceeded limit blocks acceptance even when all three jobs are green.

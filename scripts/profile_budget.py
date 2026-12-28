@@ -13,39 +13,15 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 if __package__:
-    from .acceptance import verify_group, budget_row, emit_budgets
+    from .acceptance import verify_group, budget_row, emit_budgets, check_profile, D, D_B, DP, DP_B, MH
     from .delivery import check_image_target, linked_bytes, startup
 else:
     sys.path.insert(0, str(ROOT))
-    from scripts.acceptance import verify_group, budget_row, emit_budgets
+    from scripts.acceptance import verify_group, budget_row, emit_budgets, check_profile, D, D_B, DP, DP_B, MH
     from scripts.delivery import check_image_target, linked_bytes, startup
 from scripts.arm_image import check_elf
-from devices.scripts.firmware_budget import check_budget, check_ram_sections, layout, measure, toolchain, tool_summary
+from devices.scripts.firmware_budget import check_ram_sections, layout, measure, toolchain, tool_summary
 
-# Rust 1.100.1, slot A, bare then FreeRTOS. Flash, static span (including gaps).
-D = {
-    "ota": ((81840, 2048), (84872, 2392)),
-    "ota-dle": ((87588, 2560), (90636, 2904)),
-    "peripheral": ((80824, 2048), (83856, 2392)),
-    "dual": ((117776, 2052), (120808, 2396)),
-    "signed-peripheral": ((123424, 2560), (126456, 2904)),
-    "signed-dual": ((158168, 2564), (161192, 2908)),
-}
-DP = {"peripheral": ((116388, 1196), (119572, 35292)),
-      "dual": ((150532, 1360), (153676, 35452))}
-# Independent slot B reference spans. Equal entries were measured in both slots.
-D_B = {
-    "ota": ((81832, 2048), (84872, 2392)),
-    "ota-dle": ((87588, 2560), (90660, 2904)),
-    "peripheral": ((80824, 2048), (83856, 2392)),
-    "dual": ((117776, 2052), (120808, 2396)),
-    "signed-peripheral": ((123376, 2560), (126408, 2904)),
-    "signed-dual": ((158248, 2564), (161304, 2908)),
-}
-DP_B = {"peripheral": ((116388, 1196), (119572, 35292)),
-        "dual": ((150532, 1360), (153676, 35452))}
-MH = {"off": (1508, 4476), "i2c": (4344, 7308), "spi": (4124, 7080), "pwm": (2836, 5800),
-      "adc": (3352, 6280), "watchdog": (2624, 5580), "all": (5424, 8388)}
 # Reference PinPlan and resource IDs, never product wiring.
 ROUTES = {"i2c": ["PB0", "PB1"], "spi": ["PB2", "PB3", "PB4", "PB5"],
           "pwm": ["PA4", "PWM4"], "adc": ["VBAT"], "watchdog": ["WDT"]}
@@ -277,7 +253,7 @@ def reject_false_symbols(blob, stacks, identity):
         reject(bytes(copy), stacks, expected)
 
 
-def report(group, identity, flags, blob, sizes, reference, baseline):
+def report(group, identity, flags, blob, sizes, baseline):
     chip, runtime, profile = identity[:3]
     mh = group == "mh"
     if mh:
@@ -294,8 +270,7 @@ def report(group, identity, flags, blob, sizes, reference, baseline):
         raise ValueError("report features disagree with matrix")
     variant = profile if mh else ",".join(flags)
     name = f"{group}/{runtime}/{variant}" + ("" if mh else f"/{slot.upper()}")
-    limits = (9216, 2560) if mh else (216 * 1024, 40960 if name.startswith("dp/") else 4096)
-    check_budget(sizes[:2], reference, limits, (256, 64) if mh else (1024, 128))
+    check_profile(group, identity, sizes[:2])
     load, static, msp, tasks, diagnostic, ram = sizes
     print(f"| {name} | {load} | {load-baseline[0]:+} | {static} | {static-baseline[1]:+} | "
           f"{msp} | {tasks} | {diagnostic} | {ram['free']} | {ram['largest_gap']} | {hashlib.sha256(blob).hexdigest()} |")
@@ -314,7 +289,7 @@ def radio(group, folder):
     for rtos, runtime in enumerate(("bare", "freertos")):
         seen = {}
         for slot, table in profiles.items():
-            for profile, references in table.items():
+            for profile in table:
                 flags = radio_graph(profile, rtos, dp, slot)
                 stem = (f"ble-gatt-{profile}-{'rtos' if rtos else 'bare'}-{slot.upper()}-17" if dp else
                         f"{runtime}-{slot}-{profile.removeprefix('signed-')}")
@@ -326,7 +301,7 @@ def radio(group, folder):
                 seen[slot, profile] = sizes
                 base = "ota" if profile.startswith("ota") else profile.replace("dual", "peripheral")
                 rows.append(report(group, (chip, runtime, profile, slot), flags, blob,
-                                   sizes, references[rtos], seen[slot, base]))
+                                   sizes, seen[slot, base]))
                 if slot == "b":
                     diff = [sizes[i] - seen["a", profile][i] for i in range(4)]
                     deltas.append(f"| {runtime}/{profile} | " + " | ".join(f"{v:+}" for v in diff) + " |")
@@ -377,7 +352,7 @@ def peripherals(work):
     reference_routes((manifest.parent / "src/optional.rs").read_text(),
                      (ROOT / "devices/chips/megahunt/mh1902t/src/lib.rs").read_text())
     for rtos, runtime in enumerate(("bare", "freertos")):
-        for key, flash in MH.items():
+        for key in MH:
             ports = PORTS if key == "all" else () if key == "off" else (key,)
             flags = ["sdk-reference", *ports] + (["freertos"] if rtos else [])
             active = graph("mh1902t", flags, target)
@@ -435,8 +410,7 @@ def peripherals(work):
             sizes = tuple(image[k] for k in ("load", "static", "msp", "task_stacks", "reserved_diagnostics", "ram"))
             if key == "off":
                 base = sizes
-            ref = (flash[rtos], (2384 if rtos else 32) + 8*(key == "all"))
-            rows.append(report("mh", ("mh1902t", runtime, key), flags, blob, sizes, ref, base))
+            rows.append(report("mh", ("mh1902t", runtime, key), flags, blob, sizes, base))
     return rows
 
 

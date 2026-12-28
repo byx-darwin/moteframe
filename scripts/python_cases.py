@@ -35,6 +35,12 @@ REQUIRED = {
     "test_maintenance.PythonTests.test_both_jobs_require_test_receipts",
     "test_maintenance.MigrationAndRules.test_build_edges_and_entry_points",
     "test_maintenance.MigrationAndRules.test_policy_inventory",
+    "test_verification.Logs.test_archive_rechecks_producer_limits",
+    "test_maintenance.MigrationAndRules.test_policy_evidence_routes",
+    "test_maintenance.MigrationAndRules.test_strengthening_requires_its_own_evidence",
+    "test_maintenance.MigrationAndRules.test_strengthened_rollback_checks_both_histories",
+    "test_maintenance.MigrationAndRules.test_private_sources_and_target_moves",
+    "test_maintenance.MigrationAndRules.test_link_changes_keep_normative_text",
     "test_maintenance.MigrationAndRules.test_local_outcomes_and_skips",
     "test_maintenance.MigrationAndRules.test_live_guides_link_to_tasks",
 }

@@ -66,6 +66,46 @@ def budget_row(group, identity, sizes, sha):
                            free=ram["free"], largest_gap=ram["largest_gap"]), elf_sha256=sha)
 
 
+# Rust 1.100.1, slot A, bare then FreeRTOS. Flash, static span (including gaps).
+D = {
+    "ota": ((81840, 2048), (84872, 2392)),
+    "ota-dle": ((87588, 2560), (90636, 2904)),
+    "peripheral": ((80824, 2048), (83856, 2392)),
+    "dual": ((117776, 2052), (120808, 2396)),
+    "signed-peripheral": ((123424, 2560), (126456, 2904)),
+    "signed-dual": ((158168, 2564), (161192, 2908)),
+}
+DP = {"peripheral": ((116388, 1196), (119572, 35292)),
+      "dual": ((150532, 1360), (153676, 35452))}
+# Independent slot B reference spans. Equal entries were measured in both slots.
+D_B = {
+    "ota": ((81832, 2048), (84872, 2392)),
+    "ota-dle": ((87588, 2560), (90660, 2904)),
+    "peripheral": ((80824, 2048), (83856, 2392)),
+    "dual": ((117776, 2052), (120808, 2396)),
+    "signed-peripheral": ((123376, 2560), (126408, 2904)),
+    "signed-dual": ((158248, 2564), (161304, 2908)),
+}
+DP_B = {"peripheral": ((116388, 1196), (119572, 35292)),
+        "dual": ((150532, 1360), (153676, 35452))}
+MH = {"off": (1508, 4476), "i2c": (4344, 7308), "spi": (4124, 7080), "pwm": (2836, 5800),
+      "adc": (3352, 6280), "watchdog": (2624, 5580), "all": (5424, 8388)}
+
+
+def check_profile(group, key, pair):
+    """Use the same slot and runtime limits before publication and after export."""
+    from devices.scripts.firmware_budget import check_budget
+    _, runtime, profile, *slots = key
+    rtos = int(runtime == "freertos")
+    if group == "mh":
+        reference = MH[profile][rtos], (2384 if rtos else 32) + 8 * (profile == "all")
+        check_budget(pair, reference, (9216, 2560), (256, 64))
+    else:
+        a, b = (DP, DP_B) if group == "dp" else (D, D_B)
+        reference = (a if slots == ["a"] else b)[profile][rtos]
+        check_budget(pair, reference, (216 * 1024, 40960 if group == "dp" else 4096), (1024, 128))
+
+
 def check_layout(group, key, metrics):
     # Recheck the ledger after export, independent of the Markdown rendering.
     from devices.scripts.firmware_budget import WINDOWS
@@ -115,12 +155,20 @@ def check_rows(group, rows):
         sizes = (*[metrics[k] for k in BUDGET_METRICS[:5]], metrics)
         if (not re.fullmatch("[0-9a-f]{64}", row["elf_sha256"]) or not metrics["load"]
                 or not metrics["msp"] or metrics["largest_gap"] > metrics["free"]
+                or bool(metrics["largest_gap"]) != bool(metrics["free"])
                 or row != budget_row(group, key, sizes, row["elf_sha256"])):
             raise ValueError("invalid budget record")
     verify_group(group, keys)
     images = dict(zip(keys, rows))
     for key, row in images.items():
         check_layout(group, key, row["bytes"])
+        pair = row["bytes"]["load"], row["bytes"]["static"]
+        if group == "services":
+            from devices.scripts.firmware_budget import check_service
+            off = images[key[:2]+((),)]["bytes"]
+            check_service(key[0], key[1] == "freertos", key[2], pair, (off["load"], off["static"]))
+        else:
+            check_profile(group, key, pair)
         if len(key) == 4 and key[3] == "b" and images[(*key[:3], "a")]["elf_sha256"] == row["elf_sha256"]:
             raise ValueError("distinct slot images required")
 

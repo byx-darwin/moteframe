@@ -9,7 +9,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from scripts import acceptance_report as ar, assurance, delivery, device_evidence as ev, profile_checks as pc
+from scripts import acceptance_report as ar, assurance, ci_cases as cc, delivery, device_evidence as ev, profile_checks as pc
 
 
 class RustCases(unittest.TestCase):
@@ -234,21 +234,52 @@ def budget_lines():
             stack = (17408 if group == "services" else 22528+extra) if d else 33792 if group == "dp" else 2048
             diag = 256 if d else 0
             capacity = 86016 if d else 65536 if chip == "mh1902t" else 47104 if group == "dp" else 12288
-            static = 256 + (stack if not d and rtos else 0)
+            if group == "services":
+                from devices.scripts.firmware_budget import BASE
+                static = BASE[chip][rtos][1] + sum({"resources": 8, "logging": 32, "diagnostics": 16}[f]
+                                                     for f in variant)
+            elif group == "mh":
+                static = 2384 if rtos else 32
+            else:
+                static = 256 + (stack if not d and rtos else 0)
             free = capacity - msp - static - diag - (stack if rtos and d else 0)
             sizes = (512, static, msp, stack if rtos else 0, diag, dict(free=free, largest_gap=512))
             image = acceptance.budget_row(group, key, sizes, hashlib.sha256(repr(key).encode()).hexdigest())
             yield acceptance.BUDGET_PREFIX + json.dumps(dict(context=["a"*40, "21", "1"], tools=tools, image=image))
 
 
-def budget_commands():
-    from scripts import acceptance, ci_details
-    for key, start in (("signed", "umask 077"), ("summaries", 'model="$RUNNER_TEMP/fr80-model/bin/python"'),
-                       ("psram", "set -eo pipefail"), ("digest", "target=thumbv8m.main-none-eabi")):
-        yield "##[group]Run "+start
-        for command in assurance.commands(key, ""):
-            yield "\x1b[36;1m"+command+"\x1b[0m"
+def device_commands():
+    from scripts import acceptance, ci_details, guide_cases
+    direct = {}
+    for line in (assurance.ROOT/".github/workflows/check.yml").read_text().splitlines():
+        if "scripts/ci_cases.py " in line:
+            case = line.split()[-1]
+            direct.setdefault(case.rsplit("_", 1)[0], []).append((case, line.strip()))
+    starts = {"signed": "umask 077", "summaries": 'model="$RUNNER_TEMP/fr80-model/bin/python"',
+              "digest": "target=thumbv8m.main-none-eabi"}
+    for key in ar.JOBS["device-regression"]:
+        if key not in starts and key not in direct:
+            continue
+        yield "##[group]Run "+starts.get(key, "set -eo pipefail")
+        for case, command in direct.get(key, []):
+            if case == "receivers_2":
+                yield "RUSTFLAGS='--cfg feature=\"ble-gatt-freertos\"' \\"
+            yield command
+        if key in ci_details.BUDGET_STEPS.values():
+            for command in assurance.commands(key, ""):
+                yield "\x1b[36;1m"+command+"\x1b[0m"
         yield "##[endgroup]"
+        for case, _ in direct.get(key, []):
+            deferred = cc.CASES[case][2]
+            body = [f"running {1+len(deferred)} tests", f"test fixture_{case} ... ok",
+                    *(f"test {name} ... ignored" for name in deferred),
+                    f"test result: ok. 1 passed; 0 failed; {len(deferred)} ignored; 0 measured; 0 filtered out;"]
+            cc.CASES[case] = cc.inventory("\n".join(body))
+            yield from body
+            yield f"{case} verified 1 suites, 1 passed, {len(deferred)} deferred"
+        for group in {"psram": ("dp",), "digest": ("digest", "manifest"), "signed": ("signed",)}.get(key, ()):
+            for name in guide_cases.OTA[group]:
+                yield f"{name}: 1 passed, 0 skipped"
         for line in budget_lines():
             row = json.loads(line.removeprefix(acceptance.BUDGET_PREFIX))["image"]
             if ci_details.BUDGET_STEPS[row["group"]] == key:
@@ -256,6 +287,46 @@ def budget_commands():
 
 
 class Logs(unittest.TestCase):
+    def test_archive_rechecks_producer_limits(self):
+        from scripts import acceptance as ac
+        from copy import deepcopy
+        grouped = {k: [] for k in ac.MATRIX}
+        for line in budget_lines():
+            row = json.loads(line[len(ac.BUDGET_PREFIX):])["image"]
+            grouped[row["group"]].append(row)
+        for group, rows in grouped.items():
+            ac.check_rows(group, list(reversed(rows)))
+            for image in rows:
+                for metric in ("load", "static"):
+                    data = deepcopy(rows)
+                    item = data[rows.index(image)]
+                    sizes = item["bytes"]
+                    if metric == "load":
+                        sizes[metric] = {"mh": 9216, "services": 71600}.get(group, 216*1024)
+                    else:
+                        sizes["static"] += 4096
+                        sizes["free"] -= 4096
+                        sizes["largest_gap"] = min(sizes["free"], sizes["largest_gap"])
+                    with self.subTest(group=group, profile=item["profile"], metric=metric), self.assertRaises(ValueError):
+                        ac.check_rows(group, data)
+        data = grouped["digest"]
+        a = next(r for r in data if (r["runtime"],r["profile"],r["slot"]) == ("bare","ota","a"))
+        a["bytes"]["load"] = 82864
+        ac.check_rows("digest", data)
+        with self.assertRaises(ValueError):
+            bad = deepcopy(data)
+            bad[0]["bytes"]["largest_gap"] = 0
+            ac.check_rows("digest", bad)
+        a["bytes"]["load"] = 82865
+        with self.assertRaises(ValueError):
+            ac.check_rows("digest", data)
+        service = grouped["services"]
+        row = next(r for r in service if r["profile"] == ["resources"])
+        row["bytes"]["static"] -= 1
+        row["bytes"]["free"] += 1
+        with self.assertRaisesRegex(ValueError, "missing service"):
+            ac.check_rows("services", service)
+
     def test_evidence(self):
         from scripts import ci_details as cd
         miri = "Miri verified Rust callback and resource ownership"
@@ -324,6 +395,7 @@ class Logs(unittest.TestCase):
         self.assertNotIn("private path", text)
         self.assertIn(name+" failed", cd.incomplete("mh1902t", line.replace("skipped", "FAIL")))
 
+    @patch.dict(cc.CASES)
     def test_full_report_and_fault_skip(self):
         from scripts import ci_details as cd
         revision, source = "a"*40, "b"*64
@@ -366,7 +438,7 @@ class Logs(unittest.TestCase):
                     lines.extend(f"{c.split('.')[-1]} ({c}) ... ok" for c in ev.FAULTS)
                     lines.extend([f"Ran {len(ev.FAULTS)} tests in 1s", "OK"])
                 if name == "device-regression":
-                    lines.extend(budget_commands())
+                    lines.extend(device_commands())
                 lines.extend(["##[group]Run python3 -B scripts/assurance.py receipts "+name, *receipt_lines(name), "##[endgroup]",
                               cd.identity(revision, 21, 1, name, "refs/heads/main"), "Post job cleanup."])
                 (folder/(name+".log")).write_text("".join(stamp+" "+s+"\n" for s in lines))
@@ -393,6 +465,37 @@ class Logs(unittest.TestCase):
                 path.write_text(text)
             log = folder/"device-regression.log"
             original = log.read_text()
+            summary = "psram_1 verified 1 suites, 1 passed, 1 deferred"
+            replay = "actual_role_slot_images_resume_and_confirm_or_roll_back: 1 passed, 0 skipped"
+            for marker in (summary, replay, "built_images_upgrade_in_both_directions: 1 passed, 0 skipped",
+                           "built_role_images_update_and_roll_back_in_each_slot: 1 passed, 0 skipped"):
+                self.assertEqual(original.count(marker), 1)
+                for replacement in ("", marker+"\n"+stamp+" "+marker, marker.replace("1 passed", "0 passed")):
+                    log.write_text(original.replace(marker, replacement))
+                    export = {}
+                    self.assertFalse(ar.report(folder, revision, source, budgets=export)[1], marker)
+                    self.assertEqual(export, {})
+            for broken in (original.replace("fixture_scan_1", "wrong_case"), original.replace("ci_cases.py scan_1", "ci_cases.py other"),
+                           original.replace(summary, "SWAP").replace(replay, summary).replace("SWAP", replay),
+                           original.replace(stamp+" "+replay, "2026-01-01T02:00:00Z "+replay),
+                           original.replace(replay, "").replace("built_images_upgrade_in_both_directions: 1", replay+"\n"+stamp+" built_images_upgrade_in_both_directions: 1"),
+                           original.replace(replay, replay+"\n"+stamp+" "+replay.split(":")[0]+": 0 passed, 1 skipped")):
+                self.assertNotEqual(original, broken)
+                log.write_text(broken)
+                self.assertFalse(ar.report(folder, revision, source)[1])
+            scan = "scan_1 verified 1 suites, 1 passed, 0 deferred"
+            flags = next(line for line in original.splitlines() if "RUSTFLAGS=" in line)
+            receiver = next(line for line in original.splitlines() if "ci_cases.py receivers_2" in line)
+            scan_command = next(line for line in original.splitlines() if "ci_cases.py scan_1" in line)
+            dp_command = next(line for line in original.splitlines() if "guide_cases.py --ota dp" in line)
+            for broken in (original.replace(flags, ""), original.replace(flags, flags.replace("freertos", "other")),
+                           original.replace(scan_command, scan_command+"\n"+dp_command),
+                           original.replace(receiver, receiver.replace(stamp, "2026-01-01T02:00:00Z")),
+                           original.replace(scan, scan+"\n"+stamp+" test result: FAILED."),
+                           original.replace(replay, replay+"\n"+stamp+" test lost ... FAILED"),
+                           original.replace(stamp+" "+summary, stamp[:-1]+".550Z "+summary)):
+                log.write_text(broken)
+                self.assertFalse(ar.report(folder, revision, source)[1])
             first = next(budget_lines())
             for bad in ("", first+"\n"+stamp+" "+first, first.replace("21", "22", 1),
                         first.replace(archive["groups"]["services"][0]["elf_sha256"], "0"*63), first.replace('"load": 512', '"load": -1'),

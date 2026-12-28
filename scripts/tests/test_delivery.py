@@ -123,14 +123,14 @@ class Delivery(unittest.TestCase):
                 budget.radio_graph("ota", False, False, "a")
 
     def test_new_relative_and_absolute_budget_limits(self):
-        from scripts.profile_budget import report
+        from scripts.profile_budget import D, report
         for sample, reason in (((1125, 100, 1, 0, 0), "load: 1125 B exceeds 1124 B"),
                                ((100, 229, 1, 0, 0), "static RAM: 229 B exceeds 228 B"),
                                ((221185, 1, 1, 0, 0), "load: 221185 B exceeds 221184 B")):
-            with self.assertRaisesRegex(ValueError, reason):
+            base = (100, 100) if sample[0] < 2000 else (221184, 100)
+            with patch.dict(D, ota=(base, base)), self.assertRaisesRegex(ValueError, reason):
                 report("digest", ("fr8029d", "bare", "ota", "a"), ("boot-slot-a", "ble-gatt-ota-ab"),
-                       b"sample", sample,
-                       (100, 100) if sample[0] < 2000 else (221184, 100), (100, 100))
+                       b"sample", sample, (100, 100))
 
     def test_identity_and_reservations(self):
         from scripts import profile_budget as budget

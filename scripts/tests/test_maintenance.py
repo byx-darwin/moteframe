@@ -240,6 +240,95 @@ class SwiftEvidence(unittest.TestCase):
 
 
 class MigrationAndRules(unittest.TestCase):
+    def test_strengthening_requires_its_own_evidence(self):
+        from copy import deepcopy
+        old = dict(revision="a"*40, bin="demo", lock_sha256="b"*64,
+                   rules={k: dict(source=delivery.POLICIES[k][0], mode="inherit", scope="demo", evidence="prior")
+                          for k in ("DS-01", "DS-02", "RT-03")})
+        new = deepcopy(old)
+        new["rules"]["RT-03"].update(mode="strengthen", constraint="idle-proof")
+        with self.assertRaises(ValueError):
+            delivery.upgrade(old, new)
+        new["rules"]["RT-03"]["evidence"] = "new-proof"
+        delivery.upgrade(old, new)
+        delivery.upgrade(new, deepcopy(new))
+        with self.assertRaises(ValueError):
+            delivery.upgrade(new, old)
+        with self.assertRaises(ValueError):
+            delivery.upgrade(new, deepcopy(new), revised={"RT-03"})
+        fresh = deepcopy(new)
+        fresh["rules"]["RT-03"]["evidence"] = "updated"
+        delivery.upgrade(new, fresh, revised={"RT-03"})
+        old["rules"].pop("RT-03")
+        delivery.upgrade(old, new)
+        new["rules"]["RT-03"]["evidence"] = "prior"
+        with self.assertRaises(ValueError):
+            delivery.upgrade(old, new)
+
+    def test_strengthened_rollback_checks_both_histories(self):
+        from copy import deepcopy
+        base = dict(revision="a"*40, bin="demo", lock_sha256="b"*64,
+                    rules={k: dict(source=delivery.POLICIES[k][0], mode="inherit", scope="demo", evidence="before")
+                           for k in ("DS-01", "DS-02", "RT-03")})
+        for target_strong in (True, False):
+            original, previous, current = (deepcopy(base) for _ in range(3))
+            previous["rules"]["RT-03"]["evidence"] = "other"
+            current["rules"]["DS-02"]["evidence"] = "new-decision"
+            for item in (original if target_strong else previous, current):
+                item["rules"]["RT-03"].update(mode="strengthen", constraint="idle-proof")
+            if target_strong:
+                previous["rules"]["RT-03"].update(mode="exception", reason="legacy", protection="idle",
+                    approval="approval", reviewed=previous["revision"], expires="2050-01-01", exit="migrate")
+            delivery.upgrade(original, previous)
+            for prior in ("before", "other"):
+                current["rules"]["RT-03"]["evidence"] = prior
+                with self.assertRaises(ValueError):
+                    delivery.check_rollback(original, current, previous=previous)
+            current["rules"]["RT-03"]["evidence"] = "new-proof"
+            delivery.check_rollback(original, current, previous=previous)
+
+    def test_private_sources_and_target_moves(self):
+        name = "Cargo.toml"
+        old = ('[dependencies]\nbus="1"\n[build-dependencies]\nhelper={git="https://private.test/repo", rev="old"}\n'
+               '[target.\'cfg(unix)\'.dependencies]\nsensor={path="/private/bus"}\n'
+               '[[bin]]\nname="demo"\npath="src/main.rs"\n')
+        new = old.replace('"1"', '"2"').replace('"old"', '"new"').replace('"/private/bus"', '"/private/two"').replace("src/main", "src/recovery")
+        with patch.object(delivery, "manifest_at", side_effect=[old, new]):
+            review = delivery.review_scope([name], "old", "new")
+        changes = review["dependency_inputs"][name]
+        self.assertEqual(changes["dependencies.bus"]["after"]["version"], "2")
+        self.assertEqual(changes["build-dependencies.helper"]["after"]["source"], "git")
+        self.assertTrue(changes["target.cfg(unix).dependencies.sensor"]["source_changed"])
+        self.assertEqual(review["entry_paths"][name], ["bin.demo"])
+        for secret in ("private", "src/", "https://", "recovery"):
+            self.assertNotIn(secret, json.dumps(review))
+        with patch.object(delivery, "manifest_at", side_effect=[old, old.replace('bus="1"', 'bus={version="1"}')]):
+            self.assertFalse(delivery.review_scope([name], "old", "new")["dependency_inputs"])
+
+        alias = '[dev-dependencies]\nhelper = {package="driver_a",version="1"}'
+        with patch.object(delivery, "manifest_at", side_effect=[alias, alias.replace("driver_a", "driver_b")]):
+            changes = delivery.review_scope([name], "base", "new")["dependency_inputs"][name]
+        self.assertTrue(changes["dev-dependencies.helper"]["package_changed"])
+
+    def test_link_changes_keep_normative_text(self):
+        old = "**DS-01 必须** [rules](old.md) and `[stable](a)`"
+        def delta(new):
+            return delivery.policy_changes([(Path("doc.md"), old)], [(Path("doc.md"), new)])
+        links = old.replace("old.md", "new.md#intro")
+        self.assertEqual(delta(links)["links"], ["DS-01"])
+        self.assertEqual(delta(links)["text"], [])
+        self.assertEqual(delta(links.replace("rules", "terms"))["text"], ["DS-01"])
+        self.assertEqual(delta(old.replace("(a)", "(b)"))["text"], ["DS-01"])
+        self.assertEqual(delta(links.replace("必须", "建议"))["level"], ["DS-01"])
+        old = "**DS-01 必须** [sample]<!-- separator -->(a)"
+        self.assertEqual(delta(old.replace("(a)", "(b)"))["text"], ["DS-01"])
+        old = "**DS-01 必须** ``literal ` [sample](a)``"
+        self.assertEqual(delta(old.replace("(a)", "(b)"))["text"], ["DS-01"])
+        for ticks in ("``", "```"):
+            old = f"**DS-01 必须** {ticks}[sample](a){ticks}"
+            self.assertEqual(delta(old.replace("(a)", "(b)"))["text"], ["DS-01"])
+            self.assertEqual(delta(old.replace("(a)", "(b)"))["links"], [])
+
     def test_build_edges_and_entry_points(self):
         name = "devices/firmware/demo/Cargo.toml"
         old = """[dependencies]
@@ -276,6 +365,19 @@ name = "boot"
             self.assertEqual(delivery.review_scope([name], "base", "new")["entries"][name]["example.boot"]["after"], [])
         with patch.object(delivery, "manifest_at", side_effect=[old, old.replace("log", "timer")]):
             self.assertIn(name, delivery.review_scope([name], "base", "new")["entries"])
+
+    def test_policy_evidence_routes(self):
+        text = (assurance.ROOT/"docs/standards/verification.md").read_text()
+        mapping = delivery.evidence_routes(text)
+        self.assertEqual(set(mapping), set(delivery.POLICIES))
+        self.assertEqual(len(mapping), 34)
+        sample = next(line for line in text.splitlines() if line.startswith("| `RT-03` |"))
+        for row in (sample.rsplit("|", 2)[0]+"| <!-- hidden --> |", sample.replace("make power-replay", "make cache-prune"),
+                    sample.replace("离线回放、实板验证", "自动检查"),
+                    sample.replace("make power-replay", "make assurance"), "", sample+"\n"+sample, sample.replace("RT-03", "RT-80"), "| `RT-03` | 任意 | test |",
+                    "| `RT-03` | 自动 | |", "<!-- "+sample+" -->", "~~~\n"+sample+"\n~~~"):
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                delivery.evidence_routes(text.replace(sample, row))
 
     def test_policy_inventory(self):
         docs = [(p, p.read_text()) for p in (assurance.ROOT/"docs/standards").glob("*.md")]

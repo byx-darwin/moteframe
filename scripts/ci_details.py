@@ -4,9 +4,9 @@ import json
 import re
 
 if __package__:
-    from . import device_evidence as evidence, python_cases, acceptance
+    from . import device_evidence as evidence, python_cases, acceptance, ci_cases, guide_cases
 else:
-    import device_evidence as evidence, python_cases, acceptance
+    import device_evidence as evidence, python_cases, acceptance, ci_cases, guide_cases
 
 
 FAULT_COMMAND = "python3 -B devices/firmware/mh1902t-bringup/check_faults.py -v"
@@ -155,39 +155,127 @@ BUDGET_STEPS = {"signed": "signed", "dp": "psram", "digest": "digest",
                 "mh": "summaries", "services": "summaries"}
 
 
-def budget_windows(lines, receipt):
-    """Identify multi-line command blocks. The first command alone can repeat."""
+def rust_commands(block):
+    """Keep continued environment assignments, especially the FreeRTOS selection."""
+    result = []
+    for i, line in enumerate(block):
+        if "scripts/ci_cases.py " in line:
+            start = i
+            while start and block[start-1].rstrip().endswith("\\"):
+                start -= 1
+            result.append("\n".join(part.strip() for part in block[start:i+1]))
+    return result
+
+
+def device_windows(lines, receipt):
+    """Bind command headers to the checked workflow even for same-second steps."""
     if __package__:
         from .assurance import commands
     else:
         from assurance import commands
     starts = {"signed": "umask 077", "summaries": 'model="$RUNNER_TEMP/fr80-model/bin/python"',
               "psram": "set -eo pipefail", "digest": "target=thumbv8m.main-none-eabi"}
+    source = (acceptance.ROOT/".github/workflows/check.yml").read_text()
+    tests = {}
+    for command in rust_commands(source.splitlines()):
+        case = command.split()[-1]
+        if case in tests:
+            raise ValueError("duplicate workflow test")
+        tests[case] = command
+    if list(tests) != list(ci_cases.CASES):
+        raise ValueError("unexpected Rust command inventory")
     groups = [i for i, line in enumerate(lines[:receipt+1]) if line.startswith("##[group]Run ")]
-    windows = {}
+    windows, observed, headers = {}, [], []
     for start, stop in zip(groups, groups[1:]):
-        for key, first in starts.items():
-            if lines[start] != "##[group]Run "+first:
+        head = lines[start].removeprefix("##[group]Run ")
+        if head not in starts.values():
+            continue
+        end = lines.index("##[endgroup]", start+1, stop)
+        block = [re.sub(r"\x1b\[[0-9;]*m", "", line).strip() for line in lines[start+1:end]]
+        direct = rust_commands(block)
+        if direct:
+            keys = [line.split()[-1] for line in direct]
+            key = keys[0].rsplit("_", 1)[0]
+            expected = [line for case, line in tests.items() if case.rsplit("_", 1)[0] == key]
+            if head != "set -eo pipefail" or direct != expected:
+                raise ValueError("wrong Rust invocation")
+            observed.extend(keys)
+        else:
+            matches = [k for k, first in starts.items() if first == head and k != "psram"]
+            if not matches:
                 continue
-            end = lines.index("##[endgroup]", start+1, stop)
-            block = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines[start+1:end]]
+            key, = matches
+        if key in starts:
             expected = commands(key, "")
-            if [line for line in block if line in expected] != expected:
-                continue
-            if key in windows:
-                raise ValueError("duplicate budget command")
-            windows[key] = start, end, stop
-    if windows.keys() != starts.keys():
-        raise ValueError("missing budget command")
+            if [line for line in block if line in expected or "scripts/guide_cases.py --ota " in line] != expected:
+                raise ValueError("wrong budget command")
+        elif any("scripts/guide_cases.py --ota " in line for line in block):
+            raise ValueError("OTA replay in unrelated step")
+        if key in windows:
+            raise ValueError("duplicate command")
+        windows[key] = start, end, stop
+        headers.extend(i for i in range(start+1, end) if "scripts/ci_cases.py " in lines[i]
+                       or "scripts/guide_cases.py --ota " in lines[i])
+    if headers != [i for i, line in enumerate(lines) if "scripts/ci_cases.py " in line
+                   or "scripts/guide_cases.py --ota " in line]:
+        raise ValueError("unmatched test command")
+    if not starts.keys() <= windows.keys() or observed != list(ci_cases.CASES):
+        raise ValueError("missing or reordered device command")
     return windows
 
 
-def budget_details(output, doc, labels):
+def rust_details(output, doc, labels, windows):
+    rows, lines, _ = output
+    direct = ci_cases.CASES
+    # Two receiver commands defer the same pair. Each distinct test must be
+    # replayed once, after the last deferral, in the step that builds its images.
+    replay = {name: step for group, step in (("dp", "psram"), ("digest", "digest"))
+              for name in guide_cases.OTA[group]}
+    pending = [name for _, _, ignored, _ in direct.values() for name in ignored]
+    if set(pending) != replay.keys():
+        raise ValueError("unmatched ARM test deferral")
+    steps = {step["name"]: step for step in doc["steps"]}
+    summaries = [i for i, line in enumerate(lines)
+                 if re.match(r"^\w+_\d+ verified\b", line.strip())]
+    if [lines[i] for i in summaries] != [ci_cases.summary(case) for case in direct]:
+        raise ValueError("missing or conflicting Rust result")
+    for key, (start, _, stop) in windows.items():
+        step = steps[labels[key]]
+        stamps = [row[0] for row in rows[start:stop]]
+        if (not all(in_window(stamp, step) for stamp in stamps)
+                or any(datetime.fromisoformat(a) > datetime.fromisoformat(b)
+                       for a, b in zip(stamps, stamps[1:]))):
+            raise ValueError("out-of-order or misplaced command output")
+    last, starts = {}, {}
+    for (case, expected), index in zip(direct.items(), summaries):
+        key = case.rsplit("_", 1)[0]
+        start, end, stop = windows[key]
+        begin = starts.get(key, end+1)
+        if (not begin <= index < stop or ci_cases.inventory("\n".join(lines[begin:index])) != expected):
+            raise ValueError("wrong Rust suite or step")
+        starts[key] = index+1
+        for name in expected[2]:
+            last[name] = index
+    starts["digest"] = windows["digest"][1]+1
+    for key, begin in starts.items():
+        if any(line.lstrip().startswith(("running ", "test ")) for line in lines[begin:windows[key][2]]):
+            raise ValueError("unexpected trailing Rust test output")
+    for name, key in replay.items():
+        index, = [i for i, line in enumerate(lines) if line.strip().startswith(name+":")]
+        _, end, stop = windows[key]
+        budget = next(i for i in range(end+1, stop) if lines[i].startswith(acceptance.BUDGET_PREFIX))
+        if (not max(last[name], end) < index < budget or lines[index] != f"{name}: 1 passed, 0 skipped"
+                or datetime.fromisoformat(rows[index][0]) < datetime.fromisoformat(rows[last[name]][0])):
+            raise ValueError("missing or conflicting OTA replay")
+    return (f"Rust {len(direct)} commands, {sum(v[1] for v in direct.values())} passed, "
+            f"{len(pending)} deferrals · OTA {len(replay)}/{len(replay)} distinct replays")
+
+
+def budget_details(output, doc, labels, windows):
     rows, lines, receipt = output
     context = [doc["head_sha"], str(doc["run_id"]), str(doc["run_attempt"])]
     groups = {group: [] for group in acceptance.MATRIX}
     versions, step_tools = {}, {}
-    windows = budget_windows(lines, receipt)
     for index, line in enumerate(lines):
         if not line.startswith("MoteFrame ELF "):
             continue
@@ -238,7 +326,9 @@ def details(folder, doc, name=None, command=None, *, swift=(), python=None, labe
             counts = python_cases.summary(transcript.splitlines(), full, ci=True)
             note += f" · Python {counts['passed']} passed ({counts['required']} required), 0 deferred"
         if key == "mh1902t":
-            archive = budget_details(output, doc, labels)
+            windows = device_windows(output[1], output[2])
+            note += " · " + rust_details(output, doc, labels, windows)
+            archive = budget_details(output, doc, labels, windows)
             note += f" · {sum(map(len, archive['groups'].values()))} ELF budgets"
             if budgets is not None:
                 budgets.update(archive)

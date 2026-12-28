@@ -62,12 +62,17 @@ def inventory(output):
     return len(suites), hits, tuple(case for _, deferred in suites for case in deferred), digest
 
 
+def summary(key):
+    suites, passed, ignored, _ = CASES[key]
+    return f"{key} verified {suites} suites, {passed} passed, {len(ignored)} deferred"
+
+
 def verify(key, output):
     observed = inventory(output)
     if observed != CASES[key]:
         raise ValueError(f"review {key} case inventory: {observed[0]} suites, {observed[1]} passed, "
                          f"{len(observed[2])} deferred, SHA-256 {observed[3]}")
-    print(f"{key} verified {observed[0]} suites, {observed[1]} passed, {len(observed[2])} deferred")
+    print(summary(key))
 
 
 if __name__ == "__main__":

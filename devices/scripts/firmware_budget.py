@@ -357,26 +357,30 @@ def build(chip, rtos, options, directory):
                 binary=binary, target=target, features=features, profile="release")
 
 
+def check_service(chip, rtos, options, pair, off):
+    base = BASE[chip][int(rtos)]
+    # Allow minor linker/compiler variation on the baseline, never
+    # let a moving baseline bypass the fixed per-image ceiling.
+    growth = (1024, 64) if options else (256, 8)
+    limits = (base[0] + 1280, base[1] + 72)
+    check_budget(pair, off if options else base, limits, growth)
+    # Minimum retained state after linker alignment. A disconnected
+    # feature must not appear to be a zero-cost implementation.
+    minimum = {"resources": 8, "logging": 32, "diagnostics": 16}
+    if pair[1] - off[1] < sum(minimum[f] for f in options):
+        raise ValueError("missing service state in static RAM")
+
+
 def matrix(chips, directory):
     for chip in chips:
         for rtos in (False, True):
-            base = BASE[chip][int(rtos)]
             for options in PROFILES:
                 row = build(chip, rtos, options, directory)
                 pair = row["load"], row["static"]
                 if not options:
                     off = pair
-                # Allow minor linker/compiler variation on the baseline, never
-                # let a moving baseline bypass the fixed per-image ceiling.
-                growth = (1024, 64) if options else (256, 8)
-                limits = (base[0] + 1280, base[1] + 72)
                 try:
-                    check_budget(pair, off if options else base, limits, growth)
-                    # Minimum retained state after linker alignment. A disconnected
-                    # feature must not appear to be a zero-cost implementation.
-                    minimum = {"resources": 8, "logging": 32, "diagnostics": 16}
-                    if pair[1] - off[1] < sum(minimum[f] for f in options):
-                        raise ValueError("missing service state in static RAM")
+                    check_service(chip, rtos, options, pair, off)
                 except ValueError as error:
                     raise ValueError(f"{chip}/{row['runtime']}/{options}: {error}") from error
                 yield dict(row, delta_load=pair[0]-off[0], delta_static=pair[1]-off[1])

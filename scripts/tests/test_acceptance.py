@@ -68,7 +68,7 @@ class MatrixTests(unittest.TestCase):
                 profiles.radio(group, None)
         with self.assertRaisesRegex(ValueError, "features"):
             profiles.report("digest", ("fr8029d", "bare", "ota", "b"),
-                            ("boot-slot-a", "ble-gatt-ota-ab"), b"", (), (), ())
+                            ("boot-slot-a", "ble-gatt-ota-ab"), b"", (), ())
 
     def test_exact_profile_keys(self):
         from scripts.acceptance import MATRIX, verify_group

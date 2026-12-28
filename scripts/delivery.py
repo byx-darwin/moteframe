@@ -119,13 +119,83 @@ POLICIES = {
 }
 
 
+# A real but unrelated Make target must not become a verification instruction.
+EVIDENCE_ENTRIES = {
+    key: entry
+    for entry, keys in {
+        "make check": "RS-01", "make doc": "RS-02", "make callback-miri": "RS-03",
+        "make test": "RS-04", "make sdk-switch": "RS-05 RS-07",
+        "make assurance": "RS-06 MOD-01 MOD-07 MOD-09",
+        "make guide-tests": "RT-02 HAL-02 HAL-03",
+        "make power-replay": "RT-03 RT-05 RT-07 RT-08 RT-09 MOD-03 MOD-08",
+        "make external-product": "MOD-04 DS-03", "make firmware-summary": "MOD-05",
+        "scripts/device_profiles.py": "RT-01", "scripts/contract_review.py": "RT-04",
+        "scripts/profile_budget.py": "RT-06 MOD-10", "scripts/acceptance.py": "MOD-06",
+        "scripts/delivery.py": "MOD-02 HAL-01 DS-01 DS-02 DS-04 DS-05",
+    }.items() for key in keys.split()
+}
+
+
+EVIDENCE_METHODS = {
+    key: frozenset(modes.split("、"))
+    for modes, keys in {
+        "自动检查、源码评审": "RS-01 RS-02 RS-06 MOD-01 MOD-02 MOD-07 MOD-10 DS-01 DS-02 DS-04 DS-05",
+        "源码评审、离线回放": "RS-03 RS-04 RT-04",
+        "离线回放": "RS-05 RT-02 RT-08 RT-09 MOD-04 MOD-08 DS-03",
+        "离线回放、实板验证": "RS-07 RT-03 RT-05 RT-07 MOD-03 HAL-02 HAL-03",
+        "源码评审、实板验证": "RT-01 HAL-01",
+        "实板验证": "RT-06",
+        "自动检查": "MOD-05 MOD-06 MOD-09",
+    }.items() for key in keys.split()
+}
+
+
+def evidence_routes(text):
+    """Read the live checklist, never treating its commands as instructions."""
+    if __package__:
+        from .check_skills import markdown, MASK
+    else:
+        from check_skills import markdown, MASK
+    visible = [line.replace(MASK, "").strip() for kind, line in markdown(text, keep_code=True) if kind is None]
+    start, = [i for i, line in enumerate(visible) if line == "## 条款验收方式"]
+    targets = set(re.findall(r"^([a-z][a-z0-9-]*):", (ROOT/"Makefile").read_text(), re.M))
+    routes = {}
+    for line in visible[start+1:]:
+        if line.startswith("#"):
+            break
+        if not line.startswith("|") or line in ("| 条款 | 方式 | 核对入口 | 验收依据 |", "| --- | --- | --- | --- |"):
+            continue
+        match = re.fullmatch(r"\| `([A-Z]+-\d\d)` \| ([^|]+) \| `([^`|]+)` \| ([^|]+) \|", line)
+        if not match:
+            raise ValueError("malformed clause evidence row")
+        key, modes, entry, criterion = match.groups()
+        kinds = modes.split("、")
+        if (EVIDENCE_ENTRIES.get(key) != entry or key in routes
+                or set(kinds) != EVIDENCE_METHODS.get(key) or len(kinds) != len(set(kinds))
+                or not criterion.strip()):
+            raise ValueError("duplicate or incomplete clause evidence")
+        if entry.startswith("make "):
+            if entry[5:] not in targets:
+                raise ValueError("unknown verification target")
+        elif not (re.fullmatch(r"scripts/[a-z_]+\.py", entry) and (ROOT/entry).is_file()):
+            raise ValueError("unknown verification script")
+        routes[key] = (kinds, entry, criterion)
+    if not routes.keys() == POLICIES.keys() == EVIDENCE_ENTRIES.keys() == EVIDENCE_METHODS.keys():
+        raise ValueError("missing or unknown clause evidence route")
+    return routes
+
+
 def verify_policies(documents, expected=POLICIES):
+    documents = list(documents)
     actual = clause_details(documents, strict=True)
     changed = {k for k, (source, level, content) in actual.items()
                if expected.get(k) != (source, level) or not content}
     changed.update(expected.keys() - actual.keys())
     if changed:
         raise ValueError("review clause IDs, locations, levels and content: "+", ".join(sorted(changed)))
+    if expected is POLICIES:
+        index, = [text for path, text in documents if path.name == "verification.md"]
+        evidence_routes(index)
 
 
 def policy_map(documents):
@@ -135,17 +205,17 @@ def policy_map(documents):
 def clause_details(documents, *, strict=False):
     """Numbered prose through the next clause or heading, excluding fenced examples."""
     if __package__:
-        from .check_skills import MASK, markdown
+        from .check_skills import INLINE, MASK, markdown
     else:
-        from check_skills import MASK, markdown
+        from check_skills import INLINE, MASK, markdown
     result = {}
     for path, text in documents:
         current = None
         for kind, line in markdown(text, keep_code=True):
             if kind is not None:
                 continue
-            line = line.replace(MASK, "").rstrip()
-            if "`" in re.sub(r"`[^`]*`", "", line):
+            line = line.replace(MASK, " ").rstrip()
+            if "`" in INLINE.sub("", line):
                 raise ValueError("use single-line inline code in standards")
             match = re.match(r"^(?:## |\| |(?:- )?\*\*)([A-Z]+-\d\d)\b", line)
             if strict and not match and re.match(
@@ -176,12 +246,40 @@ def clause_details(documents, *, strict=False):
     return result
 
 
+def split_links(lines):
+    """Keep labels, code and line boundaries. Only simple inline link targets are metadata."""
+    targets = []
+    def replace(match):
+        if match[1] is None:
+            return match[0]
+        targets.append(match[2])
+        return match[1]+"()"
+    pattern = re.compile(r"(?<![!\\])(\[[^\[\]`\n]+\])\(([^()\s`]+)\)")
+    if __package__:
+        from .check_skills import INLINE
+    else:
+        from check_skills import INLINE
+    def prose(line):
+        start, result = 0, []
+        for span in INLINE.finditer(line):
+            result.extend((pattern.sub(replace, line[start:span.start()]), span[0]))
+            start = span.end()
+        return "".join(result) + pattern.sub(replace, line[start:])
+    return [prose(line) for line in lines], targets
+
+
 def policy_changes(before, after):
     old, new = clause_details(before), clause_details(after)
     shared = sorted(old.keys() & new.keys())
     report = dict(added=sorted(new.keys()-old.keys()), removed=sorted(old.keys()-new.keys()))
-    for i, field in enumerate(("moved", "level", "text")):
+    for i, field in enumerate(("moved", "level")):
         report[field] = [key for key in shared if old[key][i] != new[key][i]]
+    report.update(text=[], links=[])
+    for key in shared:
+        a, b = split_links(old[key][2]), split_links(new[key][2])
+        for index, field in enumerate(("text", "links")):
+            if a[index] != b[index]:
+                report[field].append(key)
     return report
 
 
@@ -204,19 +302,28 @@ def manifest_features(text):
         return sorted(values)
 
     if text is None:
-        return None, {}, {}, {}
+        return None, {}, {}, {}, {}, {}
     manifest = tomllib.loads(text)
     features = {name: names(values) for name, values in manifest.get("features", {}).items()}
     tables = [("", manifest), ("workspace.", manifest.get("workspace", {}))]
     tables.extend((f"target.{target}.", table) for target, table in manifest.get("target", {}).items())
-    dependencies = {}
+    dependencies, inputs, paths = {}, {}, {}
     for prefix, table in tables:
-        for kind in ("dependencies", "build-dependencies"):
+        for kind in ("dependencies", "build-dependencies", "dev-dependencies"):
             for name, spec in table.get(kind, {}).items():
                 if isinstance(spec, str):
-                    spec = {}
-                # Never include registry URLs or local source paths.
-                dependencies[prefix+kind+"."+name] = {
+                    spec = {"version": spec}
+                dep = prefix+kind+"."+name
+                # Private selectors are only compared in memory. Do not export a path,
+                # URL, registry name, raw revision or a hash of any of these values.
+                source = next((k for k in ("workspace", "git", "path", "registry", "registry-index")
+                               if k in spec), "default-registry")
+                selector = {k: spec[k] for k in ("path", "registry", "registry-index", "git", "rev", "tag", "branch")
+                            if k in spec}
+                inputs[dep] = (spec.get("version"), source, selector, spec.get("package", name))
+                if kind == "dev-dependencies":
+                    continue
+                dependencies[dep] = {
                     "package": spec.get("package", name), "workspace": spec.get("workspace", False),
                     "optional": spec.get("optional", False), "features": names(spec.get("features", [])),
                     "default-features": spec.get("default-features", None if spec.get("workspace") else True),
@@ -228,7 +335,27 @@ def manifest_features(text):
             if key in entries:
                 raise ValueError("duplicate Cargo target")
             entries[key] = names(item.get("required-features", []))
-    return features.get("default", []), features, dependencies, entries
+            paths[key] = item.get("path")
+    return features.get("default", []), features, dependencies, entries, inputs, paths
+
+
+def changed_inputs(old, new):
+    def public(item):
+        if item is None:
+            return None
+        version, source, _, _ = item
+        if version is not None and not re.fullmatch(r"[0-9.*^<>=~,\s]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?", version):
+            version = "redacted"
+        return {"version": version, "source": source}
+
+    result = {}
+    for name, delta in changed_edges(old, new).items():
+        a, b = delta["before"], delta["after"]
+        result[name] = dict(before=public(a), after=public(b),
+                            source_changed=a is None or b is None or a[1:3] != b[1:3],
+                            package_changed=a is None or b is None or a[3] != b[3],
+                            version_changed=a is None or b is None or a[0] != b[0])
+    return result
 
 
 def changed_edges(old, new):
@@ -248,7 +375,7 @@ def default_closure(features):
 
 def default_dependencies(manifest):
     """Local candidates only. A weak dep?/feature does not itself activate dep."""
-    _, features, dependencies, _ = manifest
+    _, features, dependencies, *_ = manifest
     enabled = set()
     for key in default_closure(features):
         for edge in features[key]:
@@ -268,7 +395,7 @@ def default_dependencies(manifest):
 def review_scope(files, before, after):
     """Conservative manual review list. A changed source is not necessarily an API break."""
     result = dict(standards=[], tools=[], interface_candidates=[], platform_inputs=[], manifests=[],
-                  defaults={}, forwarding={}, entries={}, other=[])
+                  defaults={}, forwarding={}, entries={}, dependency_inputs={}, entry_paths={}, other=[])
 
     files = sorted(files)
     for name in files:
@@ -294,6 +421,12 @@ def review_scope(files, before, after):
             old, new = (manifest_features(manifest_at(rev, name)) for rev in (before, after))
             if old[0] != new[0]:
                 result["defaults"][name] = dict(before=old[0], after=new[0])
+            inputs = changed_inputs(old[4], new[4])
+            if inputs:
+                result["dependency_inputs"][name] = inputs
+            paths = sorted(k for k in old[5].keys() | new[5].keys() if old[5].get(k) != new[5].get(k))
+            if paths:
+                result["entry_paths"][name] = paths
             entries = changed_edges(old[3], new[3])
             if entries:
                 result["entries"][name] = entries
@@ -319,6 +452,7 @@ def compare_policies(before, after):
     files = [part.decode() for part in paths.split(b"\0") if part]
     print(json.dumps(dict(before=before, after=after, changes=changes,
                           review=review_scope(files, before, after)), sort_keys=True))
+    return changes
 
 
 def digest(data):
@@ -586,7 +720,12 @@ def product_history(folder, old, new):
         raise ValueError("product fast-forward unproven: recover history or supply --rollback with historical evidence")
 
 
-def upgrade(old, new):
+def newly_strengthened(old, new):
+    return {key for key, rule in new["rules"].items()
+            if rule["mode"] == "strengthen" and old["rules"].get(key, {}).get("mode") != "strengthen"}
+
+
+def upgrade(old, new, *, revised=()):
     """Do not silently drop inherited coverage or carry decisions across a change."""
     validate_record(old)
     validate_record(new)
@@ -596,6 +735,10 @@ def upgrade(old, new):
         raise ValueError("cannot remove release selection")
     if "artifact" in old and "artifact" not in new:
         raise ValueError("cannot drop product evidence")
+    prior = {rule["evidence"] for rule in old["rules"].values()}
+    for key in newly_strengthened(old, new) | (set(revised) & new["rules"].keys()):
+        if new["rules"][key]["evidence"] in prior:
+            raise ValueError("recheck scope and supply new evidence for revised or strengthened clauses")
     changed = any(old.get(key) != new.get(key) for key in ("revision", "lock_sha256", "profile", "artifact"))
     for key, rule in old["rules"].items():
         replacement = new["rules"][key]
@@ -618,7 +761,7 @@ def upgrade(old, new):
                 raise ValueError("scope or constraint changes require a newly reviewed exception")
 
 
-def check_rollback(original, current, *, previous):
+def check_rollback(original, current, *, previous, revised=()):
     validate_record(original)
     validate_record(current)
     if any(original[field] != current[field] for field in ("revision", "lock_sha256", "bin")):
@@ -628,8 +771,10 @@ def check_rollback(original, current, *, previous):
     if original.get("artifact") != current.get("artifact"):
         raise ValueError("rollback artifact differs")
     # A rollback is a new decision even if the inputs at A and B are identical.
+    validate_record(previous)
+    revised = set(revised) | newly_strengthened(original, current) | newly_strengthened(previous, current)
     for history in (original, previous):
-        upgrade(history, current)
+        upgrade(history, current, revised=revised)
         for key, old in history["rules"].items():
             row = current["rules"][key]
             if row["mode"] == "exception" and (old.get("approval") == row["approval"]
@@ -762,9 +907,10 @@ def downstream(path, binary, previous=None, strict=False, rollback=None, framewo
     if previous:
         old = json.loads(read(previous), object_pairs_hook=unique)
         validate_record(old, rules=policies(old["revision"]))
-        compare_policies(old["revision"], revision)
+        changes = compare_policies(old["revision"], revision)
+        revised = set(changes["text"] + changes["level"])
         if not rollback:
-            upgrade(old, record)
+            upgrade(old, record, revised=revised)
             product_history(path.parent, old, record)
             framework_history(ROOT, old["revision"], revision)
     if rollback:
@@ -772,7 +918,7 @@ def downstream(path, binary, previous=None, strict=False, rollback=None, framewo
             raise ValueError("missing pre-rollback record")
         original = json.loads(read(rollback), object_pairs_hook=unique)
         validate_record(original, rules=policies(revision))
-        check_rollback(original, record, previous=old)
+        check_rollback(original, record, previous=old, revised=revised)
     if strict or "profile" in record or rollback or framework != ROOT:
         if "profile" not in record:
             raise ValueError("missing release selection")

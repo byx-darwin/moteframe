@@ -330,14 +330,14 @@ class AuditTests(unittest.TestCase):
         new = clauses("**RT-01 必须** A\n\n| RT-02 必须 | new | B |\n**RT-04 必须** added")
         self.assertEqual(delivery.policy_changes(old, new),
                          {"added": ["RT-04"], "removed": ["RT-03"], "level": ["RT-01"],
-                          "text": ["RT-02"], "moved": []})
+                          "text": ["RT-02"], "links": [], "moved": []})
 
     def test_hal_and_prose_boundaries(self):
         def diff(a, b):
             return delivery.policy_changes([(Path("old.md"), a)], [(Path("new.md"), b)])
         old = "## HAL-01\n\n**必须** Go `foo`\n<!-- old -->\n~~~\n**RT-99 必须**\n~~~"
         new = "## HAL-01\n\n**建议** Go `bar`\n<!-- new -->"
-        self.assertEqual(diff(old, new), dict(moved=["HAL-01"], level=["HAL-01"], text=["HAL-01"],
+        self.assertEqual(diff(old, new), dict(moved=["HAL-01"], level=["HAL-01"], text=["HAL-01"], links=[],
                                              added=[], removed=[]))
         self.assertEqual(diff(old, old.replace("old", "new"))["text"], [])
 
