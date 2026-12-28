@@ -363,12 +363,17 @@ def manifest_features(text):
                 raise ValueError("duplicate Cargo target")
             entries[key] = names(item.get("required-features", []))
             paths[key] = item.get("path")
-    release = manifest.get("profile", {}).get("release", {})
-    return features.get("default", []), features, dependencies, entries, inputs, paths, release
+    profiles = manifest.get("profile", {})
+    return features.get("default", []), features, dependencies, entries, inputs, paths, profiles
 
 
-def changed_release(old, new):
-    """Report only recognized direct release settings. Never print arbitrary TOML."""
+RELEASE_KEYS = ("opt-level", "lto", "codegen-units", "panic")
+IMAGE_KEYS = RELEASE_KEYS + ("debug", "debug-assertions", "overflow-checks", "strip",
+                             "incremental", "split-debuginfo", "rpath")
+
+
+def profile_delta(old, new, keys=IMAGE_KEYS):
+    """Emit only recognized settings. Keep Cargo paths and raw selectors private."""
     def safe(key, value):
         if key == "opt-level" and (type(value) is int and 0 <= value <= 3 or value in ("s", "z")):
             return value
@@ -378,13 +383,67 @@ def changed_release(old, new):
             return value
         if key == "panic" and value in ("abort", "unwind"):
             return value
+        if key == "debug" and (type(value) is bool or type(value) is int and 0 <= value <= 2
+                               or value in ("none", "limited", "full", "line-directives-only", "line-tables-only")):
+            return value
+        if key == "strip" and (type(value) is bool or value in ("none", "symbols", "debuginfo")):
+            return value
+        if key == "split-debuginfo" and value in ("off", "packed", "unpacked"):
+            return value
+        if key in ("debug-assertions", "overflow-checks", "incremental", "rpath") and type(value) is bool:
+            return value
         return None if value is None else "redacted"
 
     result = {}
-    for key in ("opt-level", "lto", "codegen-units", "panic"):
+    for key in keys:
         a, b = old.get(key), new.get(key)
         if type(a) is not type(b) or a != b:
             result[key] = dict(before=safe(key, a), after=safe(key, b))
+    return result
+
+
+def declared_profile(profiles, name):
+    """Fold declared layers only. No Cargo defaults, workspace lookup or target selection."""
+    builtin = {"bench": "release", "test": "dev", "release": None, "dev": None}
+    chain = []
+    while name is not None:
+        if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name)
+                or name in chain or (name not in builtin and name not in profiles)):
+            raise ValueError("invalid Cargo profile ancestry")
+        chain.append(name)
+        table = profiles.get(name, {})
+        if not isinstance(table, dict) or name not in builtin and "inherits" not in table:
+            raise ValueError("missing Cargo profile or parent")
+        name = table.get("inherits", builtin.get(name))
+    settings, packages, build = {}, {}, {}
+    for key in reversed(chain):
+        table = profiles.get(key, {})
+        settings.update({k: table[k] for k in IMAGE_KEYS if k in table})
+        build.update(table.get("build-override", {}))
+        for package, spec in table.get("package", {}).items():
+            packages.setdefault(package, {}).update(spec)
+    return {"inherits": list(reversed(chain[1:])), "settings": settings, "build-override": build, "packages": packages}
+
+
+def changed_profiles(old, new):
+    result = {}
+    for name in sorted(old.keys() | new.keys()):
+        before, after = [declared_profile(t, name) if name in t else {} for t in (old, new)]
+        change = {}
+        if before.get("inherits") != after.get("inherits"):
+            change["inherits"] = dict(before=before.get("inherits"), after=after.get("inherits"))
+        for field in ("settings", "build-override"):
+            delta = profile_delta(before.get(field, {}), after.get(field, {}))
+            if delta:
+                change[field] = delta
+        previous, current = before.get("packages", {}), after.get("packages", {})
+        for i, package in enumerate(sorted(previous.keys() | current.keys()), 1):
+            delta = profile_delta(previous.get(package, {}), current.get(package, {}))
+            if delta:
+                label = package if re.fullmatch(r"\*|[A-Za-z0-9_-]+", package) else f"redacted #{i}"
+                change.setdefault("packages", {})[label] = delta
+        if change:
+            result[name] = change
     return result
 
 
@@ -444,7 +503,8 @@ def default_dependencies(manifest):
 def review_scope(files, before, after):
     """Conservative manual review list. A changed source is not necessarily an API break."""
     result = dict(standards=[], tools=[], interface_candidates=[], platform_inputs=[], manifests=[],
-                  defaults={}, forwarding={}, entries={}, dependency_inputs={}, entry_paths={}, release_profiles={}, other=[])
+                  defaults={}, forwarding={}, entries={}, dependency_inputs={}, entry_paths={}, release_profiles={},
+                  build_profiles={}, other=[])
 
     files = sorted(files)
     for name in files:
@@ -470,7 +530,10 @@ def review_scope(files, before, after):
             old, new = (manifest_features(manifest_at(rev, name)) for rev in (before, after))
             if old[0] != new[0]:
                 result["defaults"][name] = dict(before=old[0], after=new[0])
-            release = changed_release(old[6], new[6])
+            profiles = changed_profiles(old[6], new[6])
+            if profiles:
+                result["build_profiles"][name] = profiles
+            release = profile_delta(old[6].get("release", {}), new[6].get("release", {}), RELEASE_KEYS)
             if release:
                 result["release_profiles"][name] = release
             inputs = changed_inputs(old[4], new[4])

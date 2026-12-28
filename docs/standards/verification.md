@@ -22,7 +22,7 @@
 | `make skills` | 18 个指南、两份索引、上游版本和 V5 配套资源摘要匹配。只做静态检查。 |
 | `make guide-tests` | 先核对版本锁，再从[固定列表](../../scripts/guide_cases.py)验证 18 个指南各至少两项，共 24 条精确 Rust 测试、20 条指定 Python 测试。每条只允许指定测试通过一次。未命中、跳过、失败均阻断。 |
 | `make external-product` | [独立消费者](../../scripts/check_product.py)复制公开夹具到临时目录，使用本次检出的框架源。核对 HEAD 和非忽略源文件摘要前后一致。主机[样例](../../examples/external-services/src/main.rs)逐项在 Debug 和 Release 下执行默认、显式最小和完整组合，校验依赖、格式、Clippy、第二或第三步失败后的局部回收及逆序停止。还要保留首错，隔离未停稳资源，拒绝重复停止造成的二次释放和退订后的回调。另将 FR8029DP product-link 单独链接为 A 槽仅从机裸机及 FreeRTOS，检查 ELF 架构属性和任务符号，在同一独立产品同时启用 peripheral 与 dual 须命中特定拒绝。 |
-| `make firmware-budget` 或 `make firmware-summary` | 分别输出 JSON 或 Markdown。四款芯片各测裸机和 FreeRTOS，服务全关、三项单开、全开共 40 份 ELF。校验目标普通依赖路径、服务 feature、BOARD 与 BOOT 保留字节及资源预算。异常时结合反向 feature 树定位开启来源，表格单列诊断区和栈预留。基准依赖当前链接器和 Rust 符号格式，变更时重新审阅。 |
+| `make firmware-budget` 或 `make firmware-summary` | 分别输出 JSON 或 Markdown。四款芯片各测裸机和 FreeRTOS，服务全关、三项单开、三种双开、全开共 64 份 ELF。校验目标普通依赖路径、服务 feature、BOARD 与 BOOT 保留字节及资源预算。异常时结合反向 feature 树定位开启来源，表格单列诊断区和栈预留。基准依赖当前链接器和 Rust 符号格式，变更时重新审阅。 |
 | `make check build` | 主机与可移植目标检查，含 Python 反例回归。 |
 | `make supply-chain secrets` 和 `typos --hidden --exclude .git` | 审计根、设备、固件、示例的锁定依赖图。按仓内策略扫描工作区及拼写，密钥扫描沿用 1 MiB 文件上限，每个工作区扫描超时为 180 秒，未扫完按失败处理。 |
 
@@ -60,7 +60,7 @@
 
 从根目录执行。只使用主机与合成输入，不读取设备。CI 在同一设备任务中分组产出预算表。分组通过不代表其他组已执行。
 
-- [独立验收清单](../../scripts/acceptance.py)按芯片、运行时和配置逐项比对，拒绝漏项、重复或等量替换。基础服务 40、预置摘要 16、签名 8、DP 8、MH 外设 14，共 86 项。各组沿用上表的原始构建与检查入口。产品采用[私有预算](downstream.md#产品资源预算)。
+- [独立验收清单](../../scripts/acceptance.py)按芯片、运行时和配置逐项比对，拒绝漏项、重复或等量替换。基础服务 64、预置摘要 16、签名 8、DP 8、MH 外设 14，共 110 项。各组沿用上表的原始构建与检查入口。产品采用[私有预算](downstream.md#产品资源预算)。
 - `make sdk-switch` 运行[主机探针](../../scripts/sdk_probe.py)。C 端分别使用 `-O0` 与 `-O2 -DNDEBUG`，对应 Rust Debug 与 Release。分别核对 C 静态库版本、结构体大小、对齐和字段偏移，再由 Rust 调 C、C 回调 Rust 一次。旧头文件必须在编译时报错，新头配旧库必须在传递结构体前被拒。两次 A 的对象摘要和输出必须一致。
 - `make sdk-sanitize` 为同一 C 夹具开启 ASan 和 UBSan，使用 Clang 链接，禁用泄漏检测。仅检查实际执行的受检测代码。CI 预装 nightly-2026-05-12、miri 和 rust-src 并准备 sysroot 后，`make callback-miri` 在临时无依赖工程中离线解释 [Rust 回调](../../scripts/probes/ffi.rs)，使用严格指针来源检查，不调用 C。工具缺失时专项失败。正式固件工具链不变。
 - `make power-replay` 回放[共享电源示例](../../scripts/probes/power-example.json)和反例。私有记录可用 `python3 -B scripts/contract_review.py power "$TRACE"`，输入沿用契约工具边界。每条记录表示一条电源轨从 on 到 off 的完整观测，单 DMA 通道，每个唯一会话最多一次传输。open、dma、complete、idle、stop、ignored 后接冒号和会话标识。本示例要求先记录 complete 或 stop，再用 idle 确认物理停稳后复用通道。stop 取消未完成事务。先观察到停稳的轨迹另用缓冲区回放检查。arm 后允许插入 irq，随后必须有 sleep 或 blocked。每个 irq 各需一次 ack。睡眠期间的 irq 发起恢复，restore_failed 后保持保护，restored 后才允许消费唤醒并恢复业务。仅在无人使用、无占用且无待处理唤醒时允许 off。实际电压和时序另测。
@@ -252,11 +252,17 @@ python3 -B scripts/acceptance_report.py local > "$out/local.json" 2> "$out/local
 python3 -B scripts/acceptance_report.py report "$out" --branch main > "$out/report.md"
 ~~~
 
+重跑时可追加一个或多个 `--history "$earlier"`，每个目录仅取较早尝试的 run.json。按次序列出同一运行、分支、提交与工作流的已完成状态和缺失次数。缺失历史只影响追溯，重复、跨运行或未完成的历史输入直接拒绝。历史作业和预算均不参与当前结论。
+
+设备作业还要核对 admission、roles、handoff、mh1902t、recovery 五组命令，以及 central、fr26、mic1、secure_gatt、touch、m4 六项配置的完成清单。逐项核对 23 个链接结果的名称和 SHA-256 格式，其中 FR8026D 的 boot 和 4 个 stig 结果没有组名前缀。逐步核对时段、顺序、Rust 用例及汇总、延后名单、恢复回放与模型输出。用例可在并行测试内换序。漏测、失败、挪到另一命令或缺少配置结果均阻止导出。
+
 检查命令退出码。作业缺失、跳过、失败或缺本地结果时标记未验并返回非零。提交不同、混用重跑批次或源码摘要不同则拒绝合并。部分重跑不能借用旧尝试补齐。摘要不认证导出来源，保留对应 CI 链接及日志。专项明细由三份日志生成。缺失或不匹配时总评不能通过。硬件验收和 MH1902T 独立 P1 不在报告通过范围内。
 
 ### 预算归档
 
-[矩阵](../../scripts/acceptance.py)与[镜像检查](../../scripts/profile_budget.py)复用同一批 ELF，在 Markdown 表格之外向标准错误逐行写入带 `MoteFrame ELF v1` 前缀的 JSON。覆盖服务 40 组、MH1902T 外设 14 组、签名 8 组、预置摘要 16 组及 FR8029DP 8 组。本地运行的 context 为 null，另记本地候选及工具环境。CI 记录关联提交、运行和尝试，按实际命令及其输出区间、步骤时段、同一步骤工具版本、独立矩阵和字段格式校验。分槽组同配置的 A、B 摘要必须不同。复核装载上限、运行时栈配置及 RAM 分配与剩余空间之和。缺少新字段的历史导出只可回放，不补写回执。
+[矩阵](../../scripts/acceptance.py)与[镜像检查](../../scripts/profile_budget.py)复用同一批 ELF，在 Markdown 表格之外向标准错误逐行写入带 `MoteFrame ELF v2` 前缀的 JSON。覆盖服务 64 组、MH1902T 外设 14 组、签名 8 组、预置摘要 16 组及 FR8029DP 8 组。本地运行的 context 为 null，另记本地候选及工具环境。CI 记录关联提交、运行和尝试，按实际命令及其输出区间、步骤时段、同一步骤工具版本、独立矩阵和字段格式校验。分槽组同配置的 A、B 摘要必须不同。复核装载上限、运行时栈配置及 RAM 分配与剩余空间之和。缺少新字段的历史导出只可回放，不补写回执。
+
+v2 的 `ram_offsets` 记录相对当前运行内存区起点的字节偏移。用偏移与 `bytes` 中的长度还原静态区、MSP 和独立预留区。FR8029D 单列诊断区，FreeRTOS 另列独立任务栈。已计入静态区的任务栈不重复扣除。按物理地址排序并核对首尾空洞、重叠和越界，重算空闲总量和最大连续空闲区。缺失偏移、给定区间下虚增连续空间或同摘要的布局冲突都阻止导出。这些数字无法证明运行时栈水位。
 
 归档复核重新应用构建期的基准与增量限制，装载与静态 RAM 分别判断。无线镜像按槽位和运行时选表，MH1902T 按外设组合选表。服务组先确认同芯片同运行时的关闭项，再计算其余项的增长和最小保留状态。输入顺序不影响判定。核对[通用服务计算](../../devices/scripts/firmware_budget.py)和[各配置的基准](../../scripts/acceptance.py)。归档验证针对记录值，原始 ELF 的重新测量需要对应的私有产物。
 
@@ -268,7 +274,7 @@ python3 -B scripts/acceptance_report.py report "$out" --branch main --budgets > 
 
 按组、芯片、运行时、配置和槽位配对，先核对目标、装载区域、工具版本、ELF 摘要和构建来源，再比较 bytes 下的装载量、静态 RAM、MSP、任务栈预留、诊断区、剩余 RAM 及最大间隙。检查器版本仅代表复核环境。SRAM 装载量不计为 Flash，任务栈可能已在静态 RAM 内。静态预留不能证明运行时水位。
 
-同次归档以 ELF SHA-256 核对五组预算。相同摘要对应的芯片、目标、运行时、装载区域、槽位和七项字节值必须一致。不同功能组合可能链接成相同文件，此时保留各自的记录。对同一配置仍要求 A、B 两槽镜像独立。冲突或专项失败时禁止导出本次预算。该检查只核对记录相互一致，不能代替对原始 ELF 计算摘要。
+同次归档以 ELF SHA-256 核对五组预算。相同摘要对应的芯片、目标、运行时、装载区域、槽位、RAM 偏移和七项字节值必须一致。不同服务组合要求不同的 BOARD 或 BOOT 符号，禁止复用摘要。其他功能组合可能链接成相同文件，此时保留各自的记录。对同一配置仍要求 A、B 两槽镜像独立。冲突或专项失败时禁止导出本次预算。该检查只核对记录相互一致，不能代替对原始 ELF 计算摘要。
 
 同一步骤内混用检查器版本会阻断归档。不同步骤间的版本差异保留在 `tool_differences`，按工具、版本列出涉及的组。摘要提示不能直接横向比较。先统一环境复核，再判断资源变化。空对象只表示已记录的版本相同。
 

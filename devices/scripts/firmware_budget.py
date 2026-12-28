@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import io
+from itertools import combinations
 import json
 import os
 import re
@@ -17,7 +18,7 @@ if __name__ == "__main__":
 from scripts.arm_image import check_elf
 
 FEATURES = ("resources", "logging", "diagnostics")
-PROFILES = ((), *((f,) for f in FEATURES), FEATURES)
+PROFILES = tuple(item for n in range(len(FEATURES)+1) for item in combinations(FEATURES, n))
 # Reviewed 100ac12 release PT_LOAD spans and .data..end-of-BSS, bare then RTOS.
 # Task stacks are part of BSS except for FR8029D's separate .freertos_stacks.
 BASE = {
@@ -133,6 +134,7 @@ def mapped_region(elf, origin, image_end, low, high, symbols, tasks):
     bottom, top = (symbols[k]["st_value"] for k in ("__stack_bottom", "__stack_top"))
     if not low <= bottom < top <= high:
         raise ValueError("invalid MSP window")
+    offsets = {"msp": bottom - low}
     reserved = [(bottom, top-bottom)]
     sections = list(reserved)
     members = {addr: [] for addr, *_ in mappings}
@@ -162,6 +164,7 @@ def mapped_region(elf, origin, image_end, low, high, symbols, tasks):
         if empty != (sec.name in {".bss", ".freertos_stacks", ".diagnostics"}):
             raise ValueError("wrong section initialization")
         if sec.name in {".freertos_stacks", ".diagnostics"}:
+            offsets["task_stacks" if sec.name == ".freertos_stacks" else "reserved_diagnostics"] = begin - low
             reserved.append((begin, length))
         else:
             matches = [(begin-addr, count, offset) for addr, mem, count, offset in mappings
@@ -187,7 +190,8 @@ def mapped_region(elf, origin, image_end, low, high, symbols, tasks):
     zero, end = static[".bss"]
     if not low <= begin <= initialized <= zero <= end <= bottom:
         raise ValueError("invalid static extent")
-    return region(low, high, [(begin, end-begin), *reserved])
+    offsets["static"] = begin - low
+    return dict(region(low, high, [(begin, end-begin), *reserved]), offsets=offsets)
 
 
 def check_budget(sample, reference, limits, growth):

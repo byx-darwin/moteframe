@@ -7,7 +7,7 @@ import sys
 import unittest
 
 REVIEWED = ("skills", "agent_gates", "contract_review", "delivery", "acceptance", "assurance",
-            "profiles", "verification", "maintenance")
+            "profiles", "verification", "maintenance", "firmware_budget")
 # Use complete test IDs, independent of module discovery and output formatting.
 REQUIRED = {
     "test_skills.GuideTests.test_only_visible_guide_entries_count",
@@ -48,6 +48,11 @@ REQUIRED = {
     "test_maintenance.MigrationAndRules.test_fresh_decisions_cannot_move_between_clauses",
     "test_maintenance.MigrationAndRules.test_release_profile_changes",
     "test_maintenance.MigrationAndRules.test_evidence_route_changes",
+    "test_maintenance.MigrationAndRules.test_custom_build_profiles",
+    "test_maintenance.MigrationAndRules.test_stage_history",
+    "test_firmware_budget.BudgetTest.test_missing_service_and_partial_combination_are_rejected",
+    "test_verification.Logs.test_prior_attempt_metadata",
+    "test_verification.Logs.test_archive_recomputes_free_intervals",
 }
 SECRET_CASE = "test_secrets.WorktreeScanTests.test_only_public_metadata_in_real_checkouts_is_exempt"
 TCL_CASE = "test_assurance.Assurance.test_nor_tail_must_cover_distinct_states"

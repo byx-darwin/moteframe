@@ -45,8 +45,9 @@ difference as enabled minus disabled. Keep the graphs, rollback tests and
 ELF evidence separate. In a product checkout repeat for each shipping bin.
 
 The [budget matrix](../../../devices/scripts/firmware_budget.py) behind
-`make firmware-budget` covers off, individual and all services across both
-runtimes. It removes temporary ELFs and does not include the two-service case.
+`make firmware-budget` covers all eight combinations across both runtimes
+on four chips. Compare each pair to the same chip and runtime with services
+off, then to each single service. Keep the report. Temporary ELFs are removed.
 
 The offline guide gate requires one passing host test from the framework root.
 

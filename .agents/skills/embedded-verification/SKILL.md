@@ -60,4 +60,11 @@ or an exceeded limit blocks acceptance even when all three jobs are green.
 
 Reject mixed success and failure diagnostics in the same Miri or QEMU check.
 Compare matching ELF digests across all groups, including their resource values.
-Review checker version differences before comparing groups.
+Review checker version differences before comparing groups. Recompute
+both free bytes and the largest gap from the exported RAM offsets. A nested
+task stack already occupies static memory.
+
+For a retry, add each previous run directory with `--history` to the
+[acceptance report](../../../docs/standards/verification.md#合并本地与远端验收).
+Keep missing attempts visible. Require device cases and profile receipts
+in the current attempt even if a previous attempt had a complete log.

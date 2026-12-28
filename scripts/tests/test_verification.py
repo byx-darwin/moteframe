@@ -243,9 +243,60 @@ def budget_lines():
             else:
                 static = 256 + (stack if not d and rtos else 0)
             free = capacity - msp - static - diag - (stack if rtos and d else 0)
-            sizes = (512, static, msp, stack if rtos else 0, diag, dict(free=free, largest_gap=512))
+            offsets = dict(static=0, msp=capacity-msp-diag-512)
+            if d:
+                offsets["reserved_diagnostics"] = offsets["msp"]+msp
+                if rtos:
+                    offsets["task_stacks"] = offsets["msp"]-stack
+            sizes = (512, static, msp, stack if rtos else 0, diag,
+                     dict(free=free, largest_gap=max(free-512, 512), offsets=offsets))
             image = acceptance.budget_row(group, key, sizes, hashlib.sha256(repr(key).encode()).hexdigest())
             yield acceptance.BUDGET_PREFIX + json.dumps(dict(context=["a"*40, "21", "1"], tools=tools, image=image))
+
+
+def fake_rust(names, ignored=()):
+    yield f"running {len(names)+len(ignored)} tests"
+    yield from (f"test {case} ... ok" for case in names)
+    yield from (f"test {case} ... ignored" for case in ignored)
+    yield f"test result: ok. {len(names)} passed; 0 failed; {len(ignored)} ignored; 0 measured; 0 filtered out;"
+
+
+def device_suite(key):
+    from scripts import ci_details, device_profiles
+    yield "##[group]Run "+ar.JOBS["device-regression"][key][0]
+    yield "##[endgroup]"
+    if key in assurance.DEVICE_GROUPS:
+        for command, check in zip(assurance.DEVICE_GROUPS[key][1], ev.CHECKS[key], strict=True):
+            yield command
+            if not check:
+                continue
+            if check[0] is ev.rust:
+                yield from fake_rust(*check[1:])
+            elif check[0] is ev.flash:
+                yield from ev.FLASH
+            elif check[0] is ev.qemu:
+                for runtime in ("bare", "freertos"):
+                    yield f"PASS {runtime} 3, corrupted startup data rejected"
+                    for opts in ev.REPLAY:
+                        yield replay_image(opts, runtime)
+                        yield f"PASS {runtime} reference handoff, IRQ9, three beats and bad init rejection"
+            else:
+                yield from (f"{c.split('.')[-1]} ({c}) ... ok" for c in check[1])
+                yield f"Ran {len(check[1])} tests in 1s"
+                yield "OK"
+    else:
+        for case in device_profiles.EXPECTED[key]:
+            if case in device_profiles.CASE_NAMES:
+                flags = ci_details.PROFILE_TESTS[case]
+                yield "+ cargo test --locked --offline "+flags if flags else "+ /tmp/fixture/map-tests"
+                for suite in device_profiles.CASE_NAMES[case]:
+                    yield from fake_rust(suite)
+        for variant in device_profiles.EXPECTED[key]:
+            if variant.startswith(("bare", "freertos")) and not variant.endswith("clippy"):
+                yield f"{key} {variant} "+("b"*64)
+            elif variant == "boot" or variant.startswith("stig-"):
+                yield variant+" "+("c"*64)
+        yield key+" verified "+" ".join(device_profiles.EXPECTED[key])
 
 
 def device_commands():
@@ -258,6 +309,8 @@ def device_commands():
     starts = {"signed": "umask 077", "summaries": 'model="$RUNNER_TEMP/fr80-model/bin/python"',
               "digest": "target=thumbv8m.main-none-eabi"}
     for key in ar.JOBS["device-regression"]:
+        if key in assurance.DEVICE_GROUPS or key in assurance.device_profiles.EXPECTED:
+            yield from device_suite(key)
         if key not in starts and key not in direct:
             continue
         yield "##[group]Run "+starts.get(key, "set -eo pipefail")
@@ -351,6 +404,15 @@ class Logs(unittest.TestCase):
         rows = [json.loads(line[len(ac.BUDGET_PREFIX):])["image"] for line in budget_lines()]
         families = {group: [r for r in rows if r["group"] == group] for group in ac.MATRIX}
         services = families["services"]
+        for index, row in enumerate(services):
+            if len(row["profile"]) != 2:
+                continue
+            triple = next(s for s in services if len(s["profile"]) == 3 and s["chip"] == row["chip"]
+                          and s["runtime"] == row["runtime"])
+            bad = services.copy()
+            bad[index] = dict(triple, profile=row["profile"])
+            with self.assertRaisesRegex(ValueError, "digest"):
+                ac.check_rows("services", bad)
         services[1]["elf_sha256"] = services[0]["elf_sha256"]
         with self.assertRaises(ValueError):
             ac.check_rows("services", services)
@@ -361,6 +423,28 @@ class Logs(unittest.TestCase):
         ac.check_rows("digest", families["digest"])
         bad = deepcopy(families["digest"])
         bad[families["digest"].index(b)]["bytes"]["load"] += 1
+        with self.assertRaises(ValueError):
+            ac.check_rows("digest", bad)
+
+    def test_archive_recomputes_free_intervals(self):
+        from scripts import acceptance as ac
+        from copy import deepcopy
+        rows = [json.loads(line[len(ac.BUDGET_PREFIX):])["image"] for line in budget_lines()]
+        group = [row for row in rows if row["group"] == "digest"]
+        ac.check_rows("digest", group)
+        for gap in (1, group[0]["bytes"]["free"]):
+            bad = deepcopy(group)
+            bad[0]["bytes"]["largest_gap"] = gap
+            with self.assertRaises(ValueError):
+                ac.check_rows("digest", bad)
+        for name, start in (("static", True), ("static", -1), ("msp", 1),
+                            ("reserved_diagnostics", 86016), ("task_stacks", 0)):
+            bad = deepcopy(group)
+            next(r for r in bad if r["runtime"] == "freertos")["ram_offsets"][name] = start
+            with self.assertRaises(ValueError):
+                ac.check_rows("digest", bad)
+        bad = deepcopy(group)
+        del bad[0]["ram_offsets"]
         with self.assertRaises(ValueError):
             ac.check_rows("digest", bad)
 
@@ -379,12 +463,16 @@ class Logs(unittest.TestCase):
                     item = data[rows.index(image)]
                     sizes = item["bytes"]
                     if metric == "load":
-                        sizes[metric] = {"mh": 9216, "services": 71600}.get(group, 216*1024)
+                        sizes[metric] = {"mh": 9216, "services": 3000}.get(group, 216*1024)
+                        if group == "services" and item["profile"] == []:
+                            from devices.scripts.firmware_budget import BASE
+                            sizes[metric] = BASE[item["chip"]][item["runtime"] == "freertos"][0]+512
                     else:
                         sizes["static"] += 4096
                         sizes["free"] -= 4096
-                        sizes["largest_gap"] = min(sizes["free"], sizes["largest_gap"])
-                    with self.subTest(group=group, profile=item["profile"], metric=metric), self.assertRaises(ValueError):
+                        sizes["largest_gap"] -= 4096
+                    message = r"load: .* exceeds" if metric == "load" else r"static RAM: .* exceeds"
+                    with self.subTest(group=group, profile=item["profile"], metric=metric), self.assertRaisesRegex(ValueError, message):
                         ac.check_rows(group, data)
         data = grouped["digest"]
         a = next(r for r in data if (r["runtime"],r["profile"],r["slot"]) == ("bare","ota","a"))
@@ -401,6 +489,7 @@ class Logs(unittest.TestCase):
         row = next(r for r in service if r["profile"] == ["resources"])
         row["bytes"]["static"] -= 1
         row["bytes"]["free"] += 1
+        row["bytes"]["largest_gap"] += 1
         with self.assertRaisesRegex(ValueError, "missing service"):
             ac.check_rows("services", service)
 
@@ -480,6 +569,69 @@ class Logs(unittest.TestCase):
         self.assertNotIn("private path", text)
         self.assertIn(name+" failed", cd.incomplete("mh1902t", line.replace("skipped", "FAIL")))
 
+    def test_prior_attempt_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            run = dict(id=21, run_attempt=3, event="push", head_branch="main", head_sha="a"*40,
+                       name="portable-check", path=".github/workflows/check.yml", html_url=ar.ACTIONS+"21",
+                       status="completed", conclusion="success")
+            previous = dict(run, run_attempt=1, conclusion="failure")
+            old = folder/"previous"
+            old.mkdir()
+            (folder/"run.json").write_text(json.dumps(run))
+            (old/"run.json").write_text(json.dumps(previous))
+            text, passed = ar.report(folder, run["head_sha"], "b"*64, history=[old])
+            self.assertFalse(passed)
+            self.assertIn("1 missing", text)
+            self.assertIn("completed/failure", text)
+            with self.assertRaises(ValueError):
+                ar.attempt_history(run, [old, old])
+            for key, value in (("id", 22), ("run_attempt", 3), ("run_attempt", True),
+                               ("head_sha", "f"*40), ("path", "wrong"), ("event", "pull_request"),
+                               ("head_branch", "dev"), ("status", "queued"), ("conclusion", "arbitrary")):
+                (old/"run.json").write_text(json.dumps(previous | {key: value}))
+                with self.assertRaises(ValueError, msg=key):
+                    ar.attempt_history(run, [old])
+
+    def check_device_suites(self, folder, revision, source, stamp):
+        path = folder/"device-regression.log"
+        original = path.read_text()
+        pool = "test parallel_central_trials_keep_the_full_packet_pool_for_each_peer ... ok"
+        dle = "test parallel_links_cannot_reset_another_radios_dle_observations ... ok"
+        long_cmd = "--test board_radio -- --test-threads=8"
+        for label in (pool, dle):
+            self.assertGreaterEqual(original.count(label), 2)
+            for index in (original.index(label), original.rindex(label)):
+                for mutation in ("", label[:-2]+"FAILED", label[:-2]+"ignored", label+"\n"+stamp+" "+label):
+                    path.write_text(original[:index]+mutation+original[index+len(label):])
+                    export = {}
+                    text, passed = ar.report(folder, revision, source, budgets=export)
+                    self.assertFalse(passed)
+                    self.assertIn("device suites", text)
+                    self.assertFalse(export)
+        first_count = len(ev.CHECKS["roles"][0][1])
+        for pattern, replacement in (
+            (long_cmd, "--test board_radio"),
+            (dle, dle+"\n"+stamp+" "+dle[:-2]+"ignored"),
+            (f"running {first_count} tests", f"running {first_count+1} tests"),
+            (assurance.DEVICE_GROUPS["roles"][1][0], pool+"\n"+stamp+" "+assurance.DEVICE_GROUPS["roles"][1][0]),
+            ("central verified", "central skipped"),
+            ("fr26 verified heartbeat-tests", "fr26 verified chip-link"),
+            ("secure_gatt verified", "secure_gatt verified bare-short"),
+            ("secure_gatt bare-long ", "secure_gatt bare-short "),
+            ("boot "+"c"*64, "boot invalid"),
+            ("stig-freertos-long "+"c"*64, "stig-bare-long "+"c"*64),
+            ("mic1 verified", "mic1 verified\n"+stamp+" mic1 verified"),
+            ("m4 verified", "error: lost output\n"+stamp+" m4 verified"),
+            (stamp+" + cargo test --locked --offline --lib --features touchkey-feedback",
+             "2026-01-01T01:00:00.0000001Z + cargo test --locked --offline --lib --features touchkey-feedback"),
+            ("34 NOR interruptions recovered", "33 NOR interruptions recovered"),
+        ):
+            self.assertIn(pattern, original)
+            path.write_text(original.replace(pattern, replacement))
+            self.assertFalse(ar.report(folder, revision, source)[1], pattern)
+        path.write_text(original)
+
     @patch.dict(cc.CASES)
     def test_full_report_and_fault_skip(self):
         from scripts import ci_details as cd
@@ -511,20 +663,8 @@ class Logs(unittest.TestCase):
                     lines.extend(python_lines(name))
                     if cd.SPECIAL[name] == "miri":
                         lines.extend(["##[group]Run "+cd.MIRI_INSTALL, cd.MIRI_INSTALL, cd.MIRI_SETUP, "##[endgroup]"])
-                    command = ar.JOBS[name][cd.SPECIAL[name]][0]
-                    lines.extend(["##[group]Run "+command, "##[endgroup]"])
-                if cd.SPECIAL[name] == "miri":
-                    lines.append(cd.MIRI)
-                elif cd.SPECIAL[name] == "mh1902t":
-                    lines.append(cd.MODEL_COMMAND)
-                    for runtime in ("bare", "freertos"):
-                        lines.append(f"PASS {runtime} 3, corrupted startup data rejected")
-                        for opts in ev.REPLAY:
-                            lines.extend([replay_image(opts, runtime),
-                                          f"PASS {runtime} reference handoff, IRQ9, three beats and bad init rejection"])
-                    lines.append(cd.FAULT_COMMAND)
-                    lines.extend(f"{c.split('.')[-1]} ({c}) ... ok" for c in ev.FAULTS)
-                    lines.extend([f"Ran {len(ev.FAULTS)} tests in 1s", "OK"])
+                        command = ar.JOBS[name]["miri"][0]
+                        lines.extend(["##[group]Run "+command, "##[endgroup]", cd.MIRI])
                 if name == "device-regression":
                     lines.extend(device_commands())
                 lines.extend(["##[group]Run python3 -B scripts/assurance.py receipts "+name, *receipt_lines(name), "##[endgroup]",
@@ -535,9 +675,10 @@ class Logs(unittest.TestCase):
             self.assertTrue(ok, text)
             self.assertIn("QEMU · deferred locally · CI verified", text)
             self.assertIn("Miri · deferred locally · CI verified", text)
-            self.assertEqual(sum(map(len, archive["groups"].values())), 86)
+            self.assertEqual(sum(map(len, archive["groups"].values())), 110)
             self.assertEqual(archive["revision"], revision)
             self.assertEqual(archive["tool_differences"], {})
+            self.check_device_suites(folder, revision, source, stamp)
             self.check_ota_interleaving(folder, revision, source, stamp, archive)
             device_log = folder/"device-regression.log"
             baseline = device_log.read_text()
@@ -674,7 +815,8 @@ class Logs(unittest.TestCase):
                 log.write_text(original)
                 self.assertFalse(ar.report(folder, revision, source)[1])
             offline.write_text(source_log)
-            log.write_text(original.replace(" ... ok", " ... skipped", 1))
+            fault = ev.FAULTS[0]+") ... "
+            log.write_text(original.replace(fault+"ok", fault+"skipped", 1))
             failed_export = {}
             text, passed = ar.report(folder, revision, source, budgets=failed_export)
             self.assertFalse(passed)

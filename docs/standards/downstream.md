@@ -21,7 +21,11 @@
 
 `review.evidence_routes` 按条款编号列出[验收表](verification.md#条款验收方式)新增、移除以及方式（methods）、核对入口（entry）、验收依据（criterion）的变化。方式顺序不影响结果。历史版本可缺表或引用已退役的入口，检查器不执行历史命令。核对当前版本时仍需逐项校验完整性。清单变化提示人工复核，不自动改变条款等级。
 
-`review.release_profiles` 按 Cargo 清单列出 `[profile.release]` 直接声明的 `opt-level`、`lto`、`codegen-units` 和 `panic` 的前后值。缺失项记为 null，未知值隐藏。清单没有差异仍需核对工作区根配置、包级覆盖、环境与实际构建参数，按产品发布组合重新验证受影响的镜像和预算。
+`review.release_profiles` 按 Cargo 清单列出 `[profile.release]` 直接声明的 `opt-level`、`lto`、`codegen-units` 和 `panic` 的前后值。缺失项记为 null，未知值隐藏。
+
+`review.build_profiles` 按清单和 profile 列出继承链、合并后的声明、`package`（含 `*`）及 `build-override` 的差异。除上述四项外，还比较调试信息、调试断言、溢出检查、符号剥离、增量编译、分离调试信息与 rpath。以 FR8029DP 的 `gatt` 为例，release 的 panic 变更会影响它，已由 gatt 覆盖的 opt-level 则单列在变化的配置中。包来源选择器隐藏，缺失父项或循环继承拒绝比较。这里仅比较清单声明，实际镜像还受命令、工作区、环境及 Cargo 配置影响。
+
+清单没有差异仍需核对工作区根配置、包级覆盖、环境与实际构建参数，按产品发布组合重新验证受影响的镜像和预算。
 
 forwarding 列出各变更清单中 feature 边、普通依赖及构建依赖选项的前后值，覆盖 dep:、弱转发、目标条件和工作区声明。default_reachable 仅列从旧版或新版 default 可达且发生变化的本包 feature 名。default_dependencies 单列发生变化且默认可能启用的普通或构建依赖，含必选依赖、隐式可选名、dep: 和强转发，弱转发本身不启用依赖。目标条件按可能成立处理，工作区声明另看 dependencies。两项为空也不能排除默认构建受影响。即使默认列表不变，也要沿这些边复查下游影响。依赖名称按声明的别名显示，工作区继承的默认开关未显式指定时显示 null。此项只比较静态声明，跨包合并、条件是否生效及最终版本须另查目标依赖树。
 

@@ -69,3 +69,23 @@
 | 45 | [编号和等级清单](README.md#修改编号条款)、[日常验收直达链接](verification.md) |
 
 [当期记录](../plans/2026-12-08-embedded-rust-skills.md#第四十三至第四十五阶段)
+
+## 第四十六至第四十八阶段
+
+[延后补验与预算限额](verification.md#预算归档)、[下游变更与证据](downstream.md#条款变更清单) · [当期记录](../plans/2026-12-08-embedded-rust-skills.md#第四十六至第四十八阶段)
+
+## 第四十九至第五十一阶段
+
+[镜像一致性和专项日志](verification.md#测试与专项日志)、[条款证据及发布参数](downstream.md#条款变更清单) · [当期记录](../plans/2026-12-08-embedded-rust-skills.md#第四十九至第五十一阶段)
+
+后续修复 `b55ec3a` 隔离 BLE 并行测试中的包池和链路观测，并核对并发日志中的延后补验。保留[该提交的 CI 记录](https://github.com/byx-darwin/moteframe/actions/runs/52291158180/attempts/1)供离线回放。
+
+## 第五十二至第五十四阶段
+
+| 阶段 | 维护内容 |
+| --- | --- |
+| 52 | [设备用例、配置结果和重跑记录](verification.md#合并本地与远端验收) |
+| 53 | [服务双开和连续空闲区复算](verification.md#预算归档) |
+| 54 | [自定义构建配置与依赖覆盖](downstream.md#条款变更清单)、阶段索引回归 |
+
+[当期记录](../plans/2026-12-08-embedded-rust-skills.md#第五十二至第五十四阶段)

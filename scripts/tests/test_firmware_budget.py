@@ -25,11 +25,16 @@ class BudgetTest(unittest.TestCase):
         from unittest.mock import patch
         from devices.scripts.firmware_budget import matrix
 
-        for sizes in [(12, 12), (12, 20, 44, 28, 60)]:
-            images = [dict(load=644, static=n, runtime="bare") for n in sizes]
-            with patch("devices.scripts.firmware_budget.build", side_effect=images):
+        # Off, three singles, three pairs, then all. Independently break
+        # the minimum for each selection without weakening the earlier ones.
+        minimum = (12, 20, 44, 28, 52, 36, 60, 68)
+        for missing in range(1, len(minimum)):
+            images = [dict(load=644, static=n - (i == missing), runtime="bare")
+                      for i, n in enumerate(minimum)]
+            with self.subTest(missing=missing), patch("devices.scripts.firmware_budget.build", side_effect=images) as build:
                 with self.assertRaisesRegex(ValueError, "missing service"):
                     list(matrix(["fr8026d"], None))
+                self.assertEqual(build.call_count, missing+1)
 
     def test_unaccounted_ram_is_rejected(self):
         from devices.scripts.firmware_budget import check_ram_sections

@@ -310,6 +310,55 @@ class MigrationAndRules(unittest.TestCase):
         self.assertIsNone(delta(old, None)[path]["opt-level"]["after"])
         self.assertNotIn("private", str(delta(old, old.replace('"s"', '"/private/value"'))))
 
+    def test_custom_build_profiles(self):
+        path = "devices/firmware/fr8029dp-bringup/Cargo.toml"
+
+        def delta(old, new):
+            with patch.object(delivery, "manifest_at", side_effect=[old, new]):
+                return delivery.review_scope([path], "a", "b")["build_profiles"].get(path, {})
+
+        live = (assurance.ROOT/path).read_text()
+        self.assertEqual(delta(live, live), {})
+        self.assertEqual(delta(live, live.replace('opt-level = "z"', 'opt-level = "s"'))["gatt"]["settings"],
+                         {"opt-level": dict(before="z", after="s")})
+        self.assertEqual(delta(live, live.replace('"abort"', '"unwind"'))["gatt"]["settings"]["panic"]["before"], "abort")
+        only_parent = delta(live, live.replace('opt-level = "s"', 'opt-level = 1'))
+        self.assertEqual(set(only_parent), {"release"})
+        more = live+"""
+[profile.gatt.package."*"]
+debug = "limited"
+[profile.gatt.package.driver]
+overflow-checks = true
+[profile.gatt.build-override]
+codegen-units = 2
+[profile.small]
+inherits = "gatt"
+strip = "symbols"
+"""
+        diff = delta(live, more)
+        self.assertEqual(diff["gatt"]["packages"]["*"]["debug"]["after"], "limited")
+        self.assertTrue(diff["small"]["packages"]["driver"]["overflow-checks"]["after"])
+        self.assertEqual(diff["small"]["build-override"]["codegen-units"]["after"], 2)
+        self.assertEqual(diff["small"]["inherits"]["after"], ["release", "gatt"])
+        self.assertEqual(delta(more, live)["small"]["settings"]["strip"]["after"], None)
+        switch = delta(more, more.replace('inherits = "gatt"', 'inherits = "dev"'))
+        self.assertEqual(switch["small"]["inherits"]["after"], ["dev"])
+        self.assertNotIn("private", str(delta(more, more.replace("limited", "/private/secret")
+                                              .replace("package.driver", 'package."file:///private/pkg"'))))
+        for parent in ("small", "absent"):
+            with self.assertRaises(ValueError):
+                delta(more, more.replace('inherits = "gatt"', f'inherits = "{parent}"'))
+
+    def test_stage_history(self):
+        base = assurance.ROOT/"docs"
+        plan = (base/"plans/2026-12-08-embedded-rust-skills.md").read_text()
+        history = (base/"standards/history.md").read_text()
+        for title in ("第四十六至第四十八阶段", "第四十九至第五十一阶段", "第五十二至第五十四阶段"):
+            self.assertEqual(plan.splitlines().count("## "+title), 1)
+            self.assertEqual(history.splitlines().count("## "+title), 1)
+            self.assertEqual(history.count("2026-12-08-embedded-rust-skills.md#"+title+")"), 1)
+        self.assertIn("b55ec3a", history)
+
     def test_evidence_route_changes(self):
         v = Path("docs/standards/verification.md")
         row = "| `RT-03` | 离线回放、实板验证 | `make power-replay` | 原判据 |"

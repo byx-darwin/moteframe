@@ -73,7 +73,16 @@ class MatrixTests(unittest.TestCase):
     def test_exact_profile_keys(self):
         from scripts.acceptance import MATRIX, verify_group
         self.assertEqual({k: len(v) for k, v in MATRIX.items()},
-                         {"services": 40, "signed": 8, "digest": 16, "dp": 8, "mh": 14})
+                         {"services": 64, "signed": 8, "digest": 16, "dp": 8, "mh": 14})
+        from itertools import combinations
+        from devices.scripts.firmware_budget import PROFILES
+        options = ("resources", "logging", "diagnostics")
+        expected = {item for n in range(4) for item in combinations(options, n)}
+        self.assertCountEqual(PROFILES, expected)
+        for chip in ("fr8026d", "fr8029d", "fr8029dp", "mh1902t"):
+            for runtime in ("bare", "freertos"):
+                actual = [s for c, r, s in MATRIX["services"] if (c, r) == (chip, runtime)]
+                self.assertCountEqual(actual, expected)
         for group, keys in MATRIX.items():
             rows = list(keys)
             verify_group(group, rows)
@@ -90,7 +99,7 @@ class MatrixTests(unittest.TestCase):
             if blob != header:
                 self.assertEqual(blob, bytes(36) + bytes([8]) + bytes(15))
                 raise ValueError("expected ARM ELF32 soft-float executable")
-            return 100, 100, 1, 0, 0, dict(free=1, largest_gap=1)
+            return 100, 100, 1, 0, 0, dict(free=1, largest_gap=1, offsets={})
 
         with (patch.object(profiles, "radio_graph", return_value=["peripheral"]),
               patch.object(profiles, "radio_elf", side_effect=sizes),

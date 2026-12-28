@@ -81,13 +81,17 @@ def job_output(log, doc):
     return rows, lines, group
 
 
-def command_output(output, step, command):
+def command_output(output, step, command, *, ordered=False):
     rows, lines, group = output
     start, = [i for i, line in enumerate(lines) if line == "##[group]Run "+command]
     end = next(i for i in range(start+1, len(lines)) if lines[i].startswith("##[group]Run "))
     body = lines.index("##[endgroup]", start, end) + 1
     if end > group or any(not in_window(stamp, step) for stamp, _, _ in rows[start:end]):
         raise ValueError("mixed step windows")
+    if ordered:
+        times = [action_time(row[0]) for row in rows[start:end]]
+        if any(a > b for a, b in zip(times, times[1:])):
+            raise ValueError("out-of-order device evidence")
     return start, "\n".join(lines[body:end])
 
 
@@ -259,6 +263,113 @@ def action_time(stamp):
     return datetime.fromisoformat(match[1]), (match[2] or "").ljust(9, "0")
 
 
+# Keep the replay contract independent of the live profile runner. The map
+# fixture is a fresh binary in a private temporary directory on every build.
+PROFILE_TESTS = {
+    "short-tests": "--features ble-central-board,ble-gatt-event-driven --test board_radio",
+    "long-tests": "--features ble-central-board,ble-gatt-event-driven,ble-gatt-dle --test board_radio -- --test-threads=8",
+    "heartbeat-tests": "--lib",
+    "ota-tests": "--features ble-gatt-ota --lib",
+    "chip-tests": "--manifest-path ../../Cargo.toml -p fr8026d-chip -p fr802x-common --all-features",
+    "backend-tests": "--manifest-path ../fr8029d-bringup/Cargo.toml --features fr8026d-backend,ble-gatt-probe --test board_radio",
+    "map-tests": None,
+    "product-tests": "--no-default-features --features product-ota --lib",
+    "pack-tests": "--features product-tools --bin fr8026d-pack-manifests",
+    "scheduler": "--features mic1-acquisition --test board_radio --test mic-session",
+    "touch": "--lib --features touchkey-feedback touch_feedback",
+    "m4": "--features m4-peripherals,mic1-acquisition",
+}
+
+
+def reject_orphan_tests(lines):
+    if any(line.lstrip().startswith(("test ", "test_", "running ")) for line in lines):
+        raise ValueError("test output outside its command")
+
+
+def device_group(lines, commands, checks):
+    indexes = [i for i, line in enumerate(lines) if line.startswith(("cargo ", "python3 ", "tclsh "))]
+    if [lines[i] for i in indexes] != list(commands):
+        raise ValueError("missing or reordered group command")
+    reject_orphan_tests(lines[:indexes[0]])
+    for start, end, check in zip(indexes, indexes[1:]+[len(lines)], checks, strict=True):
+        body = "\n".join(lines[start+1:end])
+        if check:
+            verify, *args = check
+            if verify is evidence.rust:
+                ci_cases.inventory(body)
+            # analyze() keeps partial model and fault counts on failures.
+            if lines[start] not in (MODEL_COMMAND, FAULT_COMMAND):
+                verify(body, *args)
+        else:
+            reject_orphan_tests(lines[start+1:end])
+
+
+def profile_group(lines, key, profiles):
+    header = key+" verified "
+    if not lines or not lines[-1].startswith(header):
+        raise ValueError("missing terminal profile result")
+    profiles.verify(key, lines[-1][len(header):].split())
+    links = [key+" "+name for name in profiles.EXPECTED[key]
+             if name in (*profiles.BOTH, *profiles.FOUR, *profiles.PERIPHERALS)]
+    # FR8026D maintenance prints these five standalone labels without a group prefix.
+    if key == "fr26":
+        links.extend(["boot", *("stig-"+variant for variant in profiles.FOUR)])
+    prefixes = tuple(group+" " for group in profiles.EXPECTED) + ("boot ", "stig-")
+    records = [line for line in lines[:-1] if line.startswith(prefixes)]
+    if (len(records) != len(links) or any(not re.fullmatch(rf"{name} [0-9a-f]{{64}}", line)
+                                         for name, line in zip(links, records))):
+        raise ValueError("missing profile link digest")
+    cases = [name for name in profiles.EXPECTED[key] if name in profiles.CASE_NAMES]
+    commands = [i for i, line in enumerate(lines) if line.startswith("+ ")]
+    seen = []
+    reject_orphan_tests(lines[:commands[0]] if commands else lines)
+    for start, stop in zip(commands, commands[1:]+[len(lines)]):
+        command = lines[start]
+        body = "\n".join(lines[start+1:stop])
+        if command.startswith("+ cargo test ") or re.fullmatch(r"\+ /\S+/map-tests", command):
+            if len(seen) >= len(cases):
+                raise ValueError("extra test command")
+            case = cases[len(seen)]
+            flags = PROFILE_TESTS[case]
+            valid = (command == "+ cargo test --locked --offline "+flags if flags is not None
+                     else re.fullmatch(r"\+ /\S+/map-tests", command))
+            if not valid:
+                raise ValueError("wrong profile test flags")
+            ci_cases.inventory(body)
+            profiles.tests(body, tuple(map(len, profiles.CASE_NAMES[case])), case)
+            seen.append(case)
+        else:
+            reject_orphan_tests(lines[start+1:stop])
+    if seen != cases:
+        raise ValueError("missing or misplaced profile test")
+
+
+def device_suites(output, doc, labels, windows):
+    if __package__:
+        from .assurance import DEVICE_GROUPS, JOBS, device_profiles
+    else:
+        from assurance import DEVICE_GROUPS, JOBS, device_profiles
+    _, lines, _ = output
+    steps = {s["name"]: s for s in doc["steps"]}
+    positions = {key: start for key, (start, _, _) in windows.items()}
+    job = JOBS["device-regression"]
+    profiles = device_profiles.EXPECTED
+    markers = [line.split()[0] for line in lines if re.match(r"^\s*(?:"+"|".join(profiles)+r")\s+verified\b", line)]
+    if markers != list(profiles) or PROFILE_TESTS.keys() != device_profiles.CASE_NAMES.keys():
+        raise ValueError("profile inventory mismatch")
+    for key in (*DEVICE_GROUPS, *profiles):
+        start, body = command_output(output, steps[labels[key]], job[key][0], ordered=True)
+        positions[key] = start
+        evidence.reject_failures(body.partition(MODEL_COMMAND)[0] if key == "mh1902t" else body)
+        if key in DEVICE_GROUPS:
+            device_group(body.splitlines(), DEVICE_GROUPS[key][1], evidence.CHECKS[key])
+        else:
+            profile_group(body.splitlines(), key, device_profiles)
+    if sorted(positions, key=positions.get) != [k for k in job if k in positions]:
+        raise ValueError("out-of-order device steps")
+    return f"{len(DEVICE_GROUPS)} device groups, {len(profiles)} profiles, {len(PROFILE_TESTS)} profile test commands"
+
+
 def rust_details(output, doc, labels, windows):
     rows, lines, _ = output
     direct = ci_cases.CASES
@@ -353,7 +464,7 @@ def budget_details(output, doc, labels, windows):
             by_version.setdefault(versions[group][tool], []).append(group)
         if len(by_version) > 1:
             differences[tool] = by_version
-    return dict(schema=1, revision=context[0], run=doc["run_id"], attempt=doc["run_attempt"],
+    return dict(schema=2, revision=context[0], run=doc["run_id"], attempt=doc["run_attempt"],
                 tools=versions, tool_differences=differences, groups=groups)
 
 
@@ -383,6 +494,8 @@ def details(folder, doc, name=None, command=None, *, swift=(), python=None, labe
             stage = "device Rust/OTA"
             windows = device_windows(output[1], output[2])
             note += " · " + rust_details(output, doc, labels, windows)
+            stage = "device suites"
+            note += " · " + device_suites(output, doc, labels, windows)
             stage = "device ELF budgets"
             archive = budget_details(output, doc, labels, windows)
             note += f" · {sum(map(len, archive['groups'].values()))} ELF budgets"

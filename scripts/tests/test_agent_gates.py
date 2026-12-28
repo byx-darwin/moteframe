@@ -38,8 +38,8 @@ class ImageTests(unittest.TestCase):
                      reserved_diagnostics=256, ram=dict(free=32, largest_gap=16), sha256="b"*64, payload_sha256="a"*64)
                 for rt in ("bare", "freertos") for opts in budget.PROFILES]
         report = budget.summary(rows, ["fr8029d"], TOOLS)
-        self.assertEqual(report.count("| 256 |"), 10)
-        self.assertEqual(report.count("b"*64), 10)
+        self.assertEqual(report.count("| 256 |"), 16)
+        self.assertEqual(report.count("b"*64), 16)
         for key in TOOLS:
             self.assertIn(key + " 1.2.3", report)
             with self.assertRaises(ValueError):

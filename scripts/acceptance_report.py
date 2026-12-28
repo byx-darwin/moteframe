@@ -132,7 +132,31 @@ def special_details(folder, doc, wanted, budgets=None):
                               labels=labels, budgets=budgets, python=(labels[py], JOBS[job][py][0], full))
 
 
-def report(folder, revision, source, branch="main", *, budgets=None):
+def attempt_history(run, folders):
+    """Annotate retries with metadata only. Never read a prior job, log or local record."""
+    current = number(run["run_attempt"])
+    earlier = {}
+    for folder in folders:
+        previous = read(folder/"run.json")
+        if not isinstance(previous, dict):
+            raise ValueError("invalid attempt metadata")
+        attempt = number(previous["run_attempt"])
+        if (attempt >= current or attempt in earlier or number(previous["id"]) != run["id"]
+                or any(previous[key] != run[key] for key in ("head_sha", "head_branch", "html_url", "event", "name", "path"))
+                or previous["status"] != "completed" or previous["conclusion"] not in (
+                    "success", "failure", "cancelled", "timed_out", "neutral", "skipped", "action_required", "stale", "startup_failure")):
+            raise ValueError("wrong or duplicate previous attempt")
+        earlier[attempt] = previous
+    if current == 1:
+        return ["- First attempt"]
+    notes = [f"- Retry · previous attempts documented {len(earlier)}/{current-1} · "
+             f"{current-1-len(earlier)} missing · current attempt alone determines acceptance"]
+    notes.extend(f"  - [Attempt {n}]({run['html_url']}/attempts/{n}) · {state(earlier[n])} · metadata only"
+                 for n in sorted(earlier))
+    return notes
+
+
+def report(folder, revision, source, branch="main", *, budgets=None, history=()):
     """Check one attempt only. Partial reruns must not borrow a job from a previous attempt."""
     run = read(folder/"run.json")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./_-]*", branch) or run.get("head_branch") != branch:
@@ -145,6 +169,7 @@ def report(folder, revision, source, branch="main", *, budgets=None):
     lines = [f"## MoteFrame verification · {branch} · {revision}", f"[Run {run_id}, attempt {attempt}]({url}/attempts/{attempt})"]
     passed = run["status"] == "completed" and run["conclusion"] == "success"
     lines.append(f"- Workflow · {state(run)}")
+    lines.extend(attempt_history(run, history))
     local_path = folder/"local.json"
     if local_path.exists():
         record = read(local_path)
@@ -223,15 +248,17 @@ def main():
     parser.add_argument("folder", type=Path, nargs="?")
     parser.add_argument("--branch", default="main", help="required push branch for report (default main)")
     parser.add_argument("--budgets", action="store_true", help="report only: emit verified ELF budget JSON")
+    parser.add_argument("--history", type=Path, action="append", default=[],
+                        help="report only: folder of an earlier run.json for this run (repeatable)")
     args = parser.parse_args()
-    if args.mode == "local" and not args.folder and not args.budgets:
+    if args.mode == "local" and not args.folder and not args.budgets and not args.history:
         return local()
     if args.mode == "report" and args.folder:
         if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT):
             raise ValueError("use a clean candidate checkout")
         candidate = fingerprint()
         budgets = {}
-        text, passed = report(args.folder, *candidate, branch=args.branch, budgets=budgets)
+        text, passed = report(args.folder, *candidate, branch=args.branch, budgets=budgets, history=args.history)
         if candidate != fingerprint():
             raise ValueError("checkout changed during report")
         if args.budgets:

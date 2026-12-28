@@ -29,7 +29,9 @@ def wireless(chip, variants):
 # Deliberately separate from the tables that drive the builds.
 MATRIX = {
     "services": required(("fr8026d", "fr8029d", "fr8029dp", "mh1902t"),
-                         ((), ("resources",), ("logging",), ("diagnostics",), ("resources", "logging", "diagnostics"))),
+                         ((), ("resources",), ("logging",), ("diagnostics",),
+                          ("resources", "logging"), ("resources", "diagnostics"), ("logging", "diagnostics"),
+                          ("resources", "logging", "diagnostics"))),
     "digest": wireless("fr8029d", ("ota", "ota-dle", "peripheral", "dual")),
     "signed": wireless("fr8029d", ("signed-peripheral", "signed-dual")),
     "dp": wireless("fr8029dp", ("peripheral", "dual")),
@@ -50,7 +52,7 @@ def verify_services(rows):
     verify_group("services", [(r["chip"], r["runtime"], tuple(r["services"])) for r in rows])
 
 
-BUDGET_PREFIX = "MoteFrame ELF v1 "
+BUDGET_PREFIX = "MoteFrame ELF v2 "
 BUDGET_METRICS = ("load", "static", "msp", "task_stacks", "reserved_diagnostics", "free", "largest_gap")
 
 
@@ -62,6 +64,7 @@ def budget_row(group, identity, sizes, sha):
     return dict(group=group, chip=chip, runtime=runtime, profile=profile, slot=slots[0] if slots else None,
                 storage="SRAM" if group == "services" and chip in ("fr8026d", "fr8029dp") else "Flash",
                 target="thumbv7m-none-eabi" if chip == "mh1902t" else "thumbv8m.main-none-eabi",
+                ram_offsets=ram["offsets"],
                 bytes=dict(load=load, static=static, msp=msp, task_stacks=tasks, reserved_diagnostics=diagnostics,
                            free=ram["free"], largest_gap=ram["largest_gap"]), elf_sha256=sha)
 
@@ -106,9 +109,9 @@ def check_profile(group, key, pair):
         check_budget(pair, reference, (216 * 1024, 40960 if group == "dp" else 4096), (1024, 128))
 
 
-def check_layout(group, key, metrics):
+def check_layout(group, key, metrics, offsets):
     # Recheck the ledger after export, independent of the Markdown rendering.
-    from devices.scripts.firmware_budget import WINDOWS
+    from devices.scripts.firmware_budget import WINDOWS, region
     chip, runtime, profile = key[:3]
     low, high, limit = WINDOWS[chip]
     if group == "dp":
@@ -137,6 +140,22 @@ def check_layout(group, key, metrics):
             or used + metrics["free"] != high - low):
         raise ValueError("inconsistent reference memory layout")
 
+    # Offsets are relative to this profile's runtime bank. Only top-level
+    # intervals belong here. Nested task stacks already occupy static RAM.
+    names = ["static", "msp"]
+    if d:
+        names.append("reserved_diagnostics")
+        if rtos:
+            names.append("task_stacks")
+    byte_fields(offsets, set(names))
+    if (offsets["static"] + metrics["static"] > offsets["msp"]
+            or d and offsets["reserved_diagnostics"] != offsets["msp"] + msp
+            or d and rtos and not offsets["static"] + metrics["static"] <= offsets["task_stacks"] <= offsets["msp"] - tasks):
+        raise ValueError("inconsistent RAM reservations")
+    actual = region(low, high, [(low + offsets[name], metrics[name]) for name in names])
+    if any(metrics[field] != size for field, size in actual.items()):
+        raise ValueError("free intervals differ from ELF layout")
+
 
 def check_rows(group, rows, *, identities=None):
     # Share this ledger across one export only. Feature labels may differ
@@ -156,20 +175,26 @@ def check_rows(group, rows, *, identities=None):
         keys.append(key)
         metrics = row["bytes"]
         byte_fields(metrics, set(BUDGET_METRICS))
-        sizes = (*[metrics[k] for k in BUDGET_METRICS[:5]], metrics)
+        offsets = row.get("ram_offsets")
+        if not isinstance(offsets, dict):
+            raise ValueError("missing RAM layout")
+        sizes = (*[metrics[k] for k in BUDGET_METRICS[:5]], dict(metrics, offsets=offsets))
         if (not re.fullmatch("[0-9a-f]{64}", row["elf_sha256"]) or not metrics["load"]
                 or not metrics["msp"] or metrics["largest_gap"] > metrics["free"]
                 or bool(metrics["largest_gap"]) != bool(metrics["free"])
                 or row != budget_row(group, key, sizes, row["elf_sha256"])):
             raise ValueError("invalid budget record")
-        identity = (row["chip"], row["target"], row["runtime"], row["storage"], row["slot"],
+        # Service profiles require distinct BOARD/BOOT symbols even when
+        # the size happens to coincide. Other flags may link identically.
+        service = profile if group == "services" else ()
+        identity = (row["chip"], row["target"], row["runtime"], row["storage"], row["slot"], offsets, service,
                     *(metrics[k] for k in BUDGET_METRICS))
         if identities.setdefault(row["elf_sha256"], identity) != identity:
             raise ValueError("one ELF digest has conflicting identities or sizes")
     verify_group(group, keys)
     images = dict(zip(keys, rows))
     for key, row in images.items():
-        check_layout(group, key, row["bytes"])
+        check_layout(group, key, row["bytes"], row["ram_offsets"])
         pair = row["bytes"]["load"], row["bytes"]["static"]
         if group == "services":
             from devices.scripts.firmware_budget import check_service
