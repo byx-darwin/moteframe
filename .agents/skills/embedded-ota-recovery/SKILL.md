@@ -39,6 +39,6 @@ separately. For downstream hardware use the product's installer, OTA-enabled
 image and boot evidence. A successful transport response alone cannot prove
 which slot ran. Follow [restore requirements](../../../AGENTS.md) for authorized trials.
 
-For the [image jobs](../../../docs/standards/README.md#第二十五至第二十七阶段),
+For the [image jobs](../../../docs/standards/verification.md#升级与产品交付),
 require all four OTA group receipts independently of the ELF budgets.
 Keep the two layout runs tied to their respective image sets.

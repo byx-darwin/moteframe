@@ -1,11 +1,12 @@
 """Inspect bounded, privately exported Actions job logs. Do not execute or echo their contents."""
 from datetime import datetime
+import json
 import re
 
 if __package__:
-    from . import device_evidence as evidence
+    from . import device_evidence as evidence, python_cases, acceptance
 else:
-    import device_evidence as evidence
+    import device_evidence as evidence, python_cases, acceptance
 
 
 FAULT_COMMAND = "python3 -B devices/firmware/mh1902t-bringup/check_faults.py -v"
@@ -56,6 +57,20 @@ def job_output(log, doc):
                         "refs/heads/"+doc["head_branch"])
     if not (begin <= marker < stop and lines[marker] == expected and in_window(rows[marker][0], receipt)):
         raise ValueError("missing or mixed job identity")
+    # The step identity follows its environment. Do not accept fields printed
+    # by a command, another step or a different run attempt.
+    if __package__:
+        from .assurance import fields, variable
+    else:
+        from assurance import fields, variable
+    expected = {f"  {variable(key)}: {value}" for key, _, value in fields(doc["name"])}
+    actual = [i for i, line in enumerate(lines) if line.lstrip().startswith("MF_")]
+    env, = [i for i in range(group+1, begin) if lines[i] == "env:"]
+    if (any(not in_window(row[0], receipt) for row in rows[group:marker+1])
+            or len(actual) != len(expected) or {lines[i] for i in actual} != expected
+            or any(not env < i < begin-1 for i in actual)
+            or any(line.startswith("##[error]") for line in lines)):
+        raise ValueError("missing or conflicting execution receipts")
     return rows, lines, group
 
 
@@ -136,24 +151,106 @@ def incomplete(key, body):
     return f"QEMU · incomplete · model faults {passed}/{len(evidence.FAULTS)} · " + ", ".join(counts)
 
 
-def details(folder, doc, name=None, command=None, *, swift=()):
+BUDGET_STEPS = {"signed": "signed", "dp": "psram", "digest": "digest",
+                "mh": "summaries", "services": "summaries"}
+
+
+def budget_windows(lines, receipt):
+    """Identify multi-line command blocks. The first command alone can repeat."""
+    if __package__:
+        from .assurance import commands
+    else:
+        from assurance import commands
+    starts = {"signed": "umask 077", "summaries": 'model="$RUNNER_TEMP/fr80-model/bin/python"',
+              "psram": "set -eo pipefail", "digest": "target=thumbv8m.main-none-eabi"}
+    groups = [i for i, line in enumerate(lines[:receipt+1]) if line.startswith("##[group]Run ")]
+    windows = {}
+    for start, stop in zip(groups, groups[1:]):
+        for key, first in starts.items():
+            if lines[start] != "##[group]Run "+first:
+                continue
+            end = lines.index("##[endgroup]", start+1, stop)
+            block = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines[start+1:end]]
+            expected = commands(key, "")
+            if [line for line in block if line in expected] != expected:
+                continue
+            if key in windows:
+                raise ValueError("duplicate budget command")
+            windows[key] = start, end, stop
+    if windows.keys() != starts.keys():
+        raise ValueError("missing budget command")
+    return windows
+
+
+def budget_details(output, doc, labels):
+    rows, lines, receipt = output
+    context = [doc["head_sha"], str(doc["run_id"]), str(doc["run_attempt"])]
+    groups = {group: [] for group in acceptance.MATRIX}
+    versions, step_tools = {}, {}
+    windows = budget_windows(lines, receipt)
+    for index, line in enumerate(lines):
+        if not line.startswith("MoteFrame ELF "):
+            continue
+        if index >= receipt or not line.startswith(acceptance.BUDGET_PREFIX) or len(line) > 2048:
+            raise ValueError("misplaced or invalid budget")
+        data = json.loads(line[len(acceptance.BUDGET_PREFIX):], object_pairs_hook=acceptance.unique)
+        if (not isinstance(data, dict) or data.keys() != {"context", "tools", "image"}
+                or data["context"] != context):
+            raise ValueError("mixed budget run")
+        image, tools = data["image"], data["tools"]
+        group = image["group"]
+        key = BUDGET_STEPS[group]
+        step, = [s for s in doc["steps"] if s["name"] == labels[key]]
+        start, end, stop = windows[key]
+        if (not end < index < stop or not in_window(rows[start][0], step)
+                or not in_window(rows[index][0], step) or not isinstance(tools, dict)
+                or tools.keys() != {"rustc", "cargo", "clang", "rust-lld"}
+                or not all(re.fullmatch(r"\d+\.\d+\.\d+", v) for v in tools.values())
+                or step_tools.setdefault(key, tools) != tools):
+            raise ValueError("wrong budget step or toolchain")
+        versions[group] = tools
+        groups[group].append(image)
+    for group, images in groups.items():
+        acceptance.check_rows(group, images)
+    return dict(schema=1, revision=context[0], run=doc["run_id"], attempt=doc["run_attempt"],
+                tools=versions, groups=groups)
+
+
+def details(folder, doc, name=None, command=None, *, swift=(), python=None, labels=None, budgets=None):
     key = SPECIAL[doc["name"]]
     path = folder / (doc["name"]+".log")
     try:
         if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 32*1024*1024:
             raise ValueError("missing or oversized job log")
         output = job_output(path.read_text(encoding="utf-8-sig"), doc)
+        fields = sum(line.startswith("  MF_") for line in output[1])
+        note = f" · {fields} receipts"
         if key == "swift":
-            return swift_details(output, doc["steps"], swift)
+            passed, detail = swift_details(output, doc["steps"], swift)
+            return passed, detail + note
+        if python:
+            title, cmd, full = python
+            runner, = [s for s in doc["steps"] if s["name"] == title]
+            _, transcript = command_output(output, runner, cmd)
+            if (runner["status"] != "completed" or runner["conclusion"] != "success" or
+                    sum(line.lstrip().startswith("Python cases:") for line in output[1]) != 1):
+                raise ValueError("invalid Python step")
+            counts = python_cases.summary(transcript.splitlines(), full, ci=True)
+            note += f" · Python {counts['passed']} passed ({counts['required']} required), 0 deferred"
+        if key == "mh1902t":
+            archive = budget_details(output, doc, labels)
+            note += f" · {sum(map(len, archive['groups'].values()))} ELF budgets"
+            if budgets is not None:
+                budgets.update(archive)
         step, = [s for s in doc["steps"] if s["name"] == name]
         if step["conclusion"] == "skipped":
             return False, key+" · skipped"
         _, body = command_output(output, step, command)
-    except (KeyError, ValueError, TypeError, OSError, StopIteration):
+    except (KeyError, ValueError, TypeError, OSError, StopIteration, RecursionError):
         return False, key+" · unverified step or log identity"
     try:
         if step["status"] == "completed" and step["conclusion"] == "success":
-            return True, analyze(key, body)
+            return True, analyze(key, body) + note
     except (ValueError, IndexError):
         pass
     return False, incomplete(key, body)

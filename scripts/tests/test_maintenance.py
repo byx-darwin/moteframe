@@ -192,7 +192,8 @@ class SwiftEvidence(unittest.TestCase):
         for key,(command,_) in list(ar.JOBS[job].items())[1:]:
             log.extend(["##[group]Run "+command, "##[endgroup]"])
             log.extend(assurance.SWIFT_PASS.get(key, "").splitlines())
-        log.extend(["##[group]Run python3 -B scripts/assurance.py receipts "+job, "##[endgroup]",
+        from scripts.tests.test_verification import receipt_lines
+        log.extend(["##[group]Run python3 -B scripts/assurance.py receipts "+job, *receipt_lines(job), "##[endgroup]",
                     ci_details.identity("a"*40,10,2,job,"refs/heads/main")])
         text = "".join(stamp+" "+line+"\n" for line in log)
         with tempfile.TemporaryDirectory() as tmp:
@@ -236,3 +237,96 @@ class SwiftEvidence(unittest.TestCase):
             ok, note = check(text)
             self.assertFalse(ok)
             self.assertIn("4/5", note)
+
+
+class MigrationAndRules(unittest.TestCase):
+    def test_build_edges_and_entry_points(self):
+        name = "devices/firmware/demo/Cargo.toml"
+        old = """[dependencies]
+gen = "1"
+[build-dependencies]
+gen = { features = ["setup"], path = "/private/build" }
+[target.'cfg(unix)'.build-dependencies]
+gen = { workspace = true, default-features = false }
+[[bin]]
+name = "boot"
+required-features = ["log"]
+[[example]]
+name = "boot"
+"""
+        new = old.replace("setup", "port").replace("false", "true").replace("log", "timer")
+        with patch.object(delivery, "manifest_at", side_effect=[old, new]):
+            report = delivery.review_scope([name], "base", "new")
+        edges = report["forwarding"][name]
+        self.assertEqual(set(edges["dependencies"]), {"build-dependencies.gen", "target.cfg(unix).build-dependencies.gen"})
+        self.assertEqual(edges["dependencies"]["build-dependencies.gen"]["before"]["features"], ["setup"])
+        self.assertEqual(report["entries"][name], {"bin.boot": dict(before=["log"], after=["timer"])})
+        self.assertNotIn("/private", json.dumps(report))
+        self.assertEqual(set(edges["default_dependencies"]), set(edges["dependencies"]))
+        for kind in ("test", "bench"):
+            entry = f'[[{kind}]]\nname = "bus"\nrequired-features = ["i2c","spi"]\n'
+            with patch.object(delivery, "manifest_at", side_effect=[entry, entry.replace('"i2c","spi"', '"spi","i2c"')]):
+                self.assertFalse(delivery.review_scope([name], "base", "new")["entries"])
+            with patch.object(delivery, "manifest_at", side_effect=[entry, entry.replace('"i2c",', '')]):
+                self.assertEqual(delivery.review_scope([name], "base", "new")["entries"][name][kind+".bus"]["after"], ["spi"])
+        with patch.object(delivery, "manifest_at", side_effect=[old, None]):
+            removed = delivery.review_scope([name], "base", "new")["entries"][name]
+        self.assertIsNone(removed["example.boot"]["after"])
+        with patch.object(delivery, "manifest_at", side_effect=[None, new]):
+            self.assertEqual(delivery.review_scope([name], "base", "new")["entries"][name]["example.boot"]["after"], [])
+        with patch.object(delivery, "manifest_at", side_effect=[old, old.replace("log", "timer")]):
+            self.assertIn(name, delivery.review_scope([name], "base", "new")["entries"])
+
+    def test_policy_inventory(self):
+        docs = [(p, p.read_text()) for p in (assurance.ROOT/"docs/standards").glob("*.md")]
+        delivery.verify_policies(docs)
+        for bad in ("RT-9 必须", "RT-09 必需", "RT-09 建议", "RT-09", "RT-10 必须"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                delivery.verify_policies([(p, t.replace("RT-09 必须", bad)) for p, t in docs])
+        import re
+        for blank in ("| RT-03 必须 | | |", "| RT-03 必须 | <!-- hidden --> | proof |"):
+            with self.assertRaises(ValueError):
+                delivery.verify_policies([(p, re.sub(r"^\| RT-03 .*", blank, t, flags=re.M)) for p, t in docs])
+        for line in ("##  RT-03 必须", "  - **RT-03 必须** again", "|RT-10 必须|x|y|", "### RT-10 必须"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                delivery.verify_policies(docs + [(Path("demo.md"), line)])
+        for extra in ("RT-09 必须", "RT-10 必须", "RT-010 必须", "RT-1 必须"):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                delivery.verify_policies(docs + [(Path("demo.md"), "**"+extra+"** new")])
+        delivery.verify_policies(docs + [(Path("demo.md"), "~~~\n**RT-10 必须**\n~~~")])
+        delivery.verify_policies(docs + [(Path("demo.md"), "**XX-01 必须** new")],
+                                 delivery.POLICIES | {"XX-01": ("demo.md", "必须")})
+
+    def test_local_outcomes_and_skips(self):
+        from scripts import acceptance_report as ar, python_cases as pc
+        from scripts.tests.test_verification import local_evidence
+        details = local_evidence()
+        self.assertIn("Local Python", ar.local_details(details)[-1])
+        for change in (dict(tools={"bad": "path"}), dict(deferred=["unknown"]), dict(python={}),
+                       dict(python=dict(required=2, passed=1, skipped=[]))):
+            with self.assertRaises(ValueError):
+                ar.local_details(details | change)
+        for required, skipped in ((len(pc.REQUIRED), []), (len(pc.REQUIRED)+2, [pc.SECRET_CASE])):
+            with self.assertRaises(ValueError):
+                ar.local_details(details | dict(python=dict(required=required, passed=90, skipped=skipped, allowed=skipped)))
+        lines = ["Ran 4 tests in 1s", "", "OK (skipped=1)",
+                 f"Python cases: 3 passed, 2 required, 1 deferred {[pc.TCL_CASE]}"]
+        with patch.object(pc, "inventory", return_value=({"a", "b"}, {pc.TCL_CASE})):
+            self.assertEqual(pc.summary(lines, True, ci=False)["skipped"], [pc.TCL_CASE])
+            for invalid in (lines[:-1], lines+lines, lines[:-1]+[lines[-1].replace(pc.TCL_CASE, "x")]):
+                with self.assertRaises(ValueError):
+                    pc.summary(invalid, True, ci=False)
+
+    def test_live_guides_link_to_tasks(self):
+        paths = [*assurance.ROOT.glob(".agents/skills/*/SKILL.md"),
+                 *(assurance.ROOT/"docs/standards").glob("*.md")]
+        for path in paths:
+            self.assertNotIn("README.md#第", path.read_text(), path.name)
+            if path.name == "SKILL.md":
+                self.assertNotIn("standards/README.md#", path.read_text())
+        guides = assurance.ROOT/".agents/skills"
+        for name, target in (("sdk-adapter", "原厂头文件离线核对"), ("architecture", "架构与执行回执"),
+                             ("module-manager", "离线验收入口"), ("verification", "设备配置矩阵"),
+                             ("port-contract", "契约与回放"), ("no-std", "主机工具与电源回放"),
+                             ("ota-recovery", "升级与产品交付")):
+            self.assertIn("standards/verification.md#"+target, (guides/("embedded-"+name)/"SKILL.md").read_text())

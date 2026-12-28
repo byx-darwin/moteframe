@@ -64,7 +64,7 @@ The offline guide gate requires one passing host test from the framework root.
 cargo test --frozen --manifest-path Cargo.toml -p moteframe-core --test faults uncertain_write_blocks_the_next_operation_and_other_chip_selects -- --exact
 ```
 
-Reject transitive alloc and std features. Check mandatory operations outside debug assertions in both profiles. Use [the Miri probe](../../../docs/standards/README.md#第十至第十二阶段) to check the Rust callback separately from the Clang-instrumented C fixture.
+Reject transitive alloc and std features. Check mandatory operations outside debug assertions in both profiles. Use [the Miri probe](../../../docs/standards/verification.md#主机工具与电源回放) to check the Rust callback separately from the Clang-instrumented C fixture.
 
 Use `make assurance` to run the same public API and error checks against
-Debug and Release libraries. Require one success marker per execution. Check real resource leases under native execution and Miri, including uncertainty and reacquisition. See [execution checks](../../../docs/standards/README.md#第十三至第十五阶段).
+Debug and Release libraries. Require one success marker per execution. Check real resource leases under native execution and Miri, including uncertainty and reacquisition. See [execution checks](../../../docs/standards/verification.md#架构与执行回执).

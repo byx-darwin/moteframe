@@ -199,6 +199,62 @@ class Preparation(unittest.TestCase):
         self.assertEqual(groups["defaults"][files[0]], {"before": ["old"], "after": ["new"]})
 
 
+def receipt_lines(job):
+    return ["env:", *(f"  {assurance.variable(key)}: {value}" for key, _, value in assurance.fields(job))]
+
+
+def python_lines(job):
+    from scripts import python_cases
+    full = job == "offline-regression"
+    name = "portable" if full else "python_tests"
+    required = len(python_cases.inventory(full, ci=True)[0])
+    invocation = ['"python3" -B -m scripts.python_cases full'] if full else []
+    return ["##[group]Run "+ar.JOBS[job][name][0], "##[endgroup]", *invocation, "Ran 200 tests in 1.2s", "", "OK",
+            f"Python cases: 200 passed, {required} required, 0 deferred []"]
+
+
+def local_evidence():
+    from scripts import doctor, python_cases
+    return dict(tools=dict.fromkeys(("python", "rustc", "cargo", "clang"), "1.2.3"),
+                deferred=list(doctor.OPTIONAL[2:]),
+                python=dict(passed=100, required=len(python_cases.REQUIRED)+3, skipped=[], allowed=[]))
+
+
+def budget_lines():
+    from scripts import acceptance
+    import hashlib
+    tools = dict.fromkeys(("rustc", "cargo", "clang", "rust-lld"), "1.0.0")
+    for group, keys in acceptance.MATRIX.items():
+        for key in sorted(keys):
+            chip, runtime, variant = key[:3]
+            rtos = runtime == "freertos"
+            d = chip == "fr8029d"
+            extra = 8192*("dual" in variant)+16384*(group == "signed")
+            msp = (1792 if rtos else 22272+extra) if d else (4096 if rtos else 38912) if group == "dp" else 2048
+            stack = (17408 if group == "services" else 22528+extra) if d else 33792 if group == "dp" else 2048
+            diag = 256 if d else 0
+            capacity = 86016 if d else 65536 if chip == "mh1902t" else 47104 if group == "dp" else 12288
+            static = 256 + (stack if not d and rtos else 0)
+            free = capacity - msp - static - diag - (stack if rtos and d else 0)
+            sizes = (512, static, msp, stack if rtos else 0, diag, dict(free=free, largest_gap=512))
+            image = acceptance.budget_row(group, key, sizes, hashlib.sha256(repr(key).encode()).hexdigest())
+            yield acceptance.BUDGET_PREFIX + json.dumps(dict(context=["a"*40, "21", "1"], tools=tools, image=image))
+
+
+def budget_commands():
+    from scripts import acceptance, ci_details
+    for key, start in (("signed", "umask 077"), ("summaries", 'model="$RUNNER_TEMP/fr80-model/bin/python"'),
+                       ("psram", "set -eo pipefail"), ("digest", "target=thumbv8m.main-none-eabi")):
+        yield "##[group]Run "+start
+        for command in assurance.commands(key, ""):
+            yield "\x1b[36;1m"+command+"\x1b[0m"
+        yield "##[endgroup]"
+        for line in budget_lines():
+            row = json.loads(line.removeprefix(acceptance.BUDGET_PREFIX))["image"]
+            if ci_details.BUDGET_STEPS[row["group"]] == key:
+                yield line
+
+
 class Logs(unittest.TestCase):
     def test_evidence(self):
         from scripts import ci_details as cd
@@ -237,7 +293,7 @@ class Logs(unittest.TestCase):
             lines = ["Complete job name: offline-regression", "##[group]Run "+command,
                      "##[endgroup]", cd.MIRI, "##[group]Run next",
                      "##[group]Run python3 -B scripts/assurance.py receipts offline-regression",
-                     "##[endgroup]", cd.identity(revision, 20, 1, "offline-regression", "refs/heads/main")]
+                     *receipt_lines(job["name"]), "##[endgroup]", cd.identity(revision, 20, 1, "offline-regression", "refs/heads/main")]
             text = "".join(stamp+" "+s+"\n" for s in lines)
             def run():
                 return cd.details(folder, job, "callback", command)[0]
@@ -249,7 +305,7 @@ class Logs(unittest.TestCase):
                         text.replace(stamp, "2026-01-01T01:00:02Z"), text.replace(cd.MIRI, ""),
                         text.replace("##[endgroup]", ""), text.replace("refs/heads/", "refs/tags/"),
                         text.replace("receipts offline-regression", "other"),
-                        text.replace("receipts offline-regression\n"+stamp+" ##[endgroup]",
+                        text.replace("receipts offline-regression\n"+stamp+" env:",
                                      "receipts offline-regression\n"+stamp+" ##[group]Run other\n"+stamp+" ##[endgroup]"),
                         text.replace(stamp+" MoteFrame", "1999-01-01T01:00:00Z MoteFrame"),
                         text.replace("MoteFrame evidence", "Post job cleanup.\n"+stamp+" MoteFrame evidence")):
@@ -279,7 +335,7 @@ class Logs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             (folder/"run.json").write_text(json.dumps(run))
-            local = dict(base=revision, source=source, checks=dict.fromkeys(ar.LOCAL, "passed"))
+            local = dict(base=revision, source=source, checks=dict.fromkeys(ar.LOCAL, "passed"), **local_evidence())
             (folder/"local.json").write_text(json.dumps(local))
             for i, name in enumerate(ar.JOBS, 1):
                 steps = [dict(name=s, status="completed", conclusion="success",
@@ -295,6 +351,7 @@ class Logs(unittest.TestCase):
                         lines.extend(["##[group]Run "+command, "##[endgroup]"])
                         lines.extend(assurance.SWIFT_PASS.get(key, "").splitlines())
                 else:
+                    lines.extend(python_lines(name))
                     command = ar.JOBS[name][cd.SPECIAL[name]][0]
                     lines.extend(["##[group]Run "+command, "##[endgroup]"])
                 if cd.SPECIAL[name] == "miri":
@@ -308,14 +365,81 @@ class Logs(unittest.TestCase):
                     lines.append(cd.FAULT_COMMAND)
                     lines.extend(f"{c.split('.')[-1]} ({c}) ... ok" for c in ev.FAULTS)
                     lines.extend([f"Ran {len(ev.FAULTS)} tests in 1s", "OK"])
-                lines.extend(["##[group]Run python3 -B scripts/assurance.py receipts "+name, "##[endgroup]",
+                if name == "device-regression":
+                    lines.extend(budget_commands())
+                lines.extend(["##[group]Run python3 -B scripts/assurance.py receipts "+name, *receipt_lines(name), "##[endgroup]",
                               cd.identity(revision, 21, 1, name, "refs/heads/main"), "Post job cleanup."])
                 (folder/(name+".log")).write_text("".join(stamp+" "+s+"\n" for s in lines))
-            self.assertTrue(ar.report(folder, revision, source)[1])
+            archive = {}
+            text, ok = ar.report(folder, revision, source, budgets=archive)
+            self.assertTrue(ok, text)
+            self.assertIn("QEMU · deferred locally · CI verified", text)
+            self.assertIn("Miri · deferred locally · CI verified", text)
+            self.assertEqual(sum(map(len, archive["groups"].values())), 86)
+            self.assertEqual(archive["revision"], revision)
+            for name in ar.JOBS:
+                path = folder/(name+".log")
+                text = path.read_text()
+                for broken in ("", "  MF_CHECKOUT: failure", "  MF_CHECKOUT: success\\n"+stamp+"   MF_CHECKOUT: success"):
+                    path.write_text(text.replace("  MF_CHECKOUT: success", broken))
+                    self.assertFalse(ar.report(folder, revision, source)[1])
+                if name != "mac-probe-regression":
+                    summary = python_lines(name)[-1]
+                    for old, new in ((summary, ""), (summary, summary+"\n"+stamp+" "+summary),
+                                     ("200 passed", "201 passed"), ("0 deferred", "1 deferred"),
+                                     ("Ran 200", "Ran 201"), ("200 passed", "0 passed"), ("OK", "FAILED")):
+                        path.write_text(text.replace(old, new, 1))
+                        self.assertFalse(ar.report(folder, revision, source)[1])
+                path.write_text(text)
             log = folder/"device-regression.log"
-            log.write_text(log.read_text().replace(" ... ok", " ... skipped", 1))
-            text, passed = ar.report(folder, revision, source)
+            original = log.read_text()
+            first = next(budget_lines())
+            for bad in ("", first+"\n"+stamp+" "+first, first.replace("21", "22", 1),
+                        first.replace(archive["groups"]["services"][0]["elf_sha256"], "0"*63), first.replace('"load": 512', '"load": -1'),
+                        first.replace('"load": 512', '"load": true'), first.replace('"tools":', '"path":"private","tools":')):
+                log.write_text(original.replace(first, bad))
+                text, ok = ar.report(folder, revision, source)
+                self.assertFalse(ok)
+                self.assertNotIn("private", text.replace("private CI logs", ""))
+            for before, after in (("##[group]Run umask 077", "##[group]Run unrelated"),
+                                  ("scripts/profile_budget.py dp", "scripts/profile_budget.py other"),
+                                  ('"group": "mh"', '"group": "mh", "other": true'),
+                                  ('"task_stacks": 0', '"task_stacks": 777'),
+                                  ('"msp": 22272', '"msp": 1'),
+                                  ('"load": 512', '"load": 4294967295')):
+                self.assertIn(before, original)
+                log.write_text(original.replace(before, after, 1))
+                self.assertFalse(ar.report(folder, revision, source)[1])
+            # The time windows overlap deliberately. Only the owning command can emit a budget.
+            rows = archive["groups"]["signed"]
+            a, b = rows[:2]
+            self.assertEqual((a["slot"], b["slot"]), ("a", "b"))
+            other_tools = "\n".join(line.replace("1.0.0", "42.0.0") if '"group": "mh"' in line else line
+                                    for line in original.splitlines())
+            for bad in (original.replace(b["elf_sha256"], a["elf_sha256"]), other_tools,
+                        original.replace('"task_stacks": 33792', '"task_stacks": 0', 1),
+                        original.replace(stamp+" "+first, stamp+" ##[group]Run unrelated\n"+stamp+
+                                         " ##[endgroup]\n"+stamp+" "+first)):
+                self.assertNotEqual(original, bad)
+                log.write_text(bad)
+                self.assertFalse(ar.report(folder, revision, source)[1])
+            offline = folder/"offline-regression.log"
+            source_log = offline.read_text()
+            for change in [source_log.replace("python_cases full", "python_cases reviewed"),
+                           source_log.replace("Ran 200", "FAILED (errors=1)\n"+stamp+" Ran 200"),
+                           source_log.replace("Ran 200", "Ran 1 tests in 2s\n"+stamp+" Ran 200"),
+                           source_log.replace(stamp+" ##[group]Run python3 -B scripts/assurance.py receipts",
+                                              "2025-01-01T01:00:00Z ##[group]Run python3 -B scripts/assurance.py receipts")]:
+                self.assertNotEqual(change, source_log)
+                offline.write_text(change)
+                log.write_text(original)
+                self.assertFalse(ar.report(folder, revision, source)[1])
+            offline.write_text(source_log)
+            log.write_text(original.replace(" ... ok", " ... skipped", 1))
+            failed_export = {}
+            text, passed = ar.report(folder, revision, source, budgets=failed_export)
             self.assertFalse(passed)
+            self.assertEqual(failed_export, {})
             self.assertIn("16/17", text)
             self.assertIn("test_hardfault_is_not_bad_data skipped", text)
             self.assertIn("incomplete or failed · completed/success", text)

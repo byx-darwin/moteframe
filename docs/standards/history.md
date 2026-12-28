@@ -59,3 +59,13 @@
 | 42 | [Mac 日志和汇总](verification.md#合并本地与远端验收)，分离日常指引与阶段记录 |
 
 离线覆盖和限制见[验收记录](../plans/2026-12-08-embedded-rust-skills.md#第四十至第四十二阶段)。
+
+## 第四十三至第四十五阶段
+
+| 阶段 | 维护内容 |
+| --- | --- |
+| 43 | [三项 CI 回执、Python 用例和本地延后项](verification.md#合并本地与远端验收) |
+| 44 | [构建依赖和入口变更](downstream.md#条款变更清单)、[五组预算归档](verification.md#预算归档) |
+| 45 | [编号和等级清单](README.md#修改编号条款)、[日常验收直达链接](verification.md) |
+
+[当期记录](../plans/2026-12-08-embedded-rust-skills.md#第四十三至第四十五阶段)

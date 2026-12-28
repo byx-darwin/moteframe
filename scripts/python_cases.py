@@ -1,6 +1,7 @@
 """Verify actual unittest execution; ordinary additions do not need a new baseline."""
 from collections import Counter
 import os
+import re
 import shutil
 import sys
 import unittest
@@ -32,22 +33,51 @@ REQUIRED = {
     "test_maintenance.SwiftEvidence.test_mac_evidence",
     "test_maintenance.PythonTests.test_required_execution",
     "test_maintenance.PythonTests.test_both_jobs_require_test_receipts",
+    "test_maintenance.MigrationAndRules.test_build_edges_and_entry_points",
+    "test_maintenance.MigrationAndRules.test_policy_inventory",
+    "test_maintenance.MigrationAndRules.test_local_outcomes_and_skips",
+    "test_maintenance.MigrationAndRules.test_live_guides_link_to_tasks",
 }
 SECRET_CASE = "test_secrets.WorktreeScanTests.test_only_public_metadata_in_real_checkouts_is_exempt"
 TCL_CASE = "test_assurance.Assurance.test_nor_tail_must_cover_distinct_states"
 LOCK_CASE = "test_build_cache.CacheTests.test_busy_or_missing_build_lock_skips_profile"
 
 
-def inventory(full):
+def inventory(full, *, ci=None):
     required, allowed = set(REQUIRED), set()
     # CI installs the scan tool in the full job and must exercise the Tcl probe.
-    local = os.environ.get("GITHUB_ACTIONS") != "true"
+    local = os.environ.get("GITHUB_ACTIONS") != "true" if ci is None else not ci
     for case, unavailable in [(TCL_CASE, not shutil.which("tclsh")),
                               (SECRET_CASE, not shutil.which("gitleaks")),
                               (LOCK_CASE, sys.platform == "win32")]:
         if full or case == TCL_CASE:
             (allowed if local and unavailable else required).add(case)
     return required, allowed
+
+
+def summary(lines, full, *, ci):
+    """Cross-check the runner and the mandatory-case summary from one command."""
+    required, allowed = inventory(full, ci=ci)
+    index, = [i for i, line in enumerate(lines) if line.lstrip().startswith("Python cases:")]
+    if full and ci:
+        launches = [i for i, line in enumerate(lines) if "-m scripts.python_cases" in line]
+        if (len(launches) != 1 or launches[0] >= index-3
+                or lines[launches[0]] != '"python3" -B -m scripts.python_cases full'):
+            raise ValueError("full Python invocation changed")
+    outcomes = [i for i, line in enumerate(lines) if re.match(r"^(?:Ran \d+ tests?\b|OK(?:$| \()|FAILED\b)", line.strip())]
+    if outcomes != [index-3, index-1]:
+        raise ValueError("conflicting unittest outcomes")
+    match = re.fullmatch(r"Python cases: ([1-9]\d{0,6}) passed, (\d+) required, (\d+) deferred (.*)", lines[index])
+    if not match or index < 3:
+        raise ValueError("missing Python case counts")
+    passed, mandatory, deferred = map(int, match.groups()[:3])
+    skipped = sorted(case for case in allowed if repr(case) in match[4])
+    ok = "OK" if not deferred else f"OK (skipped={deferred})"
+    if (mandatory != len(required) or passed < mandatory or len(skipped) != deferred
+            or repr(skipped) != match[4] or lines[index-2:index] != ["", ok]
+            or not re.fullmatch(rf"Ran {passed+deferred} tests in \d+(?:\.\d+)?s", lines[index-3])):
+        raise ValueError("Python outcomes disagree")
+    return dict(passed=passed, required=mandatory, skipped=skipped, allowed=sorted(allowed))
 
 
 def name(test):

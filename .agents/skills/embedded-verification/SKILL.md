@@ -41,7 +41,7 @@ as the ELF digest. Follow the [archive rules](../../../AGENTS.md).
 
 Verify the [independent profile inventory](../../../scripts/acceptance.py) before interpreting deltas. Downstream users compare declarations against [product limits](../../../docs/standards/downstream.md#产品资源预算) and separately verify the measured ELF.
 
-Inspect load and run intervals separately. Reject overlapping task stacks. Require both the CI step result and the matching budget output for each image group. See [execution checks](../../../docs/standards/README.md#第十三至第十五阶段).
+Inspect load and run intervals separately. Reject overlapping task stacks. Require both the CI step result and the matching budget output for each image group. See [execution checks](../../../docs/standards/verification.md#架构与执行回执).
 
 For [DS-05](../../../docs/standards/downstream.md#产品镜像证据), compare Rust
 target properties with the supported little-endian ARM32 bare-metal ELF
@@ -49,5 +49,5 @@ layout. Matching labels in the index and budget cannot establish this.
 Match the declared chip family to the ELF architecture, soft-float ABI,
 kernel markers and static stack inventory. Try dropping a task from both
 inputs. Check the exact part, board, dynamic tasks and watermarks separately.
-Use the [profile checks](../../../docs/standards/README.md#第三十一至第三十三阶段)
+Use the [profile checks](../../../docs/standards/verification.md#设备配置矩阵)
 to distinguish target lint, links and model runs.

@@ -55,7 +55,7 @@ class MatrixTests(unittest.TestCase):
         versions = {k: "1.2.3" for k in ("rustc", "cargo", "clang", "rust-lld")}
         with patch.object(sys, "argv", ["profile_budget.py", "signed", "."]), \
                 patch.object(profiles, "toolchain", return_value=versions), \
-                patch.object(profiles, "radio"), patch("scripts.assurance.receipt"), \
+                patch.object(profiles, "radio"), patch.object(profiles, "emit_budgets"), patch("scripts.assurance.receipt"), \
                 redirect_stdout(io.StringIO()) as out:
             profiles.main()
         self.assertIn("rust-lld 1.2.3\n\n| Profile |", out.getvalue())

@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -10,6 +11,7 @@ import sys
 if __package__:
     from .contract_review import label, unique
 else:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from contract_review import label, unique
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,6 +50,95 @@ def verify_services(rows):
     verify_group("services", [(r["chip"], r["runtime"], tuple(r["services"])) for r in rows])
 
 
+BUDGET_PREFIX = "MoteFrame ELF v1 "
+BUDGET_METRICS = ("load", "static", "msp", "task_stacks", "reserved_diagnostics", "free", "largest_gap")
+
+
+def budget_row(group, identity, sizes, sha):
+    chip, runtime, profile, *slots = identity
+    load, static, msp, tasks, diagnostics, ram = sizes
+    if group == "services":
+        profile = list(profile)
+    return dict(group=group, chip=chip, runtime=runtime, profile=profile, slot=slots[0] if slots else None,
+                storage="SRAM" if group == "services" and chip in ("fr8026d", "fr8029dp") else "Flash",
+                target="thumbv7m-none-eabi" if chip == "mh1902t" else "thumbv8m.main-none-eabi",
+                bytes=dict(load=load, static=static, msp=msp, task_stacks=tasks, reserved_diagnostics=diagnostics,
+                           free=ram["free"], largest_gap=ram["largest_gap"]), elf_sha256=sha)
+
+
+def check_layout(group, key, metrics):
+    # Recheck the ledger after export, independent of the Markdown rendering.
+    from devices.scripts.firmware_budget import WINDOWS
+    chip, runtime, profile = key[:3]
+    low, high, limit = WINDOWS[chip]
+    if group == "dp":
+        low, high = 0x20002000, 0x2000d800
+    if len(key) == 4:
+        limit = 216 * 1024
+    elif group == "mh":
+        limit = 9216
+    d, rtos = chip == "fr8029d", runtime == "freertos"
+    if d:
+        extra = 8192 * ("dual" in profile) + 16384 * (group == "signed")
+        msp = 1792 if rtos else 22272 + extra
+        tasks = 17408 if group == "services" else 22528 + extra
+    elif group == "dp":
+        msp, tasks = (4096 if rtos else 38912), 33792
+    else:
+        msp = tasks = 2048
+    used = metrics["static"] + metrics["msp"] + metrics["reserved_diagnostics"]
+    # FR8029D reserves task stacks separately. The other chips include them in BSS.
+    if d:
+        used += metrics["task_stacks"]
+    if (metrics["load"] > limit or metrics["msp"] != msp
+            or metrics["reserved_diagnostics"] != (256 if d else 0)
+            or metrics["task_stacks"] != (tasks if rtos else 0)
+            or not d and metrics["task_stacks"] > metrics["static"]
+            or used + metrics["free"] != high - low):
+        raise ValueError("inconsistent reference memory layout")
+
+
+def check_rows(group, rows):
+    keys = []
+    for row in rows:
+        profile = row["profile"]
+        if group == "services":
+            if not isinstance(profile, (tuple, list)):
+                raise ValueError("invalid service profile")
+            profile = tuple(profile)
+        key = (row["chip"], row["runtime"], profile)
+        if row["slot"] is not None:
+            key += (row["slot"],)
+        keys.append(key)
+        metrics = row["bytes"]
+        byte_fields(metrics, set(BUDGET_METRICS))
+        sizes = (*[metrics[k] for k in BUDGET_METRICS[:5]], metrics)
+        if (not re.fullmatch("[0-9a-f]{64}", row["elf_sha256"]) or not metrics["load"]
+                or not metrics["msp"] or metrics["largest_gap"] > metrics["free"]
+                or row != budget_row(group, key, sizes, row["elf_sha256"])):
+            raise ValueError("invalid budget record")
+    verify_group(group, keys)
+    images = dict(zip(keys, rows))
+    for key, row in images.items():
+        check_layout(group, key, row["bytes"])
+        if len(key) == 4 and key[3] == "b" and images[(*key[:3], "a")]["elf_sha256"] == row["elf_sha256"]:
+            raise ValueError("distinct slot images required")
+
+
+def emit_budgets(group, rows, tools):
+    """Keep Markdown on stdout. Export only the reviewed measurements, never paths or raw images."""
+    check_rows(group, rows)
+    context = None
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        context = [os.environ[name] for name in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")]
+        if (not re.fullmatch("[0-9a-f]{40}", context[0])
+                or any(not re.fullmatch("[1-9][0-9]*", n) for n in context[1:])):
+            raise ValueError("bad budget context")
+    for row in rows:
+        print(BUDGET_PREFIX + json.dumps(dict(context=context, tools=tools, image=row),
+                                        sort_keys=True, separators=(",", ":")), file=sys.stderr)
+
+
 def services(summary):
     # Check the actual JSON output even in Markdown mode. Build only once.
     script = ROOT / "devices/scripts/firmware_budget.py"
@@ -60,9 +151,12 @@ def services(summary):
     else:
         from assurance import receipt
     if summary:
-        sys.path.insert(0, str(ROOT))
         from devices.scripts import firmware_budget
         print(firmware_budget.summary(rows, firmware_budget.BASE, data["tools"]))
+        emit_budgets("services", [
+            budget_row("services", (row["chip"], row["runtime"], row["services"]),
+                       tuple(row[k] for k in (*BUDGET_METRICS[:5], "ram")), row["sha256"])
+            for row in rows], data["tools"])
     else:
         sys.stdout.buffer.write(raw)
     receipt("services")

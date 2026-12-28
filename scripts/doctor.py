@@ -3,6 +3,7 @@ import argparse
 import importlib.metadata
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -74,23 +75,39 @@ def python_module(package, version, module):
         return False
 
 
+def versions():
+    versions = {"python": ".".join(map(str, sys.version_info[:3]))}
+    for tool in ("rustc", "cargo", "clang"):
+        version = output(tool, "--version")
+        match = version and re.search(r"\b\d+\.\d+\.\d+\b", version.splitlines()[0])
+        if not match:
+            raise ValueError("unverified tool version")
+        versions[tool] = match[0]
+    return versions
+
+
+OPTIONAL = ("Unicorn 2.1.4", "RISC-V", "QEMU mps2-an385", f"{NIGHTLY} Miri + rust-src")
+
+
 def extras():
-    yield "Unicorn 2.1.4", python_module("unicorn", "2.1.4", "unicorn")
-    yield "RISC-V", "riscv32imac-unknown-none-elf" in (output("rustup", "target", "list", "--installed") or "").splitlines()
-    yield "QEMU mps2-an385", "mps2-an385" in (output("qemu-system-arm", "-machine", "help") or "")
+    yield OPTIONAL[0], python_module("unicorn", "2.1.4", "unicorn")
+    yield OPTIONAL[1], "riscv32imac-unknown-none-elf" in (output("rustup", "target", "list", "--installed") or "").splitlines()
+    yield OPTIONAL[2], "mps2-an385" in (output("qemu-system-arm", "-machine", "help") or "")
     tools = (output("rustup", "toolchain", "list") or "").splitlines()
     installed = any(t.startswith(NIGHTLY+"-") for t in tools)
     components = (output("rustup", "component", "list", "--installed", "--toolchain", NIGHTLY) or "").splitlines() if installed else []
-    yield f"{NIGHTLY} Miri + rust-src", "rust-src" in components and any(t.startswith("miri-") for t in components)
+    yield OPTIONAL[3], "rust-src" in components and any(t.startswith("miri-") for t in components)
 
 
-def check(strict=False):
+def check(strict=False, *, deferred=None):
     success = True
     for label, present in checks():
         print("OK" if present else "MISSING", label, file=sys.stderr)
         success &= present
     for label, present in extras():
         print("OK" if present else ("MISSING" if strict else "DEFERRED"), label, file=sys.stderr)
+        if not present and deferred is not None:
+            deferred.append(label)
         success &= present or not strict
     return success
 

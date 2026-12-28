@@ -174,10 +174,10 @@ def cargo(*args):
 
 def contracts():
     if __package__:
-        from .delivery import policy_map
+        from .delivery import verify_policies
     else:
-        from delivery import policy_map
-    policy_map((path, path.read_text()) for path in (ROOT / "docs/standards").glob("*.md"))
+        from delivery import verify_policies
+    verify_policies((path, path.read_text()) for path in (ROOT / "docs/standards").glob("*.md"))
     meta = ("metadata", "--format-version", "1", "--no-deps", "--all-features")
     defaults(json.loads(cargo(*meta))["packages"])
     packages = json.loads(cargo(*meta, "--manifest-path", "devices/Cargo.toml"))["packages"]

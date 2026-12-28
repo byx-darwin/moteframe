@@ -13,11 +13,11 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 if __package__:
-    from .acceptance import verify_group
+    from .acceptance import verify_group, budget_row, emit_budgets
     from .delivery import check_image_target, linked_bytes, startup
 else:
     sys.path.insert(0, str(ROOT))
-    from scripts.acceptance import verify_group
+    from scripts.acceptance import verify_group, budget_row, emit_budgets
     from scripts.delivery import check_image_target, linked_bytes, startup
 from scripts.arm_image import check_elf
 from devices.scripts.firmware_budget import check_budget, check_ram_sections, layout, measure, toolchain, tool_summary
@@ -299,7 +299,7 @@ def report(group, identity, flags, blob, sizes, reference, baseline):
     load, static, msp, tasks, diagnostic, ram = sizes
     print(f"| {name} | {load} | {load-baseline[0]:+} | {static} | {static-baseline[1]:+} | "
           f"{msp} | {tasks} | {diagnostic} | {ram['free']} | {ram['largest_gap']} | {hashlib.sha256(blob).hexdigest()} |")
-    return identity
+    return budget_row(group, identity, sizes, hashlib.sha256(blob).hexdigest())
 
 
 def radio(group, folder):
@@ -330,9 +330,9 @@ def radio(group, folder):
                 if slot == "b":
                     diff = [sizes[i] - seen["a", profile][i] for i in range(4)]
                     deltas.append(f"| {runtime}/{profile} | " + " | ".join(f"{v:+}" for v in diff) + " |")
-    verify_group(group, rows)
     print("\n| Slot B minus A | Flash | Static | MSP | Tasks |\n|---|---:|---:|---:|---:|")
     print("\n".join(deltas))
+    return rows
 
 
 def peripheral_graph(active, ports):
@@ -437,7 +437,7 @@ def peripherals(work):
                 base = sizes
             ref = (flash[rtos], (2384 if rtos else 32) + 8*(key == "all"))
             rows.append(report("mh", ("mh1902t", runtime, key), flags, blob, sizes, ref, base))
-    verify_group("mh", rows)
+    return rows
 
 
 def main():
@@ -448,14 +448,16 @@ def main():
     if (args.group == "mh") != (args.folder is None):
         parser.error("provide the matching image directory for radio groups only")
     print("### Reference ELF budgets (bytes, stack reservations only)\n")
-    print(tool_summary(toolchain()), end="\n\n")
+    tools = toolchain()
+    print(tool_summary(tools), end="\n\n")
     print("| Profile | Flash | Δ | Static | Δ | MSP | Tasks | Diagnostics | Free RAM | Largest gap | ELF SHA-256 |")
     print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
     if args.group == "mh":
         with tempfile.TemporaryDirectory(prefix="mf-ports-") as work:
-            peripherals(Path(work))
+            rows = peripherals(Path(work))
     else:
-        radio(args.group, args.folder)
+        rows = radio(args.group, args.folder)
+    emit_budgets(args.group, rows, tools)
     if __package__:
         from .assurance import receipt
     else:

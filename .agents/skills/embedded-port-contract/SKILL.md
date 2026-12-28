@@ -46,11 +46,11 @@ python3 -B scripts/contract_review.py replay scripts/probes/replay-example.json
 ```
 
 Expect two releases and one ignored callback. Removing the first idle event
-must reject release. See [trace rules](../../../docs/standards/README.md#契约与回放).
+must reject release. See [trace rules](../../../docs/standards/verification.md#契约与回放).
 
-For shared power and DMA cancellation run `make power-replay` at the framework root. Follow the [rail trace contract](../../../docs/standards/README.md#第十至第十二阶段).
+For shared power and DMA cancellation run `make power-replay` at the framework root. Follow the [rail trace contract](../../../docs/standards/verification.md#主机工具与电源回放).
 
-Use `make power-replay` for the joint trace. Match each DMA ticket to its terminal result, physical idle and release across cancellation and late callbacks. See [execution checks](../../../docs/standards/README.md#第十三至第十五阶段).
+Use `make power-replay` for the joint trace. Match each DMA ticket to its terminal result, physical idle and release across cancellation and late callbacks. See [execution checks](../../../docs/standards/verification.md#架构与执行回执).
 
 For the joint replay, reject a post after stopping with both slots full.
 Count it once as stopping. Check that only capacity refusals count as

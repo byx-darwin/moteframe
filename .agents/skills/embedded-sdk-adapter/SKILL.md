@@ -52,12 +52,12 @@ python3 -B scripts/contract_review.py sdk scripts/probes/sdk-example.json || rc=
 test "$rc" = 1
 ```
 
-Use [the input rules](../../../docs/standards/README.md#契约与回放) for private
+Use [the input rules](../../../docs/standards/verification.md#契约与回放) for private
 comparisons. Identical declarations alone do not qualify a vendor binary.
 
-Run `make sdk-switch sdk-sanitize` at the framework root for native linkage, layout, callback and stale library checks. Follow the [host prerequisites](../../../docs/standards/README.md#第十至第十二阶段). A synthetic library cannot qualify vendor binaries.
+Run `make sdk-switch sdk-sanitize` at the framework root for native linkage, layout, callback and stale library checks. Follow the [host prerequisites](../../../docs/standards/verification.md#主机工具与电源回放). A synthetic library cannot qualify vendor binaries.
 
-For a reviewed local MH1902T SDK, follow the [private header check](../../../docs/standards/README.md#原厂头文件离线核对).
+For a reviewed local MH1902T SDK, follow the [private header check](../../../docs/standards/verification.md#原厂头文件离线核对).
 Run `make sdk-local` from the framework root with a separately pinned header digest.
 Report missing inputs as unverified. Check UART0, GPIO, timer IRQ9, PWM,
 I²C, SPI, watchdog and ADC against the reviewed register layout. Header

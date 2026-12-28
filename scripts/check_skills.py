@@ -394,12 +394,19 @@ def candidate(root, preview=False):
         routes[name]["example"] = example
     if not REFERENCE["references"].keys() <= approved:
         raise ValueError("upstream mapping references an unapproved guide")
+    if __package__:
+        from .delivery import verify_policies
+    else:
+        from delivery import verify_policies
+    standards = []
     for ref in sorted(ROOT_FILES):
         if ref.startswith("docs/standards/"):
             text = read(root, ref)
             if preview and ref == "docs/standards/README.md" and not (root / LOCK).exists():
                 text = text.replace(f"](../../{LOCK})", "]")
             check_links(root, root / ref, text)
+            standards.append((root / ref, text))
+    verify_policies(standards)
     pin = f"({REFERENCE['repository']}/tree/{REFERENCE['revision']})（{REFERENCE['license']}）"
     if pin not in prose(read(root, "docs/standards/README.md")):
         raise ValueError("standards index has a different upstream revision")

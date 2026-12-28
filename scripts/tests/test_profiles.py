@@ -454,14 +454,18 @@ class ReportTests(unittest.TestCase):
     @patch("scripts.doctor.check", return_value=True)
     def test_make_environment(self, check):
         from scripts import acceptance_report as ar
-        flags = dict(MAKEFLAGS="n", MFLAGS="-n", GNUMAKEFLAGS="-n", MAKEFILES="other.mk")
+        from scripts.tests.test_verification import local_evidence
+        flags = dict(MAKEFLAGS="n", MFLAGS="-n", GNUMAKEFLAGS="-n", MAKEFILES="other.mk", FORCE_COLOR="1")
         with patch.dict(ar.os.environ, flags), patch.object(ar, "fingerprint", return_value=("a","b")), \
-                patch.object(ar.subprocess, "run") as runner, patch("builtins.print"):
+                patch.object(ar.subprocess, "run") as runner, patch("builtins.print"), \
+                patch.object(ar.doctor, "versions", return_value=local_evidence()["tools"]), \
+                patch.object(ar.python_cases, "summary", return_value=local_evidence()["python"]):
             runner.return_value.returncode = 0
             self.assertTrue(ar.local())
             self.assertEqual([c.args[0][-1] for c in runner.call_args_list], list(ar.LOCAL))
             for c in runner.call_args_list:
                 self.assertFalse(flags.keys() & c.kwargs["env"].keys())
+                self.assertEqual(c.kwargs["env"]["PYTHON_COLORS"], "0")
                 self.assertIn("TARGET=thumbv8m.main-none-eabi", c.args[0])
                 self.assertIn(f"PYTHON={ar.sys.executable}", c.args[0])
             runner.return_value.returncode = 1
@@ -476,7 +480,8 @@ class ReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             (folder/"run.json").write_text(json.dumps(run))
-            local = dict(base="c"*40, source=source, checks=dict.fromkeys(ar.LOCAL, "passed"))
+            from scripts.tests.test_verification import local_evidence
+            local = dict(base="c"*40, source=source, checks=dict.fromkeys(ar.LOCAL, "passed"), **local_evidence())
             (folder/"local.json").write_text(json.dumps(local))
             self.assertFalse(ar.report(folder, revision, source)[1])
             for i, name in enumerate(ar.JOBS, 1):

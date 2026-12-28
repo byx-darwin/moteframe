@@ -6,14 +6,15 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 if __package__:
-    from . import ci_details, doctor
+    from . import ci_details, doctor, python_cases
     from .assurance import JOBS, SWIFT_PASS
     from .check_product import ROOT, fingerprint
     from .contract_review import unique
 else:
-    import ci_details, doctor
+    import ci_details, doctor, python_cases
     from assurance import JOBS, SWIFT_PASS
     from check_product import ROOT, fingerprint
     from contract_review import unique
@@ -26,22 +27,66 @@ LIMITS = "Hardware, production SDK qualification and the separate MH1902T P1 rem
 
 def local():
     """Collect results at one source fingerprint. Keep stdout suitable for a private JSON file."""
-    if not doctor.check():
+    deferred = []
+    if not doctor.check(deferred=deferred):
         return False
+    versions = doctor.versions()
     before = fingerprint()
     env = dict(os.environ, FREERTOS_KERNEL_DIR=str(doctor.kernel_path()), CARGO_NET_OFFLINE="true", RUSTUP_NO_UPDATE_CHECK="1")
     for key in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "MAKEFLAGS", "MFLAGS", "MAKEFILES",
                 "GNUMAKEFLAGS", "MAKEOVERRIDES", "MAKELEVEL", "MAKE"):
         env.pop(key, None)
-    results = {}
+    env.pop("FORCE_COLOR", None)
+    env["PYTHON_COLORS"] = "0"
+    results, cases = {}, None
     for task in LOCAL:
-        status = subprocess.run(["make", "-f", "Makefile", f"PYTHON={sys.executable}", "TARGET=thumbv8m.main-none-eabi", task],
-                                cwd=ROOT, env=env, stdout=sys.stderr).returncode
+        command = ["make", "-f", "Makefile", f"PYTHON={sys.executable}", "TARGET=thumbv8m.main-none-eabi", task]
+        if task == "check":
+            with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as log:
+                status = subprocess.run(command, cwd=ROOT, env=env, stdout=sys.stderr, stderr=log).returncode
+                log.seek(0)
+                lines = log.read().splitlines()
+                for line in lines:
+                    print(line, file=sys.stderr)
+                if not status:
+                    try:
+                        cases = python_cases.summary(lines, True, ci=False)
+                    except ValueError:
+                        print("Missing or inconsistent full Python results", file=sys.stderr)
+                        status = 1
+        else:
+            status = subprocess.run(command, cwd=ROOT, env=env, stdout=sys.stderr).returncode
         results[task] = "failed" if status else "passed"
     if before != fingerprint():
         raise ValueError("candidate changed during local checks")
-    print(json.dumps(dict(base=before[0], source=before[1], checks=results, limits=LIMITS)))
+    print(json.dumps(dict(base=before[0], source=before[1], checks=results, tools=versions, python=cases,
+                          deferred=deferred, limits=LIMITS)))
     return all(status == "passed" for status in results.values())
+
+
+def local_details(record):
+    tools, deferred, cases = record["tools"], record["deferred"], record["python"]
+    if (not isinstance(tools, dict) or tools.keys() != {"python", "rustc", "cargo", "clang"}
+            or not all(isinstance(v, str) and re.fullmatch(r"\d+\.\d+\.\d+", v) for v in tools.values())
+            or not isinstance(deferred, list) or deferred != [x for x in doctor.OPTIONAL if x in deferred]):
+        raise ValueError("invalid local environment")
+    notes = ["- Local tools · " + ", ".join(f"{k} {tools[k]}" for k in sorted(tools)),
+             "- Deferred prerequisites · " + (", ".join(deferred) or "none")]
+    if cases is None and record["checks"]["check"] == "failed":
+        return notes + ["- Local Python · unverified"]
+    optional = {python_cases.TCL_CASE, python_cases.LOCK_CASE}
+    if (not isinstance(cases, dict) or cases.keys() != {"passed", "required", "skipped", "allowed"}
+            or type(cases["passed"]) is not int or type(cases["required"]) is not int
+            or not isinstance(cases["allowed"], list)
+            or cases["allowed"] != sorted(optional.intersection(cases["allowed"]))
+            or not isinstance(cases["skipped"], list)
+            or not all(isinstance(v, str) and v in cases["allowed"] for v in cases["skipped"])
+            or sorted(set(cases["skipped"])) != cases["skipped"]
+            or cases["required"] != len(python_cases.inventory(True, ci=True)[0])-len(cases["allowed"])
+            or cases["passed"] < cases["required"]):
+        raise ValueError("invalid local Python results")
+    return notes + [f"- Local Python · {cases['passed']} passed ({cases['required']} required)"
+                    f" · {len(cases['skipped'])} skipped" + "".join(" · "+s for s in cases["skipped"])]
 
 
 def read(path):
@@ -72,7 +117,7 @@ def state(doc):
     return f"{label(doc.get('status'))}/{label(doc.get('conclusion'))}"
 
 
-def special_details(folder, doc, wanted):
+def special_details(folder, doc, wanted, budgets=None):
     job = doc["name"]
     key = ci_details.SPECIAL[job]
     if key == "swift":
@@ -80,10 +125,14 @@ def special_details(folder, doc, wanted):
                     for name, (step, (command, _)) in zip(wanted, JOBS[job].items())
                     if step != "checkout"]
         return ci_details.details(folder, doc, swift=commands)
-    return ci_details.details(folder, doc, wanted[list(JOBS[job]).index(key)], JOBS[job][key][0])
+    full = job == "offline-regression"
+    py = "portable" if full else "python_tests"
+    labels = dict(zip(JOBS[job], wanted))
+    return ci_details.details(folder, doc, labels[key], JOBS[job][key][0],
+                              labels=labels, budgets=budgets, python=(labels[py], JOBS[job][py][0], full))
 
 
-def report(folder, revision, source, branch="main"):
+def report(folder, revision, source, branch="main", *, budgets=None):
     """Check one attempt only. Partial reruns must not borrow a job from a previous attempt."""
     run = read(folder/"run.json")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./_-]*", branch) or run.get("head_branch") != branch:
@@ -105,12 +154,14 @@ def report(folder, revision, source, branch="main"):
         failed = [k for k in LOCAL if record["checks"][k] != "passed"]
         passed &= not failed
         lines.append(f"- Local · base {record['base']} · sources {source} · {len(LOCAL)-len(failed)}/{len(LOCAL)} command exits successful")
+        lines.extend(local_details(record))
         if failed:
             lines.append("- Failed or unverified locally · " + ", ".join(failed))
     else:
         lines.append("- Local · unverified")
         passed = False
-    ids = set()
+    archive = {}
+    ids, verified = set(), set()
     for job in JOBS:
         path = folder/(job+".json")
         if not path.exists():
@@ -133,8 +184,10 @@ def report(folder, revision, source, branch="main"):
               and successes == len(steps) and selected == wanted)
         note = None
         if job in ci_details.SPECIAL:
-            valid, note = special_details(folder, doc, wanted)
+            valid, note = special_details(folder, doc, wanted, archive)
             ok &= valid
+        if ok:
+            verified.add(job)
         passed &= ok
         lines.append(f"- [{job}]({url}/job/{ident}) · {'passed' if ok else 'incomplete or failed'} · "
                      f"{state(doc)} · {successes}/{len(steps)} steps")
@@ -150,8 +203,15 @@ def report(folder, revision, source, branch="main"):
             lines.append(f"  - {len(skipped)} steps skipped in total")
         if selected != [n for n in wanted if n in selected]:
             lines.append("  - Duplicate or reordered required steps")
+    if local_path.exists():
+        for item, job, label in [(doctor.OPTIONAL[2], "device-regression", "QEMU"),
+                                 (doctor.OPTIONAL[3], "offline-regression", "Miri")]:
+            if item in record["deferred"]:
+                lines.append(f"- {label} · deferred locally · CI " + ("verified" if job in verified else "unverified"))
+    if passed and budgets is not None:
+        budgets.update(archive)
     lines.append(f"- Overall · {'passed' if passed else 'incomplete or failed'}")
-    lines.append("- Local counts cover command exits only. Review logs for internal skips. "
+    lines.append("- Local task counts are command exits. Python outcomes are listed separately. "
                  "Specialized counts use matched private CI logs.")
     lines.extend(["", LIMITS])
     return "\n".join(lines), passed
@@ -162,17 +222,24 @@ def main():
     parser.add_argument("mode", choices=["local", "report"])
     parser.add_argument("folder", type=Path, nargs="?")
     parser.add_argument("--branch", default="main", help="required push branch for report (default main)")
+    parser.add_argument("--budgets", action="store_true", help="report only: emit verified ELF budget JSON")
     args = parser.parse_args()
-    if args.mode == "local" and not args.folder:
+    if args.mode == "local" and not args.folder and not args.budgets:
         return local()
     if args.mode == "report" and args.folder:
         if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT):
             raise ValueError("use a clean candidate checkout")
         candidate = fingerprint()
-        text, passed = report(args.folder, *candidate, branch=args.branch)
+        budgets = {}
+        text, passed = report(args.folder, *candidate, branch=args.branch, budgets=budgets)
         if candidate != fingerprint():
             raise ValueError("checkout changed during report")
-        print(text)
+        if args.budgets:
+            if not passed or not budgets:
+                raise ValueError("unverified budget archive")
+            print(json.dumps(budgets, sort_keys=True, indent=2))
+        else:
+            print(text)
         return passed
     parser.error("use local or report DIRECTORY")
 

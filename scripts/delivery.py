@@ -104,11 +104,35 @@ def policies(revision="HEAD"):
     return policy_map(policy_documents(revision))
 
 
+# Reviewed current contract, independent of the text being checked. Keep the
+# historical reader tolerant of revisions with a different policy inventory.
+POLICIES = {
+    key: (source, level)
+    for source, levels in {
+        "downstream.md": {"必须": "DS-01 DS-02 DS-04", "建议": "DS-03", "可选": "DS-05"},
+        "hal-contract.md": {"必须": "HAL-01 HAL-02 HAL-03"},
+        "module-design.md": {"必须": "MOD-01 MOD-03 MOD-04 MOD-06 MOD-07 MOD-08 MOD-09 MOD-10",
+                             "建议": "MOD-02", "可选": "MOD-05"},
+        "runtime-safety.md": {"必须": "RT-01 RT-02 RT-03 RT-04 RT-05 RT-07 RT-08 RT-09", "建议": "RT-06"},
+        "rust-coding.md": {"必须": "RS-01 RS-02 RS-03 RS-05 RS-06 RS-07", "建议": "RS-04"},
+    }.items() for level, keys in levels.items() for key in keys.split()
+}
+
+
+def verify_policies(documents, expected=POLICIES):
+    actual = clause_details(documents, strict=True)
+    changed = {k for k, (source, level, content) in actual.items()
+               if expected.get(k) != (source, level) or not content}
+    changed.update(expected.keys() - actual.keys())
+    if changed:
+        raise ValueError("review clause IDs, locations, levels and content: "+", ".join(sorted(changed)))
+
+
 def policy_map(documents):
     return {key: parts[0] for key, parts in clause_details(documents).items()}
 
 
-def clause_details(documents):
+def clause_details(documents, *, strict=False):
     """Numbered prose through the next clause or heading, excluding fenced examples."""
     if __package__:
         from .check_skills import MASK, markdown
@@ -124,7 +148,14 @@ def clause_details(documents):
             if "`" in re.sub(r"`[^`]*`", "", line):
                 raise ValueError("use single-line inline code in standards")
             match = re.match(r"^(?:## |\| |(?:- )?\*\*)([A-Z]+-\d\d)\b", line)
+            if strict and not match and re.match(
+                    r"^\s*(?:#{1,6}\s+|\|\s*|[-+*]\s+|\d+[.)]\s+)?(?:\*\*)?[A-Za-z]+-\d", line):
+                raise ValueError("malformed policy ID")
             if match:
+                if strict and line.startswith("|"):
+                    cells = line.strip("|").split("|")
+                    if len(cells) < 2 or not all(cell.strip() for cell in cells):
+                        raise ValueError("empty clause table cell")
                 current = match[1]
                 if current in result:
                     raise ValueError("ambiguous policy")
@@ -173,23 +204,31 @@ def manifest_features(text):
         return sorted(values)
 
     if text is None:
-        return None, {}, {}
+        return None, {}, {}, {}
     manifest = tomllib.loads(text)
     features = {name: names(values) for name, values in manifest.get("features", {}).items()}
     tables = [("", manifest), ("workspace.", manifest.get("workspace", {}))]
     tables.extend((f"target.{target}.", table) for target, table in manifest.get("target", {}).items())
     dependencies = {}
     for prefix, table in tables:
-        for name, spec in table.get("dependencies", {}).items():
-            if isinstance(spec, str):
-                spec = {}
-            # Never include registry URLs or local source paths.
-            dependencies[prefix+"dependencies."+name] = {
-                "package": spec.get("package", name), "workspace": spec.get("workspace", False),
-                "optional": spec.get("optional", False), "features": names(spec.get("features", [])),
-                "default-features": spec.get("default-features", None if spec.get("workspace") else True),
-            }
-    return features.get("default", []), features, dependencies
+        for kind in ("dependencies", "build-dependencies"):
+            for name, spec in table.get(kind, {}).items():
+                if isinstance(spec, str):
+                    spec = {}
+                # Never include registry URLs or local source paths.
+                dependencies[prefix+kind+"."+name] = {
+                    "package": spec.get("package", name), "workspace": spec.get("workspace", False),
+                    "optional": spec.get("optional", False), "features": names(spec.get("features", [])),
+                    "default-features": spec.get("default-features", None if spec.get("workspace") else True),
+                }
+    entries = {}
+    for kind in ("bin", "example", "test", "bench"):
+        for item in manifest.get(kind, []):
+            key = kind + "." + item["name"]
+            if key in entries:
+                raise ValueError("duplicate Cargo target")
+            entries[key] = names(item.get("required-features", []))
+    return features.get("default", []), features, dependencies, entries
 
 
 def changed_edges(old, new):
@@ -209,7 +248,7 @@ def default_closure(features):
 
 def default_dependencies(manifest):
     """Local candidates only. A weak dep?/feature does not itself activate dep."""
-    _, features, dependencies = manifest
+    _, features, dependencies, _ = manifest
     enabled = set()
     for key in default_closure(features):
         for edge in features[key]:
@@ -229,7 +268,7 @@ def default_dependencies(manifest):
 def review_scope(files, before, after):
     """Conservative manual review list. A changed source is not necessarily an API break."""
     result = dict(standards=[], tools=[], interface_candidates=[], platform_inputs=[], manifests=[],
-                  defaults={}, forwarding={}, other=[])
+                  defaults={}, forwarding={}, entries={}, other=[])
 
     files = sorted(files)
     for name in files:
@@ -255,6 +294,9 @@ def review_scope(files, before, after):
             old, new = (manifest_features(manifest_at(rev, name)) for rev in (before, after))
             if old[0] != new[0]:
                 result["defaults"][name] = dict(before=old[0], after=new[0])
+            entries = changed_edges(old[3], new[3])
+            if entries:
+                result["entries"][name] = entries
             links = changed_edges(old[1], new[1])
             deps = changed_edges(old[2], new[2])
             if links or deps:

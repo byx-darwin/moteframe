@@ -222,6 +222,7 @@ FR8029DP 的 `psram` 步骤由[工作流检查](../../scripts/assurance.py)独�
 - [回执检查](../../scripts/assurance.py)核对三个作业各自的 HEAD 和 Git 工作区。暂存变化、已跟踪文件变化及未忽略的新文件均阻断。保留忽略目录内的构建输出和验收证据。失败后只检查差异，不自动清理。
 - Mac 日志按步骤核对完整命令序列、时段和回执身份。跨步骤重复、额外命令组和错误标记均阻断。8 项自测各要求唯一匹配的成功输出，5 项编译或类型检查只计编译结果。分列通过、跳过与失败或未验证数。日志缺失、跨尝试、命令替换或缺少成功标记时整体验收失败。
 - 快速反例检查用 `python3 -B -m unittest scripts.tests.test_maintenance`。工作流执行与离线夹具回放单独说明。
+- 汇总按 [CI 清单](../../scripts/assurance.py)复核每个作业的 Require execution receipts 步骤。每个 MF_ 字段必须在该步骤时段及环境区唯一出现，值与预期相同。Python 两组另核对对应命令、单元测试执行数、成功行、通过数、必测数及零延后。全套和专项有重叠，不能相加。
 
 ## 合并本地与远端验收
 
@@ -233,10 +234,22 @@ out=$(mktemp -d target/acceptance.XXXXXXXX)
 python3 -B scripts/acceptance_report.py local > "$out/local.json" 2> "$out/local.log"
 ~~~
 
-本地任务固定为 check、build、external-product、sdk-switch、sdk-sanitize、power-replay、guide-tests、supply-chain、secrets。忽略继承的 Make 预览与覆盖选项，固定目标并沿用通过预检的 Python 解释器。本地汇总计九项命令退出状态，Python 内部执行明细和延后项见本地日志。核对检查前后的提交及非忽略源码摘要。提交前结果只能用于文件集合与内容均未改变的候选。三项 CI 各自生成带链接的执行摘要。推送后在匹配的干净检出中，仅合并 push 触发的运行。PR 的合并检出需另验。将同一次 GitHub Actions 尝试的运行元数据和三个独立作业的 GitHub REST JSON 放到同一私有目录，分别命名为 run.json、offline-regression.json、device-regression.json、mac-probe-regression.json。同时保存同一尝试的三份原始作业日志 offline-regression.log、device-regression.log 和 mac-probe-regression.log，保留 GitHub UTC 时间戳，每份最多 32 MiB。使用已有的可信导出，工具不联网、不获取凭据。
+本地任务固定为 check、build、external-product、sdk-switch、sdk-sanitize、power-replay、guide-tests、supply-chain、secrets。忽略继承的 Make 预览与覆盖选项，固定目标并沿用通过预检的 Python 解释器。本地 JSON 单列九项命令退出状态、Python 全套通过数、必测数、跳过用例、工具版本及延后前置条件。预检可用不代表实际执行。汇总仅在对应 CI 作业和专项明细均通过时标注 Miri 或 QEMU 已由 CI 补验。其他延后项保留本地状态。核对检查前后的提交及非忽略源码摘要。提交前结果只能用于文件集合与内容均未改变的候选。三项 CI 各自生成带链接的执行摘要。推送后在匹配的干净检出中，仅合并 push 触发的运行。PR 的合并检出需另验。将同一次 GitHub Actions 尝试的运行元数据和三个独立作业的 GitHub REST JSON 放到同一私有目录，分别命名为 run.json、offline-regression.json、device-regression.json、mac-probe-regression.json。同时保存同一尝试的三份原始作业日志 offline-regression.log、device-regression.log 和 mac-probe-regression.log，保留 GitHub UTC 时间戳，每份最多 32 MiB。使用已有的可信导出，工具不联网、不获取凭据。
 
 ~~~sh
 python3 -B scripts/acceptance_report.py report "$out" --branch main > "$out/report.md"
 ~~~
 
 检查命令退出码。作业缺失、跳过、失败或缺本地结果时标记未验并返回非零。提交不同、混用重跑批次或源码摘要不同则拒绝合并。部分重跑不能借用旧尝试补齐。摘要不认证导出来源，保留对应 CI 链接及日志。专项明细由三份日志生成。缺失或不匹配时总评不能通过。硬件验收和 MH1902T 独立 P1 不在报告通过范围内。
+
+### 预算归档
+
+[矩阵](../../scripts/acceptance.py)与[镜像检查](../../scripts/profile_budget.py)复用同一批 ELF，在 Markdown 表格之外向标准错误逐行写入带 `MoteFrame ELF v1` 前缀的 JSON。覆盖服务 40 组、MH1902T 外设 14 组、签名 8 组、预置摘要 16 组及 FR8029DP 8 组。本地运行的 context 为 null，另记本地候选及工具环境。CI 记录关联提交、运行和尝试，按实际命令及其输出区间、步骤时段、同一步骤工具版本、独立矩阵和字段格式校验。分槽组同配置的 A、B 摘要必须不同。复核装载上限、运行时栈配置及 RAM 分配与剩余空间之和。缺少新字段的历史导出只可回放，不补写回执。
+
+从上面的同一目录导出已通过汇总的预算。使用新文件，检查退出码。标准输出只含预算 JSON，不含原始日志、路径或镜像。
+
+~~~sh
+python3 -B scripts/acceptance_report.py report "$out" --branch main --budgets > "$out/budgets.json"
+~~~
+
+按组、芯片、运行时、配置和槽位配对，先核对目标、装载区域、工具版本、ELF 摘要和构建来源，再比较 bytes 下的装载量、静态 RAM、MSP、任务栈预留、诊断区、剩余 RAM 及最大间隙。检查器版本仅代表复核环境。SRAM 装载量不计为 Flash，任务栈可能已在静态 RAM 内。静态预留不能证明运行时水位。

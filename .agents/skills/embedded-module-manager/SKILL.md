@@ -55,7 +55,7 @@ cargo test --frozen --manifest-path devices/Cargo.toml -p moteframe-services --n
 ```
 
 Use [the external product check](../../../scripts/check_product.py) for two
-independent builds and startup rollback. Follow [the prerequisites](../../../docs/standards/README.md#离线验收入口).
+independent builds and startup rollback. Follow [the prerequisites](../../../docs/standards/verification.md#离线验收入口).
 Use the JSON budget report to inspect resolved service paths and retained
 BOARD and BOOT bytes. A path to a disabled service is a failure even if link
 optimization removes its code.
