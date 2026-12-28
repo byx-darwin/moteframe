@@ -558,7 +558,7 @@ def receipts(job, args):
 
 # Keep the separate OTA replay and budget receipts. Review the loop domains
 # independently of changes to the shell commands or the guide lock.
-DP_STEP_SHA256 = "ac461fcfa000c2333c1239a33ea6f7997ffa99a0d877582a77d047dbcb255b0e"
+DP_STEP_SHA256 = ci_details.budget_compare.BUILD_STEPS["psram"]
 
 
 def dp_matrix(step):
@@ -653,8 +653,13 @@ def workflow(source):
                 if job == "mac-probe-regression" or key in DEVICE_GROUPS or key in device_profiles.EXPECTED or key in {"python_tests", "secrets"}:
                     if lines != [command] or step.splitlines()[-1] != "        run: " + command:
                         raise ValueError("expected a single standalone command")
-                if key == "psram" and lines[1:4] != [
-                        "|", "set -eo pipefail",
+                if job == "device-regression" and key in ci_details.BUDGET_STEPS.values():
+                    capture = ci_details.budget_compare.invocation(key)
+                    start = lines.index("|")+2
+                    if lines[start:start+1] != [capture] or all_commands.count(capture) != 1:
+                        raise ValueError("missing or misplaced build environment capture")
+                if key == "psram" and lines[1:5] != [
+                        "|", "set -eo pipefail", capture,
                         "cargo test --locked --offline --all-features | python3 -B ../../../scripts/ci_cases.py psram_1"]:
                     raise ValueError("missing DP test evidence")
                 last = -1
@@ -680,6 +685,7 @@ def workflow(source):
                 seen.append(key)
         if seen != list(JOBS[job]):
             raise ValueError("missing, reordered or duplicate gate")
+    ci_details.budget_compare.verify_steps(source)
 
 
 if __name__ == "__main__":

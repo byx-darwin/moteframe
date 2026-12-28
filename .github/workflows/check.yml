@@ -257,6 +257,7 @@ jobs:
           FR29_RELEASE_CLASS: "46523830323944204556422074657374"
         run: |
           umask 077
+          python3 -B ../../../scripts/budget_compare.py capture signed
           lab=$(mktemp -d "$RUNNER_TEMP/fr29-signed.XXXXXXXX")
           openssl ecparam -name prime256v1 -genkey -noout -out "$lab/test.pem"
           openssl ec -in "$lab/test.pem" -pubout -outform DER -out "$lab/public.der"
@@ -308,6 +309,7 @@ jobs:
           FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
         run: |
           model="$RUNNER_TEMP/fr80-model/bin/python"
+          python3 -B scripts/budget_compare.py capture summaries
           make external-product PYTHON="$model"
           make peripheral-summary PYTHON="$model" >> "$GITHUB_STEP_SUMMARY"
           make firmware-summary PYTHON="$model" >> "$GITHUB_STEP_SUMMARY"
@@ -318,6 +320,7 @@ jobs:
           FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
         run: |
           set -eo pipefail
+          python3 -B ../../../scripts/budget_compare.py capture psram
           cargo test --locked --offline --all-features | python3 -B ../../../scripts/ci_cases.py psram_1
           for features in spi-panel-probe spi-panel-probe,freertos psram-display psram-display,freertos; do
             cargo build --locked --offline --release --target thumbv8m.main-none-eabi --lib --features "$features"
@@ -498,6 +501,7 @@ jobs:
           FR29_OTA_DEVICE_ID: "0123456789abcdef"
         run: |
           target=thumbv8m.main-none-eabi
+          python3 -B ../../../scripts/budget_compare.py capture digest
           cargo build --locked --release --target "$target" --bin fr8029d-boot --features boot-supervisor
           images="$RUNNER_TEMP/fr29-ota-ab"
           mkdir -p "$images"

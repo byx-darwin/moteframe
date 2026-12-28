@@ -11,9 +11,11 @@ import re
 import subprocess
 
 if __package__:
+    from . import cargo_changes
     from .arm_image import PLATFORMS, arm_contract, check_elf
     from .contract_review import label, unique
 else:
+    import cargo_changes
     from arm_image import PLATFORMS, arm_contract, check_elf
     from contract_review import label, unique
 
@@ -504,7 +506,7 @@ def review_scope(files, before, after):
     """Conservative manual review list. A changed source is not necessarily an API break."""
     result = dict(standards=[], tools=[], interface_candidates=[], platform_inputs=[], manifests=[],
                   defaults={}, forwarding={}, entries={}, dependency_inputs={}, entry_paths={}, release_profiles={},
-                  build_profiles={}, other=[])
+                  build_profiles={}, build_inputs={}, locked_packages={}, other=[])
 
     files = sorted(files)
     for name in files:
@@ -526,8 +528,16 @@ def review_scope(files, before, after):
             result["platform_inputs"].append(name)
         if path.name in ("Cargo.toml", "Cargo.lock"):
             result["manifests"].append(name)
-        if path.name == "Cargo.toml":
-            old, new = (manifest_features(manifest_at(rev, name)) for rev in (before, after))
+            blobs = [manifest_at(rev, name) for rev in (before, after)]
+            if path.name == "Cargo.lock":
+                delta = cargo_changes.lock_delta(*blobs)
+                if delta:
+                    result["locked_packages"][name] = delta
+                continue
+            build = cargo_changes.build_delta(*blobs)
+            if build:
+                result["build_inputs"][name] = build
+            old, new = map(manifest_features, blobs)
             if old[0] != new[0]:
                 result["defaults"][name] = dict(before=old[0], after=new[0])
             profiles = changed_profiles(old[6], new[6])
@@ -1080,7 +1090,10 @@ if __name__ == "__main__":
     if args.policy_diff:
         if any(inputs) or not all(re.fullmatch("[0-9a-f]{40}", rev) for rev in args.policy_diff):
             parser.error("compare two full commit IDs separately from product admission")
-        compare_policies(*args.policy_diff)
+        try:
+            compare_policies(*args.policy_diff)
+        except (ValueError, KeyError, AttributeError, TypeError, OSError, RecursionError, subprocess.SubprocessError):
+            raise SystemExit("Cannot compare the requested framework inputs. Review the selected revisions.") from None
     elif not any(inputs):
         if __package__:
             from .sdk_probe import sdk_switch

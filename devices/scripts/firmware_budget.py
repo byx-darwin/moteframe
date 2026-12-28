@@ -390,19 +390,22 @@ def matrix(chips, directory):
                 yield dict(row, delta_load=pair[0]-off[0], delta_static=pair[1]-off[1])
 
 
-def version(*args):
-    return subprocess.check_output(args, cwd=ROOT, text=True, timeout=30).strip()
+def version(*args, cwd=ROOT):
+    return subprocess.check_output(args, cwd=cwd, text=True, timeout=30).strip()
 
 
-def toolchain():
-    """Record the environment running the gate, not the producer of a reused ELF."""
-    rust = version("rustc", "-Vv")
+def toolchain(*, cwd=ROOT):
+    """Probe the requested build directory or, by default, the checker environment."""
+    def query(*args):
+        return version(*args, cwd=cwd)
+
+    rust = query("rustc", "-Vv")
     host = re.search(r"^host: ([a-zA-Z0-9_.-]+)$", rust, re.M).group(1)
-    lld = Path(version("rustc", "--print", "sysroot")) / "lib/rustlib" / host / "bin/rust-lld"
+    lld = Path(query("rustc", "--print", "sysroot")) / "lib/rustlib" / host / "bin/rust-lld"
     # Only publish version numbers, never compiler paths or local build URLs.
-    outputs = {"rustc": rust, "cargo": version("cargo", "--version"),
-               "clang": version(os.environ.get("FREERTOS_CLANG", "clang"), "--version"),
-               "rust-lld": version(lld, "-flavor", "gnu", "--version")}
+    outputs = {"rustc": rust, "cargo": query("cargo", "--version"),
+               "clang": query(os.environ.get("FREERTOS_CLANG", "clang"), "--version"),
+               "rust-lld": query(lld, "-flavor", "gnu", "--version")}
     tools = {}
     for key, output in outputs.items():
         match = re.search(r"\b[0-9]+\.[0-9]+\.[0-9]+\b", output.splitlines()[0])

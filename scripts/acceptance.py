@@ -148,10 +148,26 @@ def check_layout(group, key, metrics, offsets):
         if rtos:
             names.append("task_stacks")
     byte_fields(offsets, set(names))
-    if (offsets["static"] + metrics["static"] > offsets["msp"]
-            or d and offsets["reserved_diagnostics"] != offsets["msp"] + msp
-            or d and rtos and not offsets["static"] + metrics["static"] <= offsets["task_stacks"] <= offsets["msp"] - tasks):
-        raise ValueError("inconsistent RAM reservations")
+    # Offsets are fixed by the reference link scripts. A coherent relocation
+    # is still a different layout and requires explicit review.
+    if d:
+        if group == "services":
+            start = 1024 if rtos else 4096
+        elif group == "signed" or profile == "ota-dle":
+            start = 4096 if rtos else 5632
+        else:
+            start = 2560 if rtos else 4096
+        if rtos and offsets["task_stacks"] != start:
+            raise ValueError("wrong task stack anchor")
+        bottom = start + (tasks if rtos else 0)
+        if offsets["reserved_diagnostics"] != bottom + msp:
+            raise ValueError("wrong diagnostic anchor")
+    elif group == "dp":
+        bottom = 40960 if rtos else 8192
+    else:
+        bottom = 63488 if chip == "mh1902t" else 10240
+    if offsets["static"] != 0 or offsets["msp"] != bottom:
+        raise ValueError("wrong static or MSP anchor")
     actual = region(low, high, [(low + offsets[name], metrics[name]) for name in names])
     if any(metrics[field] != size for field, size in actual.items()):
         raise ValueError("free intervals differ from ELF layout")
@@ -194,7 +210,6 @@ def check_rows(group, rows, *, identities=None):
     verify_group(group, keys)
     images = dict(zip(keys, rows))
     for key, row in images.items():
-        check_layout(group, key, row["bytes"], row["ram_offsets"])
         pair = row["bytes"]["load"], row["bytes"]["static"]
         if group == "services":
             from devices.scripts.firmware_budget import check_service
@@ -202,6 +217,7 @@ def check_rows(group, rows, *, identities=None):
             check_service(key[0], key[1] == "freertos", key[2], pair, (off["load"], off["static"]))
         else:
             check_profile(group, key, pair)
+        check_layout(group, key, row["bytes"], row["ram_offsets"])
         if len(key) == 4 and key[3] == "b" and images[(*key[:3], "a")]["elf_sha256"] == row["elf_sha256"]:
             raise ValueError("distinct slot images required")
 

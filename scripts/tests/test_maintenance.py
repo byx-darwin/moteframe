@@ -349,11 +349,85 @@ strip = "symbols"
             with self.assertRaises(ValueError):
                 delta(more, more.replace('inherits = "gatt"', f'inherits = "{parent}"'))
 
+    def test_lock_package_migration(self):
+        def compare(before, after):
+            with patch.object(delivery, "manifest_at", side_effect=(before, after)):
+                return delivery.review_scope(["Cargo.lock"], "a", "b")["locked_packages"].get("Cargo.lock", {})
+
+        def record(version, source="registry+private-a", checksum="a", name="sample"):
+            return (f'[[package]]\nname = "{name}"\nversion = "{version}"\nsource = "{source}"\n'
+                    f'checksum = "{checksum*64}"\n')
+
+        keep = record("1.1.0")
+        a, b = record("0.17.0"), record("0.17.1", checksum="b")
+        result = compare(a+keep, keep+b)
+        self.assertEqual(list(result), ["sample"])
+        row = result["sample"]
+        self.assertEqual(row["before"], [{"source": "registry", "version": "0.17.0"}])
+        self.assertEqual(row["after"], [{"source": "registry", "version": "0.17.1"}])
+        self.assertTrue(row["checksum_changed"])
+        self.assertFalse(row["source_changed"])
+        self.assertEqual(compare(a+keep, keep+a), {})
+        self.assertEqual(compare(None, a)["sample"]["before"], [])
+        self.assertEqual(compare(a, None)["sample"]["after"], [])
+        move = compare(a, a.replace("private-a", "private-b"))
+        self.assertTrue(move["sample"]["source_changed"])
+        self.assertFalse(move["sample"]["checksum_changed"])
+        check = compare(a, record("0.17.0", checksum="b"))
+        self.assertTrue(check["sample"]["checksum_changed"])
+        self.assertNotIn("private", json.dumps(move))
+        self.assertNotIn("a"*64, json.dumps(result))
+        git = compare(a, record("0.17.0", "git+private-c"))
+        self.assertEqual(git["sample"]["after"][0]["source"], "git")
+        x = a + 'dependencies=["foo"]\n'
+        y = record("1.1.0", "registry+private-b", "b") + 'dependencies=["bar"]\n'
+        swapped = x.replace("0.17.0", "1.1.0") + y.replace("1.1.0", "0.17.0")
+        changes = compare(x+y, swapped)["sample"]
+        for key in ("source_changed", "checksum_changed", "dependencies_changed"):
+            self.assertTrue(changes[key])
+        self.assertNotIn("private", json.dumps(changes))
+        moved = x.replace("private-a", "private-b") + y.replace("private-b", "private-a")
+        flags = compare(x+y, moved)["sample"]
+        self.assertTrue(flags["source_changed"])
+        self.assertFalse(flags["checksum_changed"])
+        self.assertFalse(flags["dependencies_changed"])
+        self.assertTrue(compare(a, a+'replace="sample 1.1.0"')["sample"]["dependencies_changed"])
+        for bad in (a+a, "package={}", 'package=""', a+'dependencies="ab"', a+'dependencies=[1]',
+                    a.replace('"'+("a"*64)+'"', 'true'), a+'replace=false'):
+            with self.assertRaises(ValueError):
+                compare(a, bad)
+
+    def test_manifest_build_inputs(self):
+        old = ('[package]\nedition="2021"\nrust-version="1.78"\nbuild="private-a.rs"\n'
+               '[lib]\npath="private-lib.rs"\n[workspace]\nresolver="2"\n'
+               '[patch."private-url"]\nsample={ path="private-dir" }\n')
+        new = old.replace("2021", "2024").replace("1.78", "1.90").replace('resolver="2"', 'resolver="3"').replace("private", "secret")
+        def diff(a, b):
+            with patch.object(delivery, "manifest_at", side_effect=(a, b)):
+                return delivery.review_scope(["Cargo.toml"], "a", "b")["build_inputs"].get("Cargo.toml", {})
+        self.assertEqual(diff(old, old), {})
+        changes = diff(old, new)
+        self.assertEqual(set(changes), {"package.edition", "package.rust-version", "package.build",
+                                        "lib.path", "workspace.resolver", "patch"})
+        self.assertEqual(changes["package.edition"]["after"], "2024")
+        self.assertEqual(changes["workspace.resolver"]["after"], "3")
+        for term in ("private", "secret"):
+            self.assertNotIn(term, json.dumps(changes))
+        self.assertIn("patch", diff(old, old.replace("private-dir", "other-dir")))
+        self.assertIn("package.build", diff(old, old.replace('"private-a.rs"', "false")))
+        self.assertIn("lib.path", diff(None, old))
+        extra = ('[package]\nworkspace="private"\ndefault-run="app"\n[lib]\nedition="2024"\n'
+                 '[[bin]]\nname="app"\ntest=false')
+        self.assertEqual(set(diff(extra, None)), {"package.workspace", "package.default-run", "lib.edition", "bin.app.test"})
+        self.assertNotIn("private", json.dumps(diff(extra, None)))
+        self.assertIn("workspace.package.edition", diff('[workspace.package]\nedition="2024"', None))
+
     def test_stage_history(self):
         base = assurance.ROOT/"docs"
         plan = (base/"plans/2026-12-08-embedded-rust-skills.md").read_text()
         history = (base/"standards/history.md").read_text()
-        for title in ("第四十六至第四十八阶段", "第四十九至第五十一阶段", "第五十二至第五十四阶段"):
+        for title in ("第四十六至第四十八阶段", "第四十九至第五十一阶段", "第五十二至第五十四阶段",
+                      "第五十五至第五十七阶段"):
             self.assertEqual(plan.splitlines().count("## "+title), 1)
             self.assertEqual(history.splitlines().count("## "+title), 1)
             self.assertEqual(history.count("2026-12-08-embedded-rust-skills.md#"+title+")"), 1)

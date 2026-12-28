@@ -97,7 +97,8 @@ ROOT_FILES = {
 }
 SCRIPTS = {
     "scripts/arm_image.py", "scripts/python_cases.py", "scripts/tests/test_maintenance.py",
-    "scripts/ci_cases.py", "scripts/doctor.py", "scripts/ci_details.py", "scripts/tests/test_verification.py",
+    "scripts/ci_cases.py", "scripts/doctor.py", "scripts/ci_details.py", "scripts/profile_replay.py",
+    "scripts/budget_compare.py", "scripts/cargo_changes.py", "scripts/tests/test_verification.py",
     "scripts/device_profiles.py", "scripts/profile_checks.py", "scripts/acceptance_report.py", "scripts/tests/test_profiles.py", "scripts/probes/profile-tests.json",
     "scripts/assurance.py", "scripts/device_evidence.py", "scripts/probes/flash-evidence.tcl", "scripts/tests/test_assurance.py",
     "scripts/probes/joint-example.json", "scripts/probes/consumer.rs",

@@ -4,9 +4,9 @@ import json
 import re
 
 if __package__:
-    from . import device_evidence as evidence, python_cases, acceptance, ci_cases, guide_cases
+    from . import device_evidence as evidence, python_cases, acceptance, ci_cases, guide_cases, profile_replay, budget_compare
 else:
-    import device_evidence as evidence, python_cases, acceptance, ci_cases, guide_cases
+    import device_evidence as evidence, python_cases, acceptance, ci_cases, guide_cases, profile_replay, budget_compare
 
 
 MODEL_COMMAND = "python3 -B devices/firmware/mh1902t-bringup/check.py"
@@ -81,7 +81,7 @@ def job_output(log, doc):
     return rows, lines, group
 
 
-def command_output(output, step, command, *, ordered=False):
+def command_span(output, step, command, *, ordered=False):
     rows, lines, group = output
     start, = [i for i, line in enumerate(lines) if line == "##[group]Run "+command]
     end = next(i for i in range(start+1, len(lines)) if lines[i].startswith("##[group]Run "))
@@ -92,7 +92,12 @@ def command_output(output, step, command, *, ordered=False):
         times = [action_time(row[0]) for row in rows[start:end]]
         if any(a > b for a, b in zip(times, times[1:])):
             raise ValueError("out-of-order device evidence")
-    return start, "\n".join(lines[body:end])
+    return start, body, end
+
+
+def command_output(output, step, command, *, ordered=False):
+    start, body, end = command_span(output, step, command, ordered=ordered)
+    return start, "\n".join(output[1][body:end])
 
 
 def miri_setup(output, steps, title, run_start):
@@ -181,8 +186,7 @@ def incomplete(key, body):
     return f"QEMU · incomplete · model faults {passed}/{len(evidence.FAULTS)} · " + ", ".join(counts)
 
 
-BUDGET_STEPS = {"signed": "signed", "dp": "psram", "digest": "digest",
-                "mh": "summaries", "services": "summaries"}
+BUDGET_STEPS = budget_compare.STEPS
 
 
 def rust_commands(block):
@@ -309,42 +313,104 @@ def profile_group(lines, key, profiles):
     if not lines or not lines[-1].startswith(header):
         raise ValueError("missing terminal profile result")
     profiles.verify(key, lines[-1][len(header):].split())
-    links = [key+" "+name for name in profiles.EXPECTED[key]
-             if name in (*profiles.BOTH, *profiles.FOUR, *profiles.PERIPHERALS)]
-    # FR8026D maintenance prints these five standalone labels without a group prefix.
-    if key == "fr26":
-        links.extend(["boot", *("stig-"+variant for variant in profiles.FOUR)])
-    prefixes = tuple(group+" " for group in profiles.EXPECTED) + ("boot ", "stig-")
-    records = [line for line in lines[:-1] if line.startswith(prefixes)]
-    if (len(records) != len(links) or any(not re.fullmatch(rf"{name} [0-9a-f]{{64}}", line)
-                                         for name, line in zip(links, records))):
-        raise ValueError("missing profile link digest")
-    cases = [name for name in profiles.EXPECTED[key] if name in profiles.CASE_NAMES]
     commands = [i for i, line in enumerate(lines) if line.startswith("+ ")]
-    seen = []
-    reject_orphan_tests(lines[:commands[0]] if commands else lines)
-    for start, stop in zip(commands, commands[1:]+[len(lines)]):
-        command = lines[start]
-        body = "\n".join(lines[start+1:stop])
-        if command.startswith("+ cargo test ") or re.fullmatch(r"\+ /\S+/map-tests", command):
-            if len(seen) >= len(cases):
-                raise ValueError("extra test command")
-            case = cases[len(seen)]
-            flags = PROFILE_TESTS[case]
-            valid = (command == "+ cargo test --locked --offline "+flags if flags is not None
-                     else re.fullmatch(r"\+ /\S+/map-tests", command))
-            if not valid:
-                raise ValueError("wrong profile test flags")
-            ci_cases.inventory(body)
-            profiles.tests(body, tuple(map(len, profiles.CASE_NAMES[case])), case)
-            seen.append(case)
+    first = commands[0] if commands else len(lines)
+    reject_orphan_tests(lines[:first])
+    if profile_replay.records(lines[:first], profiles):
+        raise ValueError("orphan profile record")
+    expected = profile_replay.contract(key, profiles, PROFILE_TESTS)
+    paths = {}
+    for start, stop, (invocation, case, records) in zip(commands, commands[1:]+[len(lines)-1], expected, strict=True):
+        cmd = lines[start][2:]
+        if "{" in cmd or profile_replay.normalize(cmd, paths) != invocation:
+            raise ValueError("wrong profile command or flags")
+        body = lines[start+1:stop]
+        if profile_replay.records(body, profiles) != list(records):
+            raise ValueError("wrong or missing profile evidence")
+        if case:
+            text = "\n".join(body)
+            ci_cases.inventory(text)
+            profiles.tests(text, tuple(map(len, profiles.CASE_NAMES[case])), case)
         else:
-            reject_orphan_tests(lines[start+1:stop])
-    if seen != cases:
-        raise ValueError("missing or misplaced profile test")
+            reject_orphan_tests(body)
 
 
-def device_suites(output, doc, labels, windows):
+def guide_evidence(lines, outside):
+    """Match the names actually printed by guide_cases, independent of suite order."""
+    pairs = guide_cases.coverage()
+    names = [name.rsplit("/", 1)[-1] for group in pairs.values() for name in group]
+    if len(set(names)) != len(names):
+        raise ValueError("ambiguous guide case names")
+    expected = {name+": 1 passed, 0 skipped" for name in names}
+    summary = f"{len(pairs)} guides, {len(names)} offline cases"
+    checked = f"Verified {len(pairs)} embedded guides offline."
+    checker = '"python3" -B scripts/check_skills.py'
+    runner = '"python3" -B scripts/guide_cases.py'
+    markers = [i for i, line in enumerate(lines) if "embedded guides offline" in line
+               or "offline cases" in line or "scripts/guide_cases.py" in line or "scripts/check_skills.py" in line]
+    if (markers != [0, 1, 2, len(lines)-1] or
+            [lines[i] for i in markers] != [checker, checked, runner, summary]):
+        raise ValueError("missing or conflicting guide summary")
+    prefixes = tuple(n+":" for n in names)
+    if any(line.lstrip().startswith(prefixes) or "embedded guides offline" in line or "offline cases" in line
+           or line.strip().endswith(("scripts/guide_cases.py", "scripts/check_skills.py")) for line in outside):
+        raise ValueError("guide result outside guide step")
+    results = [i for i, line in enumerate(lines)
+               if line.lstrip().startswith(prefixes) or re.match(r"^[\w.:]+: \d+ passed,", line.strip())]
+    if (len(results) != len(expected) or results[0] <= markers[2] or
+            {lines[i] for i in results} != expected):
+        raise ValueError("wrong, missing or repeated guide case")
+    evidence.reject_failures("\n".join(lines))
+    return summary
+
+
+def device_runs(workflow):
+    """Read literal run blocks from the repository's restricted Actions layout."""
+    _, body = workflow.split("\n  device-regression:\n")
+    job = re.split(r"(?m)^  [a-z-]+:$", body, maxsplit=1)[0]
+    result = {}
+    for block in re.split(r"(?m)^      - ", job):
+        header, separator, command = block.partition("\n        run: ")
+        if not separator or header.startswith("name: Require execution receipts\n"):
+            continue
+        key, = re.findall(r"(?m)^        id: (.+)$", header)
+        if key in result:
+            raise ValueError("duplicate device run")
+        first, _, rest = command.rstrip().partition("\n")
+        if first == "|":
+            result[key] = [line.removeprefix("          ") for line in rest.splitlines()]
+        else:
+            result[key] = [first]
+    return result
+
+
+def check_header(lines, start, commands):
+    """Compare the actual script, including indentation, before runner metadata."""
+    end = lines.index("##[endgroup]", start+1)
+    actual = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines[start+1:end]]
+    meta = actual[len(commands):]
+    if meta and meta[0].startswith("shell: "):
+        meta = meta[1:]
+    if (not commands or lines[start] != "##[group]Run "+commands[0] or
+            actual[:len(commands)] != commands or (meta and meta[0] != "env:")):
+        raise ValueError("log command differs from workflow")
+    # The reviewed device jobs set compiler flags inline, never via step
+    # metadata. Keep setup-python and other unrelated runner fields valid.
+    seen = set()
+    for line in meta[1:]:
+        field = re.fullmatch(r"  ([^: ]+):.*", line)
+        if not field or field[1] in seen:
+            raise ValueError("invalid or repeated device environment field")
+        name = field[1]
+        seen.add(name)
+        if name in {"RUSTFLAGS", "RUSTUP_TOOLCHAIN", "RUSTC", "RUSTC_WRAPPER",
+                    "RUSTC_WORKSPACE_WRAPPER", "CARGO_ENCODED_RUSTFLAGS", "FREERTOS_CLANG"} or (
+                name.startswith(("CARGO_BUILD_", "CARGO_TARGET_", "CARGO_PROFILE_"))
+                and name != "CARGO_TARGET_DIR"):
+            raise ValueError("unexpected device build override")
+
+
+def device_suites(output, doc, labels, windows, workflow):
     if __package__:
         from .assurance import DEVICE_GROUPS, JOBS, device_profiles
     else:
@@ -357,17 +423,30 @@ def device_suites(output, doc, labels, windows):
     markers = [line.split()[0] for line in lines if re.match(r"^\s*(?:"+"|".join(profiles)+r")\s+verified\b", line)]
     if markers != list(profiles) or PROFILE_TESTS.keys() != device_profiles.CASE_NAMES.keys():
         raise ValueError("profile inventory mismatch")
+    covered = set()
     for key in (*DEVICE_GROUPS, *profiles):
-        start, body = command_output(output, steps[labels[key]], job[key][0], ordered=True)
+        start, begin, end = command_span(output, steps[labels[key]], job[key][0], ordered=True)
         positions[key] = start
-        evidence.reject_failures(body.partition(MODEL_COMMAND)[0] if key == "mh1902t" else body)
+        body = lines[begin:end]
+        evidence.reject_failures("\n".join(body).partition(MODEL_COMMAND)[0] if key == "mh1902t" else "\n".join(body))
         if key in DEVICE_GROUPS:
-            device_group(body.splitlines(), DEVICE_GROUPS[key][1], evidence.CHECKS[key])
+            device_group(body, DEVICE_GROUPS[key][1], evidence.CHECKS[key])
         else:
-            profile_group(body.splitlines(), key, device_profiles)
+            profile_group(body, key, device_profiles)
+            covered.update(range(begin, end))
+    outside = [line for i, line in enumerate(lines) if i not in covered]
+    if profile_replay.records(outside, device_profiles, outside=True):
+        raise ValueError("profile evidence outside profile step")
+    positions["python_tests"], _ = command_output(output, steps[labels["python_tests"]], job["python_tests"][0])
+    start, first, end = command_span(output, steps[labels["guides"]], job["guides"][0], ordered=True)
+    positions["guides"] = start
+    guides = guide_evidence(lines[first:end], lines[:first]+lines[end:])
     if sorted(positions, key=positions.get) != [k for k in job if k in positions]:
         raise ValueError("out-of-order device steps")
-    return f"{len(DEVICE_GROUPS)} device groups, {len(profiles)} profiles, {len(PROFILE_TESTS)} profile test commands"
+    runs = device_runs(workflow)
+    for key, start in positions.items():
+        check_header(lines, start, runs[key])
+    return f"{len(DEVICE_GROUPS)} device groups, {len(profiles)} profiles, {len(PROFILE_TESTS)} profile test commands · {guides}"
 
 
 def rust_details(output, doc, labels, windows):
@@ -427,7 +506,50 @@ def rust_details(output, doc, labels, windows):
             f"{len(pending)} deferrals · OTA {len(replay)}/{len(replay)} distinct replays")
 
 
-def budget_details(output, doc, labels, windows):
+def workflow_at(revision):
+    import subprocess
+    if not re.fullmatch("[0-9a-f]{40}", revision):
+        raise ValueError("bad historical revision")
+    try:
+        return subprocess.check_output(["git", "--no-replace-objects", "show", revision+":.github/workflows/check.yml"],
+                                       cwd=acceptance.ROOT, stderr=subprocess.DEVNULL, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("no workflow for this run") from None
+
+
+def build_records(lines, windows, context, workflow):
+    # The workflow at the run's commit determines the evidence format, never
+    # the presence or absence of rows in a log.
+    prefix = budget_compare.PREFIX
+    markers = [i for i, line in enumerate(lines) if line.lstrip().startswith("MoteFrame producer")]
+    headers = [i for i, line in enumerate(lines) if "scripts/budget_compare.py" in line]
+    if "scripts/budget_compare.py" not in workflow:
+        if markers or headers:
+            raise ValueError("unexpected producer on a legacy workflow")
+        return {}
+    budget_compare.verify_steps(workflow)
+    captures = {}
+    for step in sorted(set(BUDGET_STEPS.values()), key=lambda k: windows[k][0]):
+        start, end, stop = windows[step]
+        header, = [i for i in headers if start < i < end]
+        index, = [i for i in markers if end < i < stop]
+        command = re.sub(r"\x1b\[[0-9;]*m", "", lines[header]).strip()
+        primary = re.sub(r"\x1b\[[0-9;]*m", "", lines[start+1]).strip()
+        if (primary != lines[start].removeprefix("##[group]Run ") or header != start+2
+                or command != budget_compare.invocation(step) or index != end+1
+                or not lines[index].startswith(prefix) or len(lines[index]) > 1024):
+            raise ValueError("wrong build environment capture")
+        record = json.loads(lines[index][len(prefix):], object_pairs_hook=acceptance.unique)
+        if (not isinstance(record, dict) or record.keys() != {"step", "producer", "context"} or record["context"] != context
+                or record["step"] != step):
+            raise ValueError("wrong build identity")
+        captures[step] = budget_compare.producer(record["producer"])
+    if len(captures) != len(headers) or len(headers) != len(markers):
+        raise ValueError("extra build capture")
+    return {group: captures[key] for group, key in BUDGET_STEPS.items()}
+
+
+def budget_details(output, doc, labels, windows, workflow):
     rows, lines, receipt = output
     context = [doc["head_sha"], str(doc["run_id"]), str(doc["run_attempt"])]
     groups = {group: [] for group in acceptance.MATRIX}
@@ -457,15 +579,12 @@ def budget_details(output, doc, labels, windows):
     identities = {}
     for group, images in groups.items():
         acceptance.check_rows(group, images, identities=identities)
-    differences = {}
-    for tool in ("rustc", "cargo", "clang", "rust-lld"):
-        by_version = {}
-        for group in sorted(groups):
-            by_version.setdefault(versions[group][tool], []).append(group)
-        if len(by_version) > 1:
-            differences[tool] = by_version
-    return dict(schema=2, revision=context[0], run=doc["run_id"], attempt=doc["run_attempt"],
-                tools=versions, tool_differences=differences, groups=groups)
+    producers = build_records(lines, windows, context, workflow)
+    result = dict(schema=2, revision=context[0], run=doc["run_id"], attempt=doc["run_attempt"],
+                  tools=versions, tool_differences=budget_compare.differences(versions), groups=groups)
+    if producers:
+        result.update(schema=3, producers=producers)
+    return result
 
 
 def details(folder, doc, name=None, command=None, *, swift=(), python=None, labels=None, budgets=None):
@@ -495,10 +614,15 @@ def details(folder, doc, name=None, command=None, *, swift=(), python=None, labe
             windows = device_windows(output[1], output[2])
             note += " · " + rust_details(output, doc, labels, windows)
             stage = "device suites"
-            note += " · " + device_suites(output, doc, labels, windows)
+            workflow = workflow_at(doc["head_sha"])
+            note += " · " + device_suites(output, doc, labels, windows, workflow)
             stage = "device ELF budgets"
-            archive = budget_details(output, doc, labels, windows)
+            archive = budget_details(output, doc, labels, windows, workflow)
             note += f" · {sum(map(len, archive['groups'].values()))} ELF budgets"
+            if "producers" not in archive:
+                note += " · legacy archive, producer unknown"
+            elif any(v["tools"] != archive["tools"][k] for k, v in archive["producers"].items()):
+                note += " · producer/checker versions differ"
             if archive["tool_differences"]:
                 note += " · groups not directly comparable (different checker versions: " + ", ".join(
                     archive["tool_differences"]) + ")"

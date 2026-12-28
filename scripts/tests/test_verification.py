@@ -209,7 +209,8 @@ def python_lines(job):
     name = "portable" if full else "python_tests"
     required = len(python_cases.inventory(full, ci=True)[0])
     invocation = ['"python3" -B -m scripts.python_cases full'] if full else []
-    return ["##[group]Run "+ar.JOBS[job][name][0], "##[endgroup]", *invocation, "Ran 200 tests in 1.2s", "", "OK",
+    command = ar.JOBS[job][name][0]
+    return ["##[group]Run "+command, command, "##[endgroup]", *invocation, "Ran 200 tests in 1.2s", "", "OK",
             f"Python cases: 200 passed, {required} required, 0 deferred []"]
 
 
@@ -243,13 +244,23 @@ def budget_lines():
             else:
                 static = 256 + (stack if not d and rtos else 0)
             free = capacity - msp - static - diag - (stack if rtos and d else 0)
-            offsets = dict(static=0, msp=capacity-msp-diag-512)
             if d:
-                offsets["reserved_diagnostics"] = offsets["msp"]+msp
+                # Independent fixture offsets (bare MSP, FreeRTOS task area).
+                data_end = {"services": (4096, 1024), "signed": (5632, 4096),
+                            "digest": (5632, 4096) if variant == "ota-dle" else (4096, 2560)}[group][rtos]
+                start = data_end + (stack if rtos else 0)
+            elif group == "dp":
+                start = 40960 if rtos else 8192
+            else:
+                start = capacity - msp
+            offsets = dict(static=0, msp=start)
+            if d:
+                offsets["reserved_diagnostics"] = start+msp
                 if rtos:
-                    offsets["task_stacks"] = offsets["msp"]-stack
+                    offsets["task_stacks"] = start-stack
+            tail = capacity-start-msp-diag
             sizes = (512, static, msp, stack if rtos else 0, diag,
-                     dict(free=free, largest_gap=max(free-512, 512), offsets=offsets))
+                     dict(free=free, largest_gap=max(free-tail, tail), offsets=offsets))
             image = acceptance.budget_row(group, key, sizes, hashlib.sha256(repr(key).encode()).hexdigest())
             yield acceptance.BUDGET_PREFIX + json.dumps(dict(context=["a"*40, "21", "1"], tools=tools, image=image))
 
@@ -264,6 +275,7 @@ def fake_rust(names, ignored=()):
 def device_suite(key):
     from scripts import ci_details, device_profiles
     yield "##[group]Run "+ar.JOBS["device-regression"][key][0]
+    yield ar.JOBS["device-regression"][key][0]
     yield "##[endgroup]"
     if key in assurance.DEVICE_GROUPS:
         for command, check in zip(assurance.DEVICE_GROUPS[key][1], ev.CHECKS[key], strict=True):
@@ -285,43 +297,62 @@ def device_suite(key):
                 yield f"Ran {len(check[1])} tests in 1s"
                 yield "OK"
     else:
-        for case in device_profiles.EXPECTED[key]:
-            if case in device_profiles.CASE_NAMES:
-                flags = ci_details.PROFILE_TESTS[case]
-                yield "+ cargo test --locked --offline "+flags if flags else "+ /tmp/fixture/map-tests"
+        from scripts import profile_replay
+        for command, case, records in profile_replay.contract(key, device_profiles, ci_details.PROFILE_TESTS):
+            yield "+ "+command.format(lab="/tmp/mf-profile-demo", model="/tmp/fr80-model/bin/python",
+                                      python="/usr/bin/python3")
+            if case:
                 for suite in device_profiles.CASE_NAMES[case]:
                     yield from fake_rust(suite)
-        for variant in device_profiles.EXPECTED[key]:
-            if variant.startswith(("bare", "freertos")) and not variant.endswith("clippy"):
-                yield f"{key} {variant} "+("b"*64)
-            elif variant == "boot" or variant.startswith("stig-"):
-                yield variant+" "+("c"*64)
+            for line in records:
+                yield line.format(digest=("c" if line.startswith(("boot ", "stig-")) else "b")*64)
         yield key+" verified "+" ".join(device_profiles.EXPECTED[key])
 
 
 def device_commands():
     from scripts import acceptance, ci_details, guide_cases
     direct = {}
-    for line in (assurance.ROOT/".github/workflows/check.yml").read_text().splitlines():
+    workflow = (assurance.ROOT/".github/workflows/check.yml").read_text()
+    runs = {}
+    for step in workflow.split("  device-regression:\n")[1].split("  mac-probe-regression:\n")[0].split("      - name: "):
+        if "        run: |\n" in step:
+            key = step.split("        id: ")[1].splitlines()[0]
+            runs[key] = [line[10:] for line in step.split("        run: |\n")[1].rstrip().splitlines()]
+    for line in workflow.splitlines():
         if "scripts/ci_cases.py " in line:
             case = line.split()[-1]
             direct.setdefault(case.rsplit("_", 1)[0], []).append((case, line.strip()))
     starts = {"signed": "umask 077", "summaries": 'model="$RUNNER_TEMP/fr80-model/bin/python"',
               "digest": "target=thumbv8m.main-none-eabi"}
     for key in ar.JOBS["device-regression"]:
+        if key == "python_tests":
+            yield from python_lines("device-regression")
+        if key == "guides":
+            yield "##[group]Run make guide-tests"
+            yield from runs[key]
+            yield "##[endgroup]"
+            yield '"python3" -B scripts/check_skills.py'
+            yield "Verified 18 embedded guides offline."
+            yield '"python3" -B scripts/guide_cases.py'
+            for tests in guide_cases.coverage().values():
+                for test in tests:
+                    yield test.rsplit("/", 1)[-1]+": 1 passed, 0 skipped"
+            yield "18 guides, 44 offline cases"
         if key in assurance.DEVICE_GROUPS or key in assurance.device_profiles.EXPECTED:
             yield from device_suite(key)
         if key not in starts and key not in direct:
             continue
         yield "##[group]Run "+starts.get(key, "set -eo pipefail")
-        for case, command in direct.get(key, []):
-            if case == "receivers_2":
-                yield "RUSTFLAGS='--cfg feature=\"ble-gatt-freertos\"' \\"
-            yield command
-        if key in ci_details.BUDGET_STEPS.values():
-            for command in assurance.commands(key, ""):
-                yield "\x1b[36;1m"+command+"\x1b[0m"
+        for command in runs[key]:
+            yield "\x1b[36;1m"+command+"\x1b[0m"
+        yield "shell: /usr/bin/bash -e {0}"
+        yield "env:"
+        yield "  GITHUB_ACTIONS: true"
         yield "##[endgroup]"
+        if key in ci_details.BUDGET_STEPS.values():
+            tools = dict.fromkeys(("rustc", "cargo", "clang", "rust-lld"), "1.0.0")
+            yield ci_details.budget_compare.PREFIX+json.dumps(dict(context=["a"*40, "21", "1"], step=key,
+                                                                 producer=dict(host="x86_64-unknown-linux-gnu", tools=tools)))
         for case, _ in direct.get(key, []):
             deferred = cc.CASES[case][2]
             body = [f"running {1+len(deferred)} tests", f"test fixture_{case} ... ok",
@@ -418,7 +449,7 @@ class Logs(unittest.TestCase):
             ac.check_rows("services", services)
         # Different feature labels can legitimately link the same image.
         a, b = [r for r in families["digest"] if r["runtime"] == "bare" and
-                r["profile"] in ("ota", "ota-dle") and r["slot"] == "a"]
+                r["profile"] in ("ota", "peripheral") and r["slot"] == "a"]
         b["elf_sha256"] = a["elf_sha256"]
         ac.check_rows("digest", families["digest"])
         bad = deepcopy(families["digest"])
@@ -447,6 +478,129 @@ class Logs(unittest.TestCase):
         del bad[0]["ram_offsets"]
         with self.assertRaises(ValueError):
             ac.check_rows("digest", bad)
+
+    def test_profile_contract_against_archived_commands(self):
+        # Independent fingerprints of normalized commands and output labels,
+        # observed on the last V2 run. No runner paths or image hashes.
+        import hashlib
+        from scripts import profile_replay as replay, device_profiles as profiles
+        expected = {
+            "central": "9e7ebe2711b7bbdb4a113447b006834d44285c5f811c9091e5e0469613ec7f95",
+            "fr26": "c28598602e2cb42fc4dac4c8f395d427cf99a73b9ed063345a7dc94237c83802",
+            "mic1": "7d8e5752f1c1863ac67d1ff08e718f22bda4462c9680067d1acd016d2ad8203c",
+            "secure_gatt": "663e27a4afd1cfeb7a18aff03dcf8aead386d6011a5b51725a20166c9c3e231d",
+            "touch": "eb42f5547a855f094bb0dea6dd41d112c3c8e0b4c3d646908c6b54ad755e66a9",
+            "m4": "ede8d39421d1b98f0955f05a463ecbdccb6f674d0ca58272673a6c333c4ea73a",
+        }
+        self.assertEqual(expected.keys(), profiles.EXPECTED.keys())
+        for key, digest in expected.items():
+            paths = {}
+            rows = replay.records(list(device_suite(key))[2:-1], profiles)
+            normalized = "\n".join(replay.normalize(line, paths) for line in rows)
+            self.assertEqual(hashlib.sha256(normalized.encode()).hexdigest(), digest)
+
+    def test_shifted_linker_anchors_with_consistent_free_intervals(self):
+        from scripts import acceptance as ac
+        from devices.scripts.firmware_budget import WINDOWS, region
+        for line in budget_lines():
+            row = json.loads(line[len(ac.BUDGET_PREFIX):])["image"]
+            group, chip, sizes = row["group"], row["chip"], row["bytes"]
+            key = chip, row["runtime"], row["profile"]
+            low, high = WINDOWS[chip][:2] if group != "dp" else (0x20002000, 0x2000d800)
+            for name in ("static", "msp"):
+                offsets = row["ram_offsets"].copy()
+                shift = 2048 if group == "dp" and key[1] == "freertos" else -8
+                if name == "static":
+                    offsets[name] += 4
+                else:
+                    for field in offsets.keys()-{"static"}:
+                        offsets[field] += shift
+                intervals = [(low+start, sizes[k]) for k, start in offsets.items()]
+                moved = sizes | region(low, high, intervals)
+                self.assertEqual(moved["free"], sizes["free"])
+                with self.subTest(key=key, name=name), self.assertRaisesRegex(ValueError, "anchor"):
+                    ac.check_layout(group, key, moved, offsets)
+
+    def test_build_context_probe(self):
+        from scripts import budget_compare as bc
+        import io
+        from contextlib import redirect_stdout
+        checked = (assurance.ROOT/".github/workflows/check.yml").read_text()
+        for step in bc.BUILD_STEPS:
+            invocation = bc.invocation(step)
+            for extra in ("export RUSTUP_TOOLCHAIN=stable", invocation):
+                with self.assertRaises(ValueError):
+                    assurance.workflow(checked.replace(invocation, invocation+"\n          "+extra))
+        with self.assertRaises(ValueError):
+            assurance.workflow(checked.replace("id: summaries", "id: summaries\n        working-directory: devices"))
+        cwd = assurance.ROOT/"devices/firmware/fr8029d-bringup"
+        rust = "rustc 1.100.1\nhost: x86_64-unknown-linux-gnu"
+        env = dict(GITHUB_SHA="a"*40, GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="2")
+        with (patch.dict(os.environ, env), patch.object(Path, "cwd", return_value=cwd),
+              patch.object(subprocess, "check_output", side_effect=[rust, rust, "/tmp/demo", "1.100.1", "20.1.0", "22.1.0"]) as query,
+              redirect_stdout(io.StringIO()) as out):
+            bc.capture("signed")
+            self.assertEqual(len(query.call_args_list), 6)
+            self.assertTrue(all(call.kwargs["cwd"] == cwd for call in query.call_args_list))
+            self.assertNotIn("/tmp", out.getvalue())
+            with self.assertRaises(ValueError):
+                bc.capture("psram")
+
+    def test_budget_comparison(self):
+        from scripts import acceptance as ac, budget_compare as bc
+        from copy import deepcopy
+        groups = {name: [] for name in ac.MATRIX}
+        for line in budget_lines():
+            row = json.loads(line[len(ac.BUDGET_PREFIX):])["image"]
+            groups[row["group"]].append(row)
+        tools = dict.fromkeys(("rustc", "cargo", "rust-lld", "clang"), "1.0.0")
+        a = dict(schema=3, run=21, attempt=1, revision="a"*40, groups=groups, tool_differences={},
+                 tools={k: tools.copy() for k in groups},
+                 producers={k: dict(host="aarch64-apple-darwin", tools=tools.copy()) for k in groups})
+        b = deepcopy(a)
+        b["groups"]["dp"].reverse()
+        self.assertTrue(bc.compare(a, b)["comparable"])
+        self.assertFalse(bc.compare(groups, a)["comparable"])
+        old = dict(a, schema=2)
+        del old["producers"]
+        self.assertFalse(bc.compare(a, old)["comparable"])
+        # Each attempt has one immutable result per configuration, regardless
+        # of row order. A retry may produce a new image on the same revision.
+        for archive in (old, a):
+            conflict = deepcopy(archive)
+            conflict["groups"]["dp"][0]["elf_sha256"] = "e"*64
+            with self.assertRaisesRegex(ValueError, "attempt"):
+                bc.compare(archive, conflict)
+            conflict["attempt"] += 1
+            self.assertEqual(bc.compare(archive, conflict)["changed"], 1)
+        with self.assertRaisesRegex(ValueError, "revision"):
+            bc.compare(a, dict(b, revision="f"*40))
+        b["run"] += 1
+        row = b["groups"]["dp"][0]
+        row["bytes"]["load"] += 1
+        with self.assertRaises(ValueError):
+            bc.compare(a, b)
+        row["elf_sha256"] = "d"*64
+        result = bc.compare(a, b)
+        self.assertEqual(result["count"], 110)
+        self.assertEqual(result["changed"], 1)
+        self.assertEqual(result["deltas"][0]["bytes"]["load"], 1)
+        for field, value in (("host", "x86_64-unknown-linux-gnu"), ("tools", dict(tools, cargo="1.2.1"))):
+            other = deepcopy(b)
+            for g in ("mh", "services"):
+                other["producers"][g][field] = value
+            self.assertFalse(bc.compare(a, other)["comparable"])
+        other = deepcopy(b)
+        other["tools"]["dp"]["clang"] = "1.0.1"
+        with self.assertRaises(ValueError):
+            bc.compare(a, other)
+        other["tool_differences"] = {"clang": {"1.0.0": ["digest", "mh", "services", "signed"], "1.0.1": ["dp"]}}
+        self.assertFalse(bc.compare(a, other)["comparable"])
+        for key in ("tools", "producers", "groups"):
+            bad = deepcopy(b)
+            del bad[key]["dp"]
+            with self.assertRaises(ValueError):
+                bc.compare(a, bad)
 
     def test_archive_rechecks_producer_limits(self):
         from scripts import acceptance as ac
@@ -609,8 +763,57 @@ class Logs(unittest.TestCase):
                     self.assertFalse(passed)
                     self.assertIn("device suites", text)
                     self.assertFalse(export)
+        for extra in ("bounded_and_filtered: 0 passed, 1 skipped", "bounded_and_filtered: 1 passed, 0 skipped",
+                      "rejected: requires a Flash image", "Cortex-M33 model: full failed",
+                      "12 SRAM STIG replays failed", "secure_gatt bare-short "+"c"*64, "+ cargo clippy --offline"):
+            start = original.index(stamp+" ##[group]Run umask 077")
+            path.write_text(original[:start]+stamp+" "+extra+"\n"+original[start:])
+            export = {}
+            self.assertFalse(ar.report(folder, revision, source, budgets=export)[1], extra)
+            self.assertFalse(export)
+        # A matching script does not cancel an environment override.
+        start = original.index(stamp+" ##[group]Run umask 077")
+        insert = original.index(stamp+"   GITHUB_ACTIONS: true", start)
+        for override in ("RUSTFLAGS: -C opt-level=1", "RUSTUP_TOOLCHAIN: nightly",
+                         "CARGO_ENCODED_RUSTFLAGS: -Cpanic=abort",
+                         "CARGO_TARGET_THUMBV8M_MAIN_NONE_EABI_LINKER: other",
+                         "GITHUB_ACTIONS: false", "GITHUB_ACTIONS: true"):
+            path.write_text(original[:insert]+stamp+"   "+override+"\n"+original[insert:])
+            export = {}
+            self.assertFalse(ar.report(folder, revision, source, budgets=export)[1], override)
+            self.assertFalse(export)
+        for cmd in ("make guide-tests", "python3 -B scripts/assurance.py profile central",
+                    '"python3" -B scripts/check_skills.py', "sh build-radio.sh",
+                    'cargo build --locked --release --target "$target"', "make external-product", "cargo test --locked --offline --all-features"):
+            line = next(row for row in original.splitlines(keepends=True) if cmd in row and "##[group]" not in row)
+            for bad in ("", line.replace(cmd, "echo ignored"), line+stamp+" export RUSTFLAGS=wrong\n"):
+                path.write_text(original.replace(line, bad, 1))
+                export = {}
+                self.assertFalse(ar.report(folder, revision, source, budgets=export)[1], cmd)
+                self.assertFalse(export)
+        first = original.index(stamp+" ##[group]Run python3 -B -m scripts.python_cases reviewed")
+        second = original.index(stamp+" ##[group]Run make guide-tests")
+        end = original.index(stamp+" ##[group]Run python3 -B scripts/assurance.py receipts")
+        path.write_text(original[:first]+original[second:end]+original[first:second]+original[end:])
+        self.assertFalse(ar.report(folder, revision, source)[1])
         first_count = len(ev.CHECKS["roles"][0][1])
         for pattern, replacement in (
+            ('"step": "signed"', '"step": "digest"'),
+            ("MoteFrame producer v1 ", "missing producer "),
+            ("MoteFrame producer v1 ", "MoteFrame producer v1 []"+chr(10)+stamp+" "),
+            ("python3 -B ../../../scripts/budget_compare.py capture signed",
+             "cargo build"+chr(10)+stamp+" python3 -B ../../../scripts/budget_compare.py capture signed"),
+            ("budget_compare.py capture signed", "budget_compare.py capture digest"),
+            ("18 guides, 44 offline cases", "18 guides, 43 offline cases"),
+            ("bounded_and_filtered: 1 passed, 0 skipped", ""),
+            ("bounded_and_filtered: 1 passed, 0 skipped", "bounded_and_filtered: 0 passed, 1 skipped"),
+            ("bounded_and_filtered: 1 passed, 0 skipped", "permission_conflict_and_uncertain_release: 1 passed, 0 skipped"),
+            ("rejected: requires a Flash image", "accepted: requires a Flash image"),
+            ("rejected: requires FreeRTOS Flash with short BLE packets", ""),
+            ("Cortex-M33 model: heartbeat passed", "Cortex-M33 model: heartbeat failed"),
+            ("12 SRAM STIG replays passed", "12 SRAM STIG replays failed"),
+            ("wearable-secure-probe,ble-gatt-dle --message-format", "wearable-secure-probe --message-format"),
+            ("/tmp/mf-profile-demo/b.bin", "/tmp/mf-profile-other/b.bin"),
             (long_cmd, "--test board_radio"),
             (dle, dle+"\n"+stamp+" "+dle[:-2]+"ignored"),
             (f"running {first_count} tests", f"running {first_count+1} tests"),
@@ -636,6 +839,10 @@ class Logs(unittest.TestCase):
     def test_full_report_and_fault_skip(self):
         from scripts import ci_details as cd
         revision, source = "a"*40, "b"*64
+        checked = (assurance.ROOT/".github/workflows/check.yml").read_text()
+        workflow = patch.object(cd, "workflow_at", return_value=checked)
+        workflow.start()
+        self.addCleanup(workflow.stop)
         url = ar.ACTIONS+"21"
         run = dict(id=21, run_attempt=1, event="push", head_branch="main", head_sha=revision,
                    name="portable-check", path=".github/workflows/check.yml", html_url=url,
@@ -660,8 +867,8 @@ class Logs(unittest.TestCase):
                         lines.extend(["##[group]Run "+command, "##[endgroup]"])
                         lines.extend(assurance.SWIFT_PASS.get(key, "").splitlines())
                 else:
-                    lines.extend(python_lines(name))
                     if cd.SPECIAL[name] == "miri":
+                        lines.extend(python_lines(name))
                         lines.extend(["##[group]Run "+cd.MIRI_INSTALL, cd.MIRI_INSTALL, cd.MIRI_SETUP, "##[endgroup]"])
                         command = ar.JOBS[name]["miri"][0]
                         lines.extend(["##[group]Run "+command, "##[endgroup]", cd.MIRI])
@@ -677,7 +884,13 @@ class Logs(unittest.TestCase):
             self.assertIn("Miri · deferred locally · CI verified", text)
             self.assertEqual(sum(map(len, archive["groups"].values())), 110)
             self.assertEqual(archive["revision"], revision)
+            self.assertEqual(archive["schema"], 3)
+            self.assertEqual(archive["producers"].keys(), archive["groups"].keys())
             self.assertEqual(archive["tool_differences"], {})
+            with patch.object(cd, "workflow_at", return_value=checked.replace("scripts/budget_compare.py", "legacy.py")):
+                export = {}
+                self.assertFalse(ar.report(folder, revision, source, budgets=export)[1])
+                self.assertFalse(export)
             self.check_device_suites(folder, revision, source, stamp)
             self.check_ota_interleaving(folder, revision, source, stamp, archive)
             device_log = folder/"device-regression.log"
