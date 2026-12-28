@@ -340,13 +340,16 @@ def verify_lock(root, expected):
 
 
 RESOURCES = (
-    ".github/workflows/check.yml", "Makefile", "devices/crates/moteframe-services/src/resources.rs",
+    ".github/workflows/check.yml", ".gitleaks.toml", "Makefile", "devices/crates/moteframe-services/src/resources.rs",
     "devices/runtimes/freertos/verify.rs", "devices/scripts/ble_ota.swift",
     "devices/firmware/fr8026d-bringup/build.rs", "devices/firmware/fr8029d-bringup/build.rs",
     "devices/firmware/fr8029dp-bringup/build.rs", "devices/firmware/fr8029dp-bringup/tools/check_gatt_client_stack.py",
     "devices/firmware/fr8026d-bringup/check_profiles.sh", "devices/firmware/fr8026d-bringup/check_maintenance.sh",
     "devices/firmware/fr8029d-bringup/tools/gatt_notify_memory.py",
     "devices/firmware/fr8029d-bringup/tools/pack_probe.py",
+    "scripts/tests/test_skills.py", "scripts/tests/test_contract_review.py",
+    "scripts/tests/test_build_cache.py", "scripts/tests/test_secrets.py",
+    "scripts/arm_image.py", "scripts/python_cases.py", "scripts/tests/test_maintenance.py",
     "scripts/ci_cases.py", "scripts/doctor.py", "scripts/ci_details.py", "scripts/tests/test_verification.py",
     "scripts/device_profiles.py", "scripts/profile_checks.py", "scripts/acceptance_report.py", "scripts/tests/test_profiles.py", "scripts/probes/profile-tests.json",
     "scripts/assurance.py", "scripts/device_evidence.py", "scripts/probes/flash-evidence.tcl", "scripts/tests/test_assurance.py",

@@ -1,0 +1,61 @@
+# 开发规范演进记录
+
+当前规则见[任务索引](README.md)与[离线验收](verification.md)。下列阶段保留引入时的范围和验收记录，不替代当前提交的检查。
+
+## 第一至第六阶段
+
+[指南设计](../plans/2026-12-08-embedded-rust-skills.md)和[版本及边界](../plans/2026-12-08-embedded-rust-skills.md#第四至第六阶段)建立 18 项任务入口、资源锁和独立消费者。
+
+## 第七至第九阶段
+
+[镜像与预算](verification.md#镜像与预算) · [当期记录](../plans/2026-12-08-embedded-rust-skills.md#第七至第九阶段)
+
+## 第十至第十二阶段
+
+[主机工具与电源回放](verification.md#主机工具与电源回放) · [当期记录](../plans/2026-12-08-embedded-rust-skills.md#第十至第十二阶段)
+
+## 第十三至第十五阶段
+
+[架构与执行回执](verification.md#架构与执行回执) · [当期记录](../plans/2026-12-08-embedded-rust-skills.md#第十三至第十五阶段)
+
+## 第十六至第十八阶段
+
+[模块和停机回放](verification.md#模块和停机回放) · [当期记录](../plans/2026-12-08-embedded-rust-skills.md#第十六至第十八阶段)
+
+## 第十九至第二十一阶段
+
+[设备回放与原厂输入](verification.md#设备回放与原厂输入) · [当期记录](../plans/2026-12-08-embedded-rust-skills.md#第十九至第二十一阶段)
+
+## 第二十二至第二十四阶段
+
+[缺项与证据归属](verification.md#缺项与证据归属) · [当期记录](../plans/2026-12-08-embedded-rust-skills.md#第二十二至第二十四阶段)
+
+## 第二十五至第二十七阶段
+
+[升级与产品交付](verification.md#升级与产品交付) · [当期记录](../plans/2026-12-08-embedded-rust-skills.md#第二十五至第二十七阶段)
+
+## 第二十八至第三十阶段
+
+[模拟负载和内核输入](verification.md#模拟负载和内核输入) · [当期记录](../plans/2026-12-08-embedded-rust-skills.md#第二十八至第三十阶段)
+
+## 第三十一至第三十三阶段
+
+[设备配置矩阵](verification.md#设备配置矩阵) · [当期记录](../plans/2026-12-08-embedded-rust-skills.md#第三十一至第三十三阶段)
+
+## 第三十四至第三十六阶段
+
+[工作流变更](verification.md#工作流变更) · [当期记录](../plans/2026-12-08-embedded-rust-skills.md#第三十四至第三十六阶段)
+
+## 第三十七至第三十九阶段
+
+[用例与日志复核](verification.md#用例与日志复核) · [当期记录](../plans/2026-12-08-embedded-rust-skills.md#第三十七至第三十九阶段)
+
+## 第四十至第四十二阶段
+
+| 阶段 | 新增验收 |
+| --- | --- |
+| 40 | [统一镜像属性](verification.md#镜像与预算)，[功能转发变化](downstream.md#条款变更清单) |
+| 41 | [三项 CI 工作区和 Python 必测用例](verification.md#必测用例与工作区) |
+| 42 | [Mac 日志和汇总](verification.md#合并本地与远端验收)，分离日常指引与阶段记录 |
+
+离线覆盖和限制见[验收记录](../plans/2026-12-08-embedded-rust-skills.md#第四十至第四十二阶段)。

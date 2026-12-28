@@ -76,13 +76,14 @@ class BoundaryTests(unittest.TestCase):
         approved.extend(["docs/plans/2026-12-08-embedded-rust-skills.md", "embedded-skills.lock.json",
                          "scripts/check_skills.py", "scripts/tests/test_skills.py"])
         approved.extend(f"docs/standards/{name}.md" for name in (
-            "README", "rust-coding", "runtime-safety", "module-design", "hal-contract", "downstream"
+            "README", "rust-coding", "runtime-safety", "module-design", "hal-contract", "downstream", "verification", "history"
         ))
         approved.extend([
             "examples/external-services/Cargo.toml", "examples/external-services/Cargo.lock",
             "examples/external-services/src/main.rs", "scripts/guide_cases.py", "scripts/check_product.py",
             "scripts/acceptance.py", "scripts/sdk_probe.py", "scripts/tests/test_acceptance.py",
             "scripts/probes/ffi.c", "scripts/probes/ffi.rs", "scripts/probes/power-example.json",
+            "scripts/arm_image.py", "scripts/python_cases.py", "scripts/tests/test_maintenance.py",
             "scripts/ci_cases.py", "scripts/doctor.py", "scripts/ci_details.py", "scripts/tests/test_verification.py",
             "scripts/device_profiles.py", "scripts/profile_checks.py", "scripts/acceptance_report.py", "scripts/tests/test_profiles.py", "scripts/probes/profile-tests.json",
             "scripts/device_evidence.py", "scripts/probes/flash-evidence.tcl", "scripts/delivery.py", "scripts/profile_budget.py", "scripts/tests/test_delivery.py",
@@ -106,8 +107,10 @@ class BoundaryTests(unittest.TestCase):
             ".agents/skills/embedded-no-std/private.md",
             ".agents/skills/embedded-unreviewed/SKILL.md",
             "scripts/device_profiles.local.py", "scripts/tests/test_profiles.local.py",
+            "scripts/arm_image.local.py", "scripts/python_cases.local.py", "scripts/tests/test_maintenance.local.py",
             "scripts/ci_cases.local.py", "scripts/doctor.local.py", "scripts/ci_details.local.py",
             "scripts/acceptance_report.local.py", "scripts/profile_checks.local.py", "scripts/probes/profile-tests.local.json", "scripts/device_evidence.local.py", "scripts/probes/flash-private.tcl", "docs/plans/2026-12-08-private.md",
+            "docs/standards/history.local.md", "docs/standards/verification.raw.md",
             "docs/standards/private.md", "scripts/probes/sdk-private.json",
             "examples/external-services/src/local.rs", "scripts/other_review.py",
             "scripts/probes/ffi-copy.rs", "scripts/probes/ffi.h", "scripts/probes/sdk-private.c",

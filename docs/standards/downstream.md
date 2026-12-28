@@ -19,6 +19,8 @@
 
 用两个完整提交号执行 `python3 -B scripts/delivery.py --policy-diff "$OLD" "$NEW"`。提供 --previous 的索引检查也会输出条款清单。added 和 removed 为增删，moved 为文件迁移，level 为必须、建议或可选的变化，text 为正文变化。一个编号可以同时出现在多项中。支持标题、表格及加粗编号。正文延续到下一条款或标题，忽略空行、注释及围栏示例，保留行内代码。额外的 review 清单覆盖规范文件全量差异（含非编号章节与示例）、潜在接口源文件、Cargo 清单和锁文件、各包显式 default 功能、平台输入、设备工具及工具链配置。其他改动列入 other 供补充审阅。重命名按删旧加新列出，null 表示该提交中无此清单。按 DS-02 人工复核源码可见性、契约语义、依赖默认转发及对产品的影响。清单供评审使用，不替代升级批准。
 
+forwarding 列出各变更清单中 feature 边和普通依赖选项的前后值，覆盖 dep:、弱转发、目标条件和工作区声明。default_reachable 仅列从旧版或新版 default 可达且发生变化的本包 feature 名。default_dependencies 单列发生变化且默认可能启用的普通依赖，含必选依赖、隐式可选名、dep: 和强转发，弱转发本身不启用依赖。目标条件按可能成立处理，工作区声明另看 dependencies。两项为空也不能排除默认构建受影响。即使默认列表不变，也要沿这些边复查下游影响。依赖名称按声明的别名显示，工作区继承的默认开关未显式指定时显示 null。此项只比较静态声明，跨包合并、条件是否生效及最终版本须另查目标依赖树。
+
 ## 本地产品索引
 
 用 Python 3.11 及以上在框架根运行 `python3 -B scripts/delivery.py --index "$INDEX" --bin demo`。索引与产品 Cargo.toml、Cargo.lock 同目录，支持显式声明的 bin。框架升级时追加 `--previous "$OLD_INDEX"` 比较上一版，禁止丢失覆盖或静默撤销加强项。框架或锁文件变动时更新 DS-02 证据，并为沿用的例外更新审批及证据。即使版本不变，例外的期限、原因、保护、范围、来源或退出条件改变也须同时更换审批和证据标识。仅在提供旧索引时可检查差异。索引仅存产品侧。工具从检查器所在的框架仓库读取两版条款。传入 --previous 后，框架提交须相同，或在本地能证明旧提交是新提交的祖先。分叉、历史截断导致无法证明时，先补齐历史并复核。实际回退按 DS-04 另交已验目标与本次复验。旧索引也必须完整，历史例外可以已经到期，新版必须在有效期内。变更既有范围或撤换加强约束须转为有新证据的已复审例外。
@@ -145,7 +147,7 @@ python3 -B scripts/delivery.py --index "$INDEX" --bin "$BIN" --resolved --elf "$
 | elf_sha256 | 最终 ELF 全文件 SHA-256 小写十六进制 |
 | flash、static_ram、msp、tasks | 同一文件的连续 Flash 载荷、静态跨度、主栈和任务栈预留字节 |
 
-提供 artifact 时，由框架根的 rustc 按 profile.target 查询目标配置，要求 ARM、32 位、小端、目标系统 none。FreeRTOS 也使用无操作系统的 Rust 交叉编译目标。查询失败或信息不全时拒绝验收。ELF 另查机器类型、字长、字节序和可执行类型。再读取 .ARM.attributes 的 CPU 架构和 M 配置，核对 EABI5 软浮点调用约定。mh1902t 对应 thumbv7m-none-eabi，fr8026d、fr8029d、fr8029dp 对应 thumbv8m.main-none-eabi。同架构芯片之间的区别、具体板型和构建来源需另核。缺少架构属性、未知目标或其他 ABI 转人工复核。不提供 artifact 的产品声明不受此布局限制。
+提供 artifact 时，由框架根的 rustc 按 profile.target 查询目标配置，要求 ARM、32 位、小端、目标系统 none。FreeRTOS 也使用无操作系统的 Rust 交叉编译目标。查询失败或信息不全时拒绝验收。ELF 另查机器类型、字长、字节序和可执行类型。再读取 .ARM.attributes 的 CPU 架构和 M 配置，核对 EABI5 软浮点调用约定。mh1902t 对应 thumbv7m-none-eabi，fr8026d、fr8029d、fr8029dp 对应 thumbv8m.main-none-eabi。按 [MOD-10](module-design.md) 使用相同的标签 8 和 9 规则。缺项、重复、矛盾或工具链编码不在已审范围内时停止自动验收，另行人工复核。同架构芯片之间的区别、具体板型和构建来源需另核。缺少架构属性、未知目标或其他 ABI 转人工复核。不提供 artifact 的产品声明不受此布局限制。
 
 仅适用于带符号的 32 位小端 ARM 连续 Flash 镜像，使用 .data、.bss、__stack_bottom、__stack_top 和可选的 .freertos_stacks。产品须核实任务清单完整、加载区间、映射与板级保留区。其他布局继续用产品自己的提取工具及声明预算。匹配结果不能单独证明构建来源、实际运行时或栈水位。
 

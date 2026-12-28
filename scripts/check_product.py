@@ -7,6 +7,11 @@ import shutil
 import subprocess
 import tempfile
 
+if __package__:
+    from .arm_image import check_elf
+else:
+    from arm_image import check_elf
+
 ROOT = Path(__file__).resolve().parents[1]
 DP = ROOT / "devices/firmware/fr8029dp-bringup"
 TARGET = "thumbv8m.main-none-eabi"
@@ -112,7 +117,9 @@ def arm_product(work, env):
         cargo(work, env, "build", "--target", TARGET, "--profile", "gatt", "--features", features)
         elf = Path(env["CARGO_TARGET_DIR"]) / TARGET / "gatt/fr8029dp-product-link"
         with elf.open("rb") as stream:
-            symbols = {s.name for s in ELFFile(stream).get_section_by_name(".symtab").iter_symbols()}
+            image = ELFFile(stream)
+            check_elf(image, "fr8029dp", TARGET)
+            symbols = {s.name for s in image.get_section_by_name(".symtab").iter_symbols()}
         if "fr29dp_main" not in symbols or ("fr29dp_heartbeat_task" in symbols) != rtos:
             raise ValueError("unexpected FR8029DP runtime symbols")
         print(features, hashlib.sha256(elf.read_bytes()).hexdigest())

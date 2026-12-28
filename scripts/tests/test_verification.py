@@ -289,11 +289,17 @@ class Logs(unittest.TestCase):
                 (folder/(name+".json")).write_text(json.dumps(job))
                 if name not in cd.SPECIAL:
                     continue
-                command = ar.JOBS[name][cd.SPECIAL[name]][0]
-                lines = ["Complete job name: "+name, "##[group]Run "+command, "##[endgroup]"]
+                lines = ["Complete job name: "+name]
+                if cd.SPECIAL[name] == "swift":
+                    for key, (command, _) in list(ar.JOBS[name].items())[1:]:
+                        lines.extend(["##[group]Run "+command, "##[endgroup]"])
+                        lines.extend(assurance.SWIFT_PASS.get(key, "").splitlines())
+                else:
+                    command = ar.JOBS[name][cd.SPECIAL[name]][0]
+                    lines.extend(["##[group]Run "+command, "##[endgroup]"])
                 if cd.SPECIAL[name] == "miri":
                     lines.append(cd.MIRI)
-                else:
+                elif cd.SPECIAL[name] == "mh1902t":
                     for runtime in ("bare", "freertos"):
                         lines.append(f"PASS {runtime} 3, corrupted startup data rejected")
                         for opts in ev.REPLAY:

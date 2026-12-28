@@ -16,3 +16,13 @@ paths = ['^devices/(firmware/fr802([69]d|9dp)-bringup/)?target/(.*/)?libp256-[0-
 regexTarget = "match"
 # The matched PEM heading is immediately followed by a Markdown fence and prose.
 regexes = ['^-----BEGIN PRIVATE KEY-----\r?\n```\r?\n\r?\nPKCS#8 support is gated under the `pkcs8` feature\.']
+
+# Only the generated test source digest. check_skills.py verifies the actual bytes.
+[[rules]]
+id = "generic-api-key"
+[[rules.allowlists]]
+description = "SHA-256 of the worktree scan regression in the guide lock"
+condition = "AND"
+paths = ['^embedded-skills\.lock\.json$']
+regexTarget = "line"
+regexes = ['^\n?    "scripts/tests/test_secrets\.py": "[0-9a-f]{64}",\r?$']

@@ -41,6 +41,7 @@ ROOT_FILES = {
     "examples/external-services/Cargo.toml", "examples/external-services/Cargo.lock",
     "examples/external-services/src/main.rs",
     "embedded-skills.lock.json",
+    "docs/standards/history.md", "docs/standards/verification.md",
     "docs/standards/README.md", "docs/standards/rust-coding.md",
     "docs/standards/runtime-safety.md", "docs/standards/hal-contract.md",
     "docs/standards/module-design.md", "docs/standards/downstream.md",
@@ -95,6 +96,7 @@ ROOT_FILES = {
     "docs/ui-configuration-review-r02.md", "docs/ui-configuration-implementation.md", "docs/ui-configuration.md", "docs/plans/2026-11-02-ui-configuration.md",
 }
 SCRIPTS = {
+    "scripts/arm_image.py", "scripts/python_cases.py", "scripts/tests/test_maintenance.py",
     "scripts/ci_cases.py", "scripts/doctor.py", "scripts/ci_details.py", "scripts/tests/test_verification.py",
     "scripts/device_profiles.py", "scripts/profile_checks.py", "scripts/acceptance_report.py", "scripts/tests/test_profiles.py", "scripts/probes/profile-tests.json",
     "scripts/assurance.py", "scripts/device_evidence.py", "scripts/probes/flash-evidence.tcl", "scripts/tests/test_assurance.py",

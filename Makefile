@@ -100,7 +100,7 @@ boundary:
 	"$(PYTHON)" scripts/check_boundary.py
 
 python-tests:
-	"$(PYTHON)" -m unittest discover -s scripts/tests
+	"$(PYTHON)" -B -m scripts.python_cases full
 
 build:
 	cargo build --workspace --lib --target $(TARGET) --release --offline --locked

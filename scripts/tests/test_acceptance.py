@@ -84,9 +84,17 @@ class MatrixTests(unittest.TestCase):
 
     def test_mislabelled_dp_rows_are_rejected(self):
         from pathlib import Path
-        with patch.object(profiles, "radio_graph", return_value=["peripheral"]), \
-                patch.object(profiles, "radio_elf", return_value=(100, 100, 1, 0, 0, dict(free=1, largest_gap=1))), \
-                patch.object(Path, "read_bytes", return_value=b"test"), patch("builtins.print"):
+        # Stub the reader, including the real budget's e_flags counterexample.
+        header = bytes(52)
+        def sizes(_path, blob, *_):
+            if blob != header:
+                self.assertEqual(blob, bytes(36) + bytes([8]) + bytes(15))
+                raise ValueError("expected ARM ELF32 soft-float executable")
+            return 100, 100, 1, 0, 0, dict(free=1, largest_gap=1)
+
+        with (patch.object(profiles, "radio_graph", return_value=["peripheral"]),
+              patch.object(profiles, "radio_elf", side_effect=sizes),
+              patch.object(Path, "read_bytes", return_value=header), patch("builtins.print")):
             with self.assertRaisesRegex(ValueError, "matrix"):
                 profiles.radio("dp", Path("."))
 

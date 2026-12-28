@@ -10,7 +10,7 @@ else:
 
 FAULT_COMMAND = "python3 -B devices/firmware/mh1902t-bringup/check_faults.py -v"
 MIRI = "Miri verified Rust callback and resource ownership"
-SPECIAL = {"offline-regression": "miri", "device-regression": "mh1902t"}
+SPECIAL = {"offline-regression": "miri", "device-regression": "mh1902t", "mac-probe-regression": "swift"}
 
 
 def identity(sha, run, attempt, job, ref):
@@ -39,7 +39,7 @@ def in_window(stamp, step):
     return low <= datetime.fromisoformat(stamp).replace(microsecond=0) <= high
 
 
-def extract(log, doc, step, command):
+def job_output(log, doc):
     """Locate the exact command and its output within the recorded UTC step window."""
     rows = [line.partition(" ") for line in log.splitlines()]
     lines = [line for _, _, line in rows]
@@ -56,12 +56,63 @@ def extract(log, doc, step, command):
                         "refs/heads/"+doc["head_branch"])
     if not (begin <= marker < stop and lines[marker] == expected and in_window(rows[marker][0], receipt)):
         raise ValueError("missing or mixed job identity")
+    return rows, lines, group
+
+
+def command_output(output, step, command):
+    rows, lines, group = output
     start, = [i for i, line in enumerate(lines) if line == "##[group]Run "+command]
     end = next(i for i in range(start+1, len(lines)) if lines[i].startswith("##[group]Run "))
     body = lines.index("##[endgroup]", start, end) + 1
     if end > group or any(not in_window(stamp, step) for stamp, _, _ in rows[start:end]):
         raise ValueError("mixed step windows")
-    return "\n".join(lines[body:end])
+    return start, "\n".join(lines[body:end])
+
+
+def swift_details(output, steps, commands):
+    # Compile/typecheck steps prove command success only. Self-tests additionally
+    # require their own unique transcript, including the two-line peripheral case.
+    _, lines, receipt = output
+    groups = [line for line in lines if line.startswith("##[group]Run ")]
+    log_error = any(line.startswith("##[error]") for line in lines)
+    if groups and re.fullmatch(r"##\[group\]Run actions/checkout@[a-f0-9]{40}", groups[0]):
+        groups.pop(0)
+    ordered = groups == ["##[group]Run "+cmd for _, cmd, _ in commands] + [lines[receipt]]
+    passed = compiled = skipped = failed = tests = 0
+    last = -1
+    for name, command, expected in commands:
+        tests += expected is not None
+        step, = [s for s in steps if s["name"] == name]
+        if step["conclusion"] == "skipped":
+            skipped += 1
+            continue
+        if step["status"] != "completed" or step["conclusion"] != "success":
+            failed += 1
+            continue
+        try:
+            position, body = command_output(output, step, command)
+            if position <= last or "##[error]" in body:
+                raise ValueError("wrong Swift step order or failure")
+            last = position
+            if expected is not None:
+                # The verifier checks stdout exactly. Actions also interleaves stderr.
+                result = [line for line in body.splitlines()
+                          if not re.fullmatch(r".+\.swift:\d+:\d+: warning: .+", line)]
+                if (result != expected.splitlines()
+                        or any(lines.count(line) != 1 for line in expected.splitlines())):
+                    raise ValueError("Swift self-test output differs")
+                passed += 1
+            else:
+                compiled += 1
+        except (StopIteration, ValueError):
+            failed += 1
+    builds = len(commands)-tests
+    valid = (ordered and not log_error and (tests, builds) == (8, 5)
+             and passed == tests and compiled == builds)
+    return valid, (f"Swift · self-tests {passed}/{tests} · compile/typecheck {compiled}/{builds}"
+                   f" · skipped {skipped} · failed or unverified {failed}"
+                   + ("" if ordered else " · command inventory differs")
+                   + (" · job error marker" if log_error else ""))
 
 
 def incomplete(key, body):
@@ -85,16 +136,19 @@ def incomplete(key, body):
     return f"QEMU · incomplete · model faults {passed}/{len(evidence.FAULTS)} · " + ", ".join(counts)
 
 
-def details(folder, doc, name, command):
+def details(folder, doc, name=None, command=None, *, swift=()):
     key = SPECIAL[doc["name"]]
     path = folder / (doc["name"]+".log")
     try:
+        if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 32*1024*1024:
+            raise ValueError("missing or oversized job log")
+        output = job_output(path.read_text(encoding="utf-8-sig"), doc)
+        if key == "swift":
+            return swift_details(output, doc["steps"], swift)
         step, = [s for s in doc["steps"] if s["name"] == name]
         if step["conclusion"] == "skipped":
             return False, key+" · skipped"
-        if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 32*1024*1024:
-            raise ValueError("missing or oversized job log")
-        body = extract(path.read_text(encoding="utf-8-sig"), doc, step, command)
+        _, body = command_output(output, step, command)
     except (KeyError, ValueError, TypeError, OSError, StopIteration):
         return False, key+" · unverified step or log identity"
     try:

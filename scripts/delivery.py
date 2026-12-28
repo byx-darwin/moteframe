@@ -11,8 +11,10 @@ import re
 import subprocess
 
 if __package__:
+    from .arm_image import PLATFORMS, arm_contract, check_elf
     from .contract_review import label, unique
 else:
+    from arm_image import PLATFORMS, arm_contract, check_elf
     from contract_review import label, unique
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -161,20 +163,73 @@ def manifest_at(revision, name):
     return git("show", revision+":"+name)
 
 
+def manifest_features(text):
+    """Compare declared edges only. Do not resolve or execute an old checkout."""
+    import tomllib
+
+    def names(values):
+        if not isinstance(values, list) or any(not isinstance(v, str) for v in values):
+            raise ValueError("expected a Cargo feature list")
+        return sorted(values)
+
+    if text is None:
+        return None, {}, {}
+    manifest = tomllib.loads(text)
+    features = {name: names(values) for name, values in manifest.get("features", {}).items()}
+    tables = [("", manifest), ("workspace.", manifest.get("workspace", {}))]
+    tables.extend((f"target.{target}.", table) for target, table in manifest.get("target", {}).items())
+    dependencies = {}
+    for prefix, table in tables:
+        for name, spec in table.get("dependencies", {}).items():
+            if isinstance(spec, str):
+                spec = {}
+            # Never include registry URLs or local source paths.
+            dependencies[prefix+"dependencies."+name] = {
+                "package": spec.get("package", name), "workspace": spec.get("workspace", False),
+                "optional": spec.get("optional", False), "features": names(spec.get("features", [])),
+                "default-features": spec.get("default-features", None if spec.get("workspace") else True),
+            }
+    return features.get("default", []), features, dependencies
+
+
+def changed_edges(old, new):
+    return {key: dict(before=old.get(key), after=new.get(key))
+            for key in sorted(old.keys() | new.keys()) if old.get(key) != new.get(key)}
+
+
+def default_closure(features):
+    pending, seen = ["default"], set()
+    while pending:
+        key = pending.pop()
+        if key in features and key not in seen:
+            seen.add(key)
+            pending.extend(features[key])
+    return seen
+
+
+def default_dependencies(manifest):
+    """Local candidates only. A weak dep?/feature does not itself activate dep."""
+    _, features, dependencies = manifest
+    enabled = set()
+    for key in default_closure(features):
+        for edge in features[key]:
+            if edge.startswith("dep:"):
+                enabled.add(edge[4:])
+            elif "/" in edge:
+                name = edge.split("/", 1)[0]
+                if not name.endswith("?"):
+                    enabled.add(name)
+            elif edge not in features:
+                enabled.add(edge)  # implicit feature of an optional dependency
+    return {name for name, spec in dependencies.items()
+            if not name.startswith("workspace.") and
+            (not spec["optional"] or name.rsplit(".", 1)[-1] in enabled)}
+
+
 def review_scope(files, before, after):
     """Conservative manual review list. A changed source is not necessarily an API break."""
-    import tomllib
     result = dict(standards=[], tools=[], interface_candidates=[], platform_inputs=[], manifests=[],
-                  defaults={}, other=[])
-
-    def features(revision, name):
-        text = manifest_at(revision, name)
-        if text is None:
-            return None
-        values = tomllib.loads(text).get("features", {}).get("default", [])
-        if not isinstance(values, list) or any(not isinstance(v, str) for v in values):
-            raise ValueError("expected a Cargo default feature list")
-        return sorted(values)
+                  defaults={}, forwarding={}, other=[])
 
     files = sorted(files)
     for name in files:
@@ -197,9 +252,17 @@ def review_scope(files, before, after):
         if path.name in ("Cargo.toml", "Cargo.lock"):
             result["manifests"].append(name)
         if path.name == "Cargo.toml":
-            old, new = features(before, name), features(after, name)
-            if old != new:
-                result["defaults"][name] = dict(before=old, after=new)
+            old, new = (manifest_features(manifest_at(rev, name)) for rev in (before, after))
+            if old[0] != new[0]:
+                result["defaults"][name] = dict(before=old[0], after=new[0])
+            links = changed_edges(old[1], new[1])
+            deps = changed_edges(old[2], new[2])
+            if links or deps:
+                reachable = default_closure(old[1]) | default_closure(new[1])
+                enabled = default_dependencies(old) | default_dependencies(new)
+                result["forwarding"][name] = dict(
+                    features=links, dependencies=deps, default_reachable=sorted(reachable & links.keys()),
+                    default_dependencies=sorted(enabled & deps.keys()))
     classified = {p for entries in result.values() for p in entries}
     result["other"] = sorted(set(files)-classified)
     return result
@@ -277,19 +340,6 @@ def product_checkout(folder, artifact):
 
 
 # Supported XIP conventions, independent of the downstream budget inventory.
-# AAPCS32 M profile + soft-float EABI5. Ambiguous attributes require manual review.
-PLATFORMS = {
-    "mh1902t": ("thumbv7m-none-eabi", 10),
-    **{chip: ("thumbv8m.main-none-eabi", 17) for chip in ("fr8026d", "fr8029d", "fr8029dp")},
-}
-
-
-def arm_contract(chip, target, arch, profile, flags, vfp):
-    if (PLATFORMS.get(chip) != (target, arch) or profile != ord("M")
-            or (flags & 0xffc00600) != 0x05000200 or vfp != 0):
-        raise ValueError("unverified chip, Cortex-M architecture or float ABI; manual review required")
-
-
 def runtime_contract(runtime, claimed, found, kernel):
     idle = [n for n in found if ("_"+n).endswith(("_idle_stack", "_idle_task_stack"))]
     if (runtime not in ("bare", "freertos") or (runtime == "freertos") != kernel
@@ -300,14 +350,7 @@ def runtime_contract(runtime, claimed, found, kernel):
 
 
 def image_identity(elf, table, chip, target, runtime, tasks):
-    sections = [s for s in elf.iter_sections() if s.name == ".ARM.attributes"]
-    section, = sections
-    file_attrs, = [block for vendor in section.iter_subsections() if vendor.header.vendor_name == "aeabi"
-                   for block in vendor.iter_subsubsections() if block.header.tag == "TAG_FILE"]
-    attrs = unique([(a.tag, a.value) for a in file_attrs.iter_attributes()
-                    if a.tag in ("TAG_CPU_ARCH", "TAG_CPU_ARCH_PROFILE", "TAG_ABI_VFP_ARGS")])
-    arm_contract(chip, target, attrs.get("TAG_CPU_ARCH"), attrs.get("TAG_CPU_ARCH_PROFILE"),
-                 elf["e_flags"], attrs.get("TAG_ABI_VFP_ARGS", 0))
+    check_elf(elf, chip, target)
     kernel = {"xTaskCreateStatic", "vTaskStartScheduler"}
     functions = set()
     found = []

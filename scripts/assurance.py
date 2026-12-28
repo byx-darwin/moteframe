@@ -380,13 +380,13 @@ PREPARATIONS = {
     "py311": "b38d30403720d5a66dfc7f8ae6fada620406cd8163b5d38c384e25f113ca6312",
     "checkout": "3e7913fe8460cca12c6efcf818783ed058f7b37b2e14591d75c2bd33cd57f1b0",
     "rust_tools": "0290fa4bfb34fd1ea28fe826793baede6f42e109d87b700364d5c745e0ff7434",
-    "offline_fetch": "3656af452e305fe7b6620eeb9f06725311dd9a283841fe106b2cf4702e08239d",
+    "offline_fetch": "6e9a9a66b518f11c4dfdc013fbd276284a5d4e049ec1707edf2ab2a88438954e",
     "gitleaks_setup": "dcaa37b75f7e5dbc7c8f6058cc866787a7e5362bd89aa14f22055b3b109ea4e8",
     "policy_setup": "208291af294cf254e455a7350a62d2e858541c6972b11e0cf8eb39172a99d4f9",
     "device_fetch": "caad29c22e8fd4ec39d73d274f925751c758b28df9003d4e62bc8a544bd1c569",
     "riscv_setup": "58ea9d9219d6f414d7914b5b8dbb71c36b1ae286e0a8d967d44210c1100ec408",
     "kernel_setup": "e6f5fba042b3cec89eb0498c19e862a2b08e6d08ee8427412aa8f466b01e1d12",
-    "qemu_setup": "a5edbbb34e9c1e0e78006c613f34b0fcf47565e36d6073b9e48c5cd3e515485c",
+    "qemu_setup": "29e8cd5d257d79677c70495147e0c744ec748829cf795a513b113a0a5c5c2f78",
     "model_setup": "f58dd8e67853a3b99ed81d23832fb33ed2d78033503568d34490eb7ef7e5b6b3",
 }
 
@@ -399,7 +399,7 @@ JOBS = {
         "offline_fetch": ("Fetch locked dependencies before offline verification", ()),
         "gitleaks_setup": ("Install Gitleaks for the worktree scan regression", ()),
         "secrets": ("make secrets", ()),
-        "portable": ("make skills check build sdk-switch", ("contracts", "native")),
+        "portable": ("make skills check build sdk-switch", ("contracts", "native", "python")),
         "sanitize": ("make sdk-sanitize power-replay", ("sanitize", "joint")),
         "setup": ("Prepare isolated Miri runtime", ()),
         "miri": ("make callback-miri", ("miri",)),
@@ -444,9 +444,7 @@ JOBS = {
         "m4": ("python3 -B scripts/assurance.py profile m4", ("checked",)),
         "recovery": ("python3 -B scripts/assurance.py device recovery", ("checked",)),
         "py314": ("Prepare Python 3.14", ()),
-        "python_tests": ("python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates"
-                         " scripts.tests.test_contract_review scripts.tests.test_delivery"
-                         " scripts.tests.test_acceptance scripts.tests.test_assurance scripts.tests.test_profiles scripts.tests.test_verification", ()),
+        "python_tests": ("python3 -B -m scripts.python_cases reviewed", ("python",)),
         "guides": ("make guide-tests", ("guides",)),
     },
     "mac-probe-regression": {
@@ -520,6 +518,10 @@ def run_link():
             or not all(re.fullmatch("[1-9][0-9]*", s) for s in (run, attempt))
             or subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip() != sha):
         raise ValueError("invalid CI run or mismatched checkout")
+    # Ignored caches and evidence stay in place. Never print private filenames.
+    if subprocess.check_output(["git", "status", "--porcelain=v1", "-z", "--untracked-files=all",
+                                "--ignore-submodules=none"], cwd=ROOT):
+        raise ValueError("checkout changed during CI; inspect staged, modified or new files")
     url = f"https://github.com/{repo}"
     return f"[{sha}]({url}/commit/{sha}) · [run {run}, attempt {attempt}]({url}/actions/runs/{run}/attempts/{attempt})"
 
@@ -530,6 +532,10 @@ def receipts(job, args):
     link = run_link() if os.environ.get("GITHUB_ACTIONS") == "true" else None
     if link and not summary_path:
         raise ValueError("missing CI summary destination")
+    if link and job in ci_details.SPECIAL:
+        # Retain the run identity for failure analysis only after validating the checkout.
+        print(ci_details.identity(os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"],
+                                  os.environ["GITHUB_RUN_ATTEMPT"], job, os.environ["GITHUB_REF"]))
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as stream:
             print(f"### {job} execution", file=stream)
@@ -691,9 +697,6 @@ if __name__ == "__main__":
         receipt("audit")
     elif sys.argv[1] == "receipts":
         job = sys.argv[2]
-        if os.environ.get("GITHUB_ACTIONS") == "true" and job in ci_details.SPECIAL:
-            print(ci_details.identity(os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"],
-                                      os.environ["GITHUB_RUN_ATTEMPT"], job, os.environ["GITHUB_REF"]))
         receipts(job, [key + "=" + os.environ.get(variable(key), "") for key, _, _ in fields(job)])
     else:
         raise SystemExit("unexpected assurance arguments")

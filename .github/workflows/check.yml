@@ -28,6 +28,10 @@ jobs:
       - name: Fetch locked dependencies before offline verification
         id: offline_fetch
         run: |
+          if ! command -v tclsh >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends tcl
+          fi
           cargo fetch --locked
           cargo fetch --locked --manifest-path devices/Cargo.toml
       - name: Install Gitleaks for the worktree scan regression
@@ -85,6 +89,7 @@ jobs:
           MF_PORTABLE: ${{ steps.portable.outcome }}
           MF_PORTABLE_CONTRACTS: ${{ steps.portable.outputs.contracts }}
           MF_PORTABLE_NATIVE: ${{ steps.portable.outputs.native }}
+          MF_PORTABLE_PYTHON: ${{ steps.portable.outputs.python }}
           MF_SANITIZE: ${{ steps.sanitize.outcome }}
           MF_SANITIZE_SANITIZE: ${{ steps.sanitize.outputs.sanitize }}
           MF_SANITIZE_JOINT: ${{ steps.sanitize.outputs.joint }}
@@ -231,7 +236,7 @@ jobs:
         run: |
           rustup target add thumbv7m-none-eabi
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-arm
+          sudo apt-get install -y --no-install-recommends qemu-system-arm tcl
       - name: Check MH1902T drivers, SDK reference links and offline IRQ replay
         id: mh1902t
         run: python3 -B scripts/assurance.py device mh1902t
@@ -564,7 +569,7 @@ jobs:
           python-version: '3.14'
       - name: Verify guides and execute reviewed host cases on Python 3.14
         id: python_tests
-        run: python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates scripts.tests.test_contract_review scripts.tests.test_delivery scripts.tests.test_acceptance scripts.tests.test_assurance scripts.tests.test_profiles scripts.tests.test_verification
+        run: python3 -B -m scripts.python_cases reviewed
       - name: Run reviewed host cases
         id: guides
         run: |
@@ -646,6 +651,7 @@ jobs:
           MF_RECOVERY_CHECKED: ${{ steps.recovery.outputs.checked }}
           MF_PY314: ${{ steps.py314.outcome }}
           MF_PYTHON_TESTS: ${{ steps.python_tests.outcome }}
+          MF_PYTHON_TESTS_PYTHON: ${{ steps.python_tests.outputs.python }}
           MF_GUIDES: ${{ steps.guides.outcome }}
           MF_GUIDES_GUIDES: ${{ steps.guides.outputs.guides }}
         run: python3 -B scripts/assurance.py receipts device-regression

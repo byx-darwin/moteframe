@@ -7,10 +7,15 @@ import os
 import re
 from pathlib import Path
 import struct
+import sys
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
+from scripts.arm_image import check_elf
+
 FEATURES = ("resources", "logging", "diagnostics")
 PROFILES = ((), *((f,) for f in FEATURES), FEATURES)
 # Reviewed 100ac12 release PT_LOAD spans and .data..end-of-BSS, bare then RTOS.
@@ -263,8 +268,7 @@ def check_symbols(options, board, boot):
 def measure(blob, chip, rtos):
     from elftools.elf.elffile import ELFFile
     elf = ELFFile(io.BytesIO(blob))
-    if elf.elfclass != 32 or not elf.little_endian or elf["e_machine"] != "EM_ARM":
-        raise ValueError("expected ARM ELF32")
+    check_elf(elf, chip)
     check_ram_sections(elf.iter_sections())
     symbols = {s.name: s for s in elf.get_section_by_name(".symtab").iter_symbols()}
     # Rust v0 symbols contain length-prefixed identifiers. Fail closed on drift.

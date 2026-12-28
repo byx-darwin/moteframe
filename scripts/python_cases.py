@@ -1,0 +1,112 @@
+"""Verify actual unittest execution; ordinary additions do not need a new baseline."""
+from collections import Counter
+import os
+import shutil
+import sys
+import unittest
+
+REVIEWED = ("skills", "agent_gates", "contract_review", "delivery", "acceptance", "assurance",
+            "profiles", "verification", "maintenance")
+# Use complete test IDs, independent of module discovery and output formatting.
+REQUIRED = {
+    "test_skills.GuideTests.test_only_visible_guide_entries_count",
+    "test_agent_gates.GuideTests.test_exact_case_required",
+    "test_contract_review.ReviewTests.test_all_contract_fields_and_unknowns",
+    "test_delivery.Delivery.test_missed_ota_case_is_not_success",
+    "test_acceptance.GateTests.test_miri_is_offline_and_never_calls_native_build",
+    "test_acceptance.PowerTests.test_sleep_race_and_failed_restore",
+    "test_assurance.Assurance.test_actual_execution",
+    "test_assurance.Assurance.test_device_outcomes_cannot_be_substituted",
+    "test_assurance.ProbeAndHistoryTests.test_nonzero_exit_cannot_issue_swift_receipt",
+    "test_profiles.IdentityTests.test_runtime_and_stack_inventory",
+    "test_profiles.ProfileTests.test_every_subcase_is_required",
+    "test_verification.RustCases.test_dp_matrix_cannot_lose_or_repeat_a_build",
+    "test_verification.RustCases.test_dp_loop_body_cannot_ignore_the_selected_profile",
+    "test_verification.Attributes.test_explicit_isa_tags",
+    "test_verification.Logs.test_full_report_and_fault_skip",
+    "test_maintenance.CheckoutTests.test_checkout_must_stay_clean",
+    "test_maintenance.ImageAndFeatures.test_isa_contract_by_target",
+    "test_maintenance.ImageAndFeatures.test_transitive_feature_change",
+    "test_maintenance.ImageAndFeatures.test_default_dependency_activation",
+    "test_maintenance.ImageAndFeatures.test_elf_reader_contract",
+    "test_maintenance.SwiftEvidence.test_mac_evidence",
+    "test_maintenance.PythonTests.test_required_execution",
+    "test_maintenance.PythonTests.test_both_jobs_require_test_receipts",
+}
+SECRET_CASE = "test_secrets.WorktreeScanTests.test_only_public_metadata_in_real_checkouts_is_exempt"
+TCL_CASE = "test_assurance.Assurance.test_nor_tail_must_cover_distinct_states"
+LOCK_CASE = "test_build_cache.CacheTests.test_busy_or_missing_build_lock_skips_profile"
+
+
+def inventory(full):
+    required, allowed = set(REQUIRED), set()
+    # CI installs the scan tool in the full job and must exercise the Tcl probe.
+    local = os.environ.get("GITHUB_ACTIONS") != "true"
+    for case, unavailable in [(TCL_CASE, not shutil.which("tclsh")),
+                              (SECRET_CASE, not shutil.which("gitleaks")),
+                              (LOCK_CASE, sys.platform == "win32")]:
+        if full or case == TCL_CASE:
+            (allowed if local and unavailable else required).add(case)
+    return required, allowed
+
+
+def name(test):
+    return test.id().removeprefix("scripts.tests.")
+
+
+def collect(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from collect(item)
+        else:
+            yield name(item)
+
+
+class Results(unittest.TextTestResult):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.started = Counter()
+        self.passed = Counter()
+
+    def startTest(self, test):
+        self.started[name(test)] += 1
+        super().startTest(test)
+
+    def addSuccess(self, test):
+        self.passed[name(test)] += 1
+        super().addSuccess(test)
+
+
+def verify(suite, required, allowed, stream):
+    expected = Counter(collect(suite))
+    missing = (required | allowed) - expected.keys()
+    if not expected or missing or any(n != 1 for n in expected.values()):
+        raise ValueError(f"empty or duplicate Python suite, or missing cases: {sorted(missing)}")
+    result = unittest.TextTestRunner(stream=stream, resultclass=Results).run(suite)
+    skipped = Counter(name(test) for test, _ in result.skipped)
+    if (not result.wasSuccessful() or result.started != expected or result.testsRun != len(expected)
+            or result.passed + skipped != expected or skipped.keys() - allowed
+            or required - result.passed.keys() or not result.passed):
+        raise ValueError(f"unexpected Python outcomes; mandatory cases not passed: {sorted(required-result.passed.keys())}")
+    print(f"Python cases: {len(result.passed)} passed, {len(required)} required, "
+          f"{len(skipped)} deferred {sorted(skipped)}", file=stream)
+
+
+def main(mode):
+    if not __debug__ or mode not in ("full", "reviewed"):
+        raise ValueError("expected an unoptimized full or reviewed run")
+    # Do not pass the step receipt to tests, their fixtures or subprocesses.
+    output = os.environ.pop("GITHUB_OUTPUT", None)
+    os.environ.pop("GITHUB_STEP_SUMMARY", None)
+    full = mode == "full"
+    loader = unittest.TestLoader()
+    suite = (loader.discover("scripts/tests") if full else
+             loader.loadTestsFromNames(["scripts.tests.test_"+m for m in REVIEWED]))
+    verify(suite, *inventory(full), sys.stderr)
+    if output:
+        with open(output, "a", encoding="utf-8") as stream:
+            print("python=passed", file=stream)
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

@@ -307,7 +307,7 @@ class Assurance(unittest.TestCase):
         from scripts.assurance import workflow
         source = (ROOT / ".github/workflows/check.yml").read_text()
         for key in ("BLE_OTA_FAULTS", "--self-test-finish-retry", "run: make secrets",
-                    "scripts.tests.test_skills", "BLE_PERIPHERAL_TESTS", "--self-test-fr26"):
+                    "scripts.python_cases reviewed", "BLE_PERIPHERAL_TESTS", "--self-test-fr26"):
             line, = [s for s in source.splitlines(True) if key in s]
             for replacement in ("", line + line, line.rstrip()+" || true\n"):
                 with self.subTest(key=key), self.assertRaises(ValueError):
@@ -461,7 +461,7 @@ class Assurance(unittest.TestCase):
         source = (ROOT / ".github/workflows/check.yml").read_text()
         with self.assertRaises(ValueError):
             workflow(source.replace("jobs:", "defaults:\n  run:\n    shell: echo {0}\njobs:"))
-        for key in ("BLE_OTA_FAULTS", "run: make secrets", "scripts.tests.test_skills"):
+        for key in ("BLE_OTA_FAULTS", "run: make secrets", "scripts.python_cases reviewed"):
             line, = [s for s in source.splitlines(True) if key in s]
             with self.assertRaises(ValueError):
                 workflow(source.replace(line, line+"      - name: duplicate\n"+line))
@@ -787,16 +787,19 @@ class Assurance(unittest.TestCase):
         import tempfile
         from scripts import assurance
         from unittest.mock import patch
+        from io import StringIO
         job = "device-regression"
         args = [f"{key}={status}" for key, _, status in assurance.fields(job)]
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "summary"
-            env = dict(GITHUB_STEP_SUMMARY=str(path), GITHUB_ACTIONS="true",
+            env = dict(GITHUB_STEP_SUMMARY=str(path), GITHUB_ACTIONS="true", GITHUB_REF="refs/heads/main",
                        GITHUB_REPOSITORY="byx-darwin/moteframe", GITHUB_SHA="a"*40,
                        GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2")
             with patch.dict(os.environ, env, clear=True), patch.object(assurance.subprocess, "check_output",
-                                                                      return_value="a"*40+"\n"):
-                assurance.receipts(job, args)
+                                                                      side_effect=lambda args, **kw: "a"*40+"\n" if args[1] == "rev-parse" else b""):
+                with patch("sys.stdout", new_callable=StringIO) as output:
+                    assurance.receipts(job, args)
+                self.assertEqual(output.getvalue().count("MoteFrame evidence "), 1)
                 self.assertIn("https://github.com/byx-darwin/moteframe/actions/runs/123/attempts/2", path.read_text())
                 self.assertIn("a"*40, path.read_text())
                 for key, value in (("GITHUB_SHA", "b"*40), ("GITHUB_RUN_ID", "x"),

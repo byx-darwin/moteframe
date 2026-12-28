@@ -1,4 +1,5 @@
 """Exercise the repository's secret scan from a parent checkout with a linked tree."""
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -45,6 +46,22 @@ class WorktreeScanTests(unittest.TestCase):
                 dst = directory / metadata
                 dst.parent.mkdir(parents=True)
                 dst.write_text(example)
+            scan(True)
+
+            # Only the generated checksum field is allowed. The guide lock separately
+            # recomputes the checksum from the exact file bytes.
+            digest = hashlib.sha256(b"public fixture").hexdigest()
+            line = f'    "scripts/tests/test_secrets.py": "{digest}",\n'
+            lock = root / "embedded-skills.lock.json"
+            lock.write_text('{\n  "resources": {\n' + line + '    "next": "ok"\n  }\n}\n')
+            scan(True)
+            for path, text in ((child / "copy.json", line),
+                               (lock, line + line.replace("test_secrets", "more_secrets")),
+                               (lock, line.replace(digest, digest[:48]))):
+                path.write_text(text)
+                scan(False)
+                path.unlink()
+            lock.write_text(line)
             scan(True)
 
             # A similarly named but unregistered checkout still gets the parent policy.

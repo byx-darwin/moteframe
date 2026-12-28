@@ -3,6 +3,11 @@ from pathlib import Path
 import struct
 import sys
 
+if __package__:
+    from .arm_image import arm_attributes, arm_header
+else:
+    from arm_image import arm_attributes, arm_header
+
 TOOLS = Path(__file__).resolve().parents[1] / "devices/firmware/fr8029d-bringup/tools"
 
 
@@ -260,52 +265,9 @@ def check_map(blob, sections, names, symbols, code, data, expected, boot, mainte
         raise ValueError("unexpected kernel in bare image")
 
 
-def arm_attributes(data, chip, flags):
-    """Strict subset emitted by the pinned FR802x linker, one AEABI file record.
-
-    Accept only known string tags and single-byte integer attributes. Reject
-    new encodings for review instead of guessing how many bytes to skip.
-    """
-    if __package__:
-        from .delivery import arm_contract
-    else:
-        from delivery import arm_contract
-    if (len(data) < 16 or data[0] != ord("A") or data[5:12] != b"aeabi\0\x01"
-            or int.from_bytes(data[1:5], "little") != len(data)-1
-            or int.from_bytes(data[12:16], "little") != len(data)-11):
-        raise ValueError("expected a single ARM file attributes record")
-    fields = {}
-    offset = 16
-    while offset < len(data):
-        tag = data[offset]
-        offset += 1
-        if tag in fields or offset == len(data):
-            raise ValueError("duplicate or truncated ARM attribute")
-        if tag in (5, 67):  # CPU name and conformance
-            end = data.index(0, offset)
-            fields[tag] = data[offset:end]
-            offset = end + 1
-        elif tag in (6, 7, 8, 9, 14, 17, 18, 20, 21, 23, 24, 25, 28, 30, 34, 38) and data[offset] < 128:
-            fields[tag] = data[offset]
-            offset += 1
-        else:
-            raise ValueError("unreviewed ARM attribute encoding")
-    # Pinned FR802x references explicitly declare both Tag_ARM_ISA_use and Tag_THUMB_ISA_use.
-    if fields.get(8) != 0 or fields.get(9) != 3:
-        raise ValueError("missing or unexpected ARM or Thumb ISA use")
-    if fields.get(5, b"cortex-m33") != b"cortex-m33":
-        raise ValueError("unexpected reference CPU")
-    arm_contract(chip, "thumbv8m.main-none-eabi", fields.get(6), fields.get(7), flags, fields.get(28, 0))
-
-
 def inspect(blob, group, key):
     tool = reader()
-    if len(blob) < tool.ELF_HEADER.size:
-        raise ValueError("truncated ARM ELF")
-    header = tool.ELF_HEADER.unpack_from(blob)
-    if (header[0][:7] != b"\x7fELF\x01\x01\x01" or header[1:4] != (2, 40, 1)
-            or header[8] != tool.ELF_HEADER.size or header[7] != 0x05000200):
-        raise ValueError("expected ARM ELF32 soft-float executable")
+    header = arm_header(blob)
     programs = tool.elf_rows(blob, header[5], header[9], header[10], tool.PROGRAM)
     sections, names, symbols = tool.elf_sections_and_symbols(blob, header)
     if any(s[1] != 8 and s[4]+s[5] > len(blob) for s in sections):

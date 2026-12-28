@@ -19,6 +19,7 @@ else:
     sys.path.insert(0, str(ROOT))
     from scripts.acceptance import verify_group
     from scripts.delivery import check_image_target, linked_bytes, startup
+from scripts.arm_image import check_elf
 from devices.scripts.firmware_budget import check_budget, check_ram_sections, layout, measure, toolchain, tool_summary
 
 # Rust 1.100.1, slot A, bare then FreeRTOS. Flash, static span (including gaps).
@@ -159,8 +160,7 @@ def radio_elf(path, blob, profile, rtos, dp, slot):
     from elftools.elf.elffile import ELFFile
 
     elf = ELFFile(io.BytesIO(blob))
-    if elf.elfclass != 32 or not elf.little_endian or elf["e_machine"] != "EM_ARM":
-        raise ValueError("expected ARM ELF32")
+    check_elf(elf, "fr8029dp" if dp else "fr8029d")
     check_ram_sections(elf.iter_sections())
     symbols = {s.name: s for s in elf.get_section_by_name(".symtab").iter_symbols()}
     values = {name: s["st_value"] for name, s in symbols.items()}
@@ -235,6 +235,20 @@ RADIO_FLAGS = {
 }
 
 
+def reject_false_header(blob, *readers):
+    """Exercise actual budget entry points, not only the common parser."""
+    # Flip one unreviewed e_flags bit without touching any executable byte.
+    bad = blob[:36] + bytes([blob[36] ^ 8]) + blob[37:]
+    for read in readers:
+        try:
+            read(bad)
+        except ValueError as error:
+            if str(error) != "expected ARM ELF32 soft-float executable":
+                raise
+        else:
+            raise ValueError("unexpected ARM image flags accepted")
+
+
 def reject_false_symbols(blob, stacks, identity):
     """Change copies of real ARM metadata while preserving the application bytes."""
     from elftools.elf.elffile import ELFFile
@@ -307,6 +321,8 @@ def radio(group, folder):
                 path = folder / (stem + ".elf")
                 blob = path.read_bytes()
                 sizes = radio_elf(path, blob, profile, rtos, dp, slot)
+                if not seen:
+                    reject_false_header(blob, lambda data: radio_elf(path, data, profile, rtos, dp, slot))
                 seen[slot, profile] = sizes
                 base = "ota" if profile.startswith("ota") else profile.replace("dual", "peripheral")
                 rows.append(report(group, (chip, runtime, profile, slot), flags, blob,
@@ -379,6 +395,8 @@ def peripherals(work):
             identity = dict(chip="mh1902t", target=target, runtime=runtime)
             evidence = linked_bytes(blob, stacks, **identity)
             if key == "off":
+                reject_false_header(blob, lambda data: measure(data, "mh1902t", rtos),
+                                    lambda data: linked_bytes(data, stacks, **identity))
                 # Change only e_machine to EM_RISCV in memory. No artifact is rewritten.
                 foreign = blob[:18] + struct.pack("<H", 243) + blob[20:]
                 try:

@@ -9,12 +9,12 @@ import sys
 
 if __package__:
     from . import ci_details, doctor
-    from .assurance import JOBS
+    from .assurance import JOBS, SWIFT_PASS
     from .check_product import ROOT, fingerprint
     from .contract_review import unique
 else:
     import ci_details, doctor
-    from assurance import JOBS
+    from assurance import JOBS, SWIFT_PASS
     from check_product import ROOT, fingerprint
     from contract_review import unique
 
@@ -72,6 +72,17 @@ def state(doc):
     return f"{label(doc.get('status'))}/{label(doc.get('conclusion'))}"
 
 
+def special_details(folder, doc, wanted):
+    job = doc["name"]
+    key = ci_details.SPECIAL[job]
+    if key == "swift":
+        commands = [(name, command, SWIFT_PASS.get(step))
+                    for name, (step, (command, _)) in zip(wanted, JOBS[job].items())
+                    if step != "checkout"]
+        return ci_details.details(folder, doc, swift=commands)
+    return ci_details.details(folder, doc, wanted[list(JOBS[job]).index(key)], JOBS[job][key][0])
+
+
 def report(folder, revision, source, branch="main"):
     """Check one attempt only. Partial reruns must not borrow a job from a previous attempt."""
     run = read(folder/"run.json")
@@ -122,8 +133,7 @@ def report(folder, revision, source, branch="main"):
               and successes == len(steps) and selected == wanted)
         note = None
         if job in ci_details.SPECIAL:
-            key = ci_details.SPECIAL[job]
-            valid, note = ci_details.details(folder, doc, wanted[list(JOBS[job]).index(key)], JOBS[job][key][0])
+            valid, note = special_details(folder, doc, wanted)
             ok &= valid
         passed &= ok
         lines.append(f"- [{job}]({url}/job/{ident}) · {'passed' if ok else 'incomplete or failed'} · "
