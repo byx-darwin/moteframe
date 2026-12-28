@@ -24,7 +24,7 @@ PERIPHERALS = ("bare-sram", "freertos-sram", "bare-flash", "freertos-flash")
 # order (newline separator). Review the printed names before accepting drift.
 CASES = {
     "short-tests": "5a5d03c66107decf662566eb2f4310021b02eece8d5c2e10290c02a0c6679cd0",
-    "long-tests": "c9226c1593b13d1ee71b574ac2dd5147c140adeb91049a77d9ef66abc98c89d9",
+    "long-tests": "c7c37fc24339e6cb7a7915d0758fe5e858503bf4911a1f5ad5649f57144cea7e",
     "scheduler": "e981713d2ba7b5ca8459804919da71c5439ae5515d5fe1129ce4b3880131c3e7",
     "touch": "10bd2c95e25e08731eb16f9111ab0c424e82825d53b676969ee9647b3c0943bc",
     "m4": "55b6aad2de26b3f48be0ca8a6fc4386cc8fd7787e312a1e50bf2464d4618dcea",
@@ -244,9 +244,9 @@ def execute(name):
 
         if name == "central":
             base = "ble-central-board,ble-gatt-event-driven"
-            for packet, count in (("short", 16), ("long", 25)):
+            for packet, count in (("short", 16), ("long", 26)):
                 opts = ["--features", base + (",ble-gatt-dle" if packet == "long" else ""), "--test", "board_radio"]
-                host(packet+"-tests", opts + (["--", "--test-threads=1"] if packet == "long" else []), (count,))
+                host(packet+"-tests", opts + (["--", "--test-threads=8"] if packet == "long" else []), (count,))
                 output = command(["cargo", "clippy", "--locked", "--offline", *opts, FORMAT, "--", "-D", "warnings"])
                 record = artifact(output, Path("board_radio"), opts[1], name, packet+"-lint", "test")
                 if not record["profile"]["test"]:

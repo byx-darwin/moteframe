@@ -255,7 +255,7 @@ DEVICE_GROUPS = {
         "cargo test --locked --offline --features ble-dual-role-runner,ota-release-auth,ble-gatt-dle --test dual_runner",
         "cargo test --locked --offline --features ble-dual-role-runner,ota-admission-trace --lib --test dual_runner",
         "cargo test --locked --offline --features ble-ab-maintenance,ble-gatt-probe,ota-release-auth --lib --test ota_ab",
-        "cargo test --locked --offline --features ble-ab-maintenance,ble-gatt-dle,ota-release-auth --lib --test board_radio -- --test-threads=1",
+        "cargo test --locked --offline --features ble-ab-maintenance,ble-gatt-dle,ota-release-auth --lib --test board_radio -- --test-threads=8",
         "cargo clippy --locked --offline --features ble-ab-maintenance,ble-gatt-probe,ota-release-auth --lib --test ota_ab -- -D warnings",
         "cargo clippy --locked --offline --features ble-dual-role-runner --lib --test dual_runner -- -D warnings",
         "cargo clippy --locked --offline --features ble-dual-role-runner --lib --target thumbv8m.main-none-eabi -- -D warnings",

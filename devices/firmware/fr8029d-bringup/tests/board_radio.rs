@@ -28,7 +28,15 @@ const IRQ_ACK: usize = 0x4000_0020;
 const EVENT_STATUS: usize = 0x4000_0024;
 const IRQ_EVENT_END: u32 = 1 << 15;
 
+#[cfg(feature = "ble-gatt-dle")]
+static DLE_SESSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 thread_local! {
+    // Packet RAM is per test thread, but the SWD counters in the real transport
+    // are shared. Keep their lease across reconnects, through the last ACK read.
+    #[cfg(feature = "ble-gatt-dle")]
+    static DLE_LEASE: std::sync::MutexGuard<'static, ()> =
+        DLE_SESSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     static RAM: RefCell<[u8; 0x4000]> = const { RefCell::new([0; 0x4000]) };
     static EVENT_CLOCK: Cell<Option<u32>> = const { Cell::new(None) };
     static PREPARED_AT: Cell<Option<(usize, u32)>> = const { Cell::new(None) };
@@ -206,7 +214,11 @@ mod radio_hardware {
         Ok(())
     }
 
-    pub(super) fn set_rx_queue(_: u16) {}
+    pub(super) fn set_rx_queue(_: u16) {
+        // Receiver::start installs the ring before any Link::start can reset DLE.
+        #[cfg(feature = "ble-gatt-dle")]
+        super::DLE_LEASE.with(|_| {});
+    }
 
     #[allow(clippy::unnecessary_wraps, reason = "Mocks the fallible radio startup")]
     pub(super) fn initialize() -> Result<(), u32> {
@@ -302,6 +314,33 @@ fn connect_request_diagnostics_distinguish_hardware_and_decoder_rejections() {
 #[test]
 fn bare_mac_probe_uses_the_full_legacy_data_payload() {
     assert_eq!(gatt_board_radio::Radio::new().max_acl_fragment_len(), 27);
+}
+
+#[cfg(feature = "ble-gatt-dle")]
+#[test]
+#[allow(clippy::unwrap_used, reason = "Propagate fixture and worker failures")]
+fn parallel_links_cannot_reset_another_radios_dle_observations() {
+    use connect_probe::Receiver;
+
+    // Keep the first fixture alive until the second observes contention.
+    // Join the second only after the first test thread has released the bank.
+    let first = std::thread::spawn(|| {
+        let _radio = Receiver::start();
+        let (send, recv) = std::sync::mpsc::channel();
+        let next = std::thread::spawn(move || {
+            let busy = matches!(
+                DLE_SESSION.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            );
+            send.send(busy).unwrap();
+            let _radio = Receiver::start();
+        });
+        let busy = recv.recv().unwrap();
+        (next, busy)
+    });
+    let (next, busy) = first.join().unwrap();
+    next.join().unwrap();
+    assert!(busy);
 }
 
 #[cfg(feature = "ble-gatt-dle")]

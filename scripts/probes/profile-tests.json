@@ -190,6 +190,7 @@
       "gatt_board_radio::tests::queued_rx_uses_the_phy_of_its_receive_event",
       "gatt_board_radio::tests::repeated_data_can_track_the_anchor_but_is_never_delivered_twice",
       "gatt_board_radio::tests::supervision_timeout_retires_held_descriptors_before_new_session",
+      "parallel_links_cannot_reset_another_radios_dle_observations",
       "reset_recovers_the_radio_after_an_advertising_slot_never_completes"
     ]
   ],

@@ -292,6 +292,59 @@ def replay_image(opts, runtime):
 
 
 class Logs(unittest.TestCase):
+    def check_ota_interleaving(self, folder, revision, source, stamp, expected):
+        from scripts import guide_cases
+        path = folder/"device-regression.log"
+        original = path.read_text()
+        first, second = [f"{stamp} {name}: 1 passed, 0 skipped\n" for name in guide_cases.OTA["digest"]]
+        layout = f"{stamp} {guide_cases.LAYOUT}: 1 passed, 0 skipped\n"
+        dp = f"{stamp} {guide_cases.OTA['dp'][0]}: 1 passed, 0 skipped\n"
+        budgets = [line for line in original.splitlines(keepends=True) if '"group": "digest"' in line]
+        self.assertEqual(len(budgets), 16)
+
+        # Actions merged three stderr budgets before the second stdout result.
+        def interleave(count):
+            block = "".join(budgets[:count])
+            return original.replace(first+second+layout+block, first+block+second+layout)
+
+        mixed = interleave(3)
+        # Preserve all seven Actions timestamp digits. Equal timestamps are valid.
+        precise = mixed.replace(stamp, stamp[:-1]+".7174379Z")
+        reversed_tick = precise.replace(second.replace(stamp, stamp[:-1]+".7174379Z"),
+                                        second.replace(stamp, stamp[:-1]+".7174378Z"))
+        signed = guide_cases.OTA["signed"][1]
+        signed_failure = f"{stamp} test {signed} ... FAILED\n"
+        for valid in (mixed, interleave(len(budgets)), precise):
+            self.assertNotEqual(valid, original)
+            path.write_text(valid)
+            export = {}
+            text, ok = ar.report(folder, revision, source, budgets=export)
+            self.assertTrue(ok, text)
+            self.assertEqual(export, expected)
+        invalid = {
+            "missing": mixed.replace(second, ""),
+            "duplicate": mixed.replace(second, second+second),
+            "contradiction": mixed.replace(second, second+second.replace("1 passed", "0 passed")),
+            "reversed": mixed.replace(second, "").replace(first, second+first),
+            "after manifest": mixed.replace(second+layout, layout+second),
+            "wrong step": mixed.replace(second, "").replace(dp, dp+second),
+            "outside step": mixed.replace(second, second.replace(stamp, "2026-01-01T00:59:59Z")),
+            "duplicate budget": mixed.replace(budgets[1], budgets[0]),
+            "signed failure": mixed.replace(f"{stamp} {signed}:", signed_failure+f"{stamp} {signed}:"),
+            "100 ns reversal": reversed_tick,
+        }
+        for case, broken in invalid.items():
+            with self.subTest(case=case):
+                self.assertNotIn(broken, (mixed, precise))
+                path.write_text(broken)
+                export = {}
+                text, ok = ar.report(folder, revision, source, budgets=export)
+                self.assertFalse(ok)
+                stage = "device ELF budgets" if case == "duplicate budget" else "device Rust/OTA"
+                self.assertIn(stage+" · unverified", text)
+                self.assertEqual(export, {})
+        path.write_text(original)
+
     def test_digest_must_describe_one_image(self):
         from scripts import acceptance as ac
         from copy import deepcopy
@@ -485,6 +538,7 @@ class Logs(unittest.TestCase):
             self.assertEqual(sum(map(len, archive["groups"].values())), 86)
             self.assertEqual(archive["revision"], revision)
             self.assertEqual(archive["tool_differences"], {})
+            self.check_ota_interleaving(folder, revision, source, stamp, archive)
             device_log = folder/"device-regression.log"
             baseline = device_log.read_text()
             original_groups = archive["groups"]

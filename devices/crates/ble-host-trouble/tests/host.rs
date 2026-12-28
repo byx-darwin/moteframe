@@ -32,6 +32,17 @@ fn downstream_can_generate_and_resolve_a_private_address() {
     assert!(key.resolve_address(&address));
 }
 
+// Default and extended Host pools each have four process-wide slots.
+// Keep one complete stack per pool, including cancellation and teardown.
+// Bind the lease first so the resources, runner and stack drop before it.
+fn host_fixture() -> (std::sync::MutexGuard<'static, ()>, Resources) {
+    static POOL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let lease = POOL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    (lease, Resources::new())
+}
+
 #[derive(Debug, Default)]
 struct State {
     #[cfg(feature = "peripheral")]
@@ -135,7 +146,7 @@ fn count(b: &Backend, opcode: u8) -> usize {
 fn test_should_run_upstream_host_mtu_read_write_subscription_notification_and_disconnect() {
     let b = Backend::default();
     let h = HciController::new(Controller::new(b.clone(), Version::new(0x08, 0xffff, 1)));
-    let mut resources = Resources::new();
+    let (_pool, mut resources) = host_fixture();
     let stack = build(
         h,
         &mut resources,
@@ -269,7 +280,7 @@ fn test_should_propagate_malformed_link_control_through_the_actual_host_runner()
     let backend = Backend::default();
     let controller =
         HciController::new(Controller::new(backend.clone(), Version::new(6, 0xffff, 1)));
-    let mut resources = Resources::new();
+    let (_pool, mut resources) = host_fixture();
     let stack = build(
         controller,
         &mut resources,
@@ -350,7 +361,7 @@ fn inject_smp(backend: &Backend, command: &[u8]) {
 fn exchanges_secure_connections_public_keys_over_short_acl_fragments() {
     let backend = Backend::default();
     let hci = HciController::new(Controller::new(backend.clone(), Version::new(8, 0xffff, 1)));
-    let mut resources = Resources::new();
+    let (_pool, mut resources) = host_fixture();
     let stack = build(
         hci,
         &mut resources,
@@ -450,7 +461,7 @@ fn holds_nonbonded_ltk_until_the_controller_can_request_it() {
         Backend::default(),
         Version::new(8, 0xffff, 1),
     ));
-    let mut resources = Resources::new();
+    let (_pool, mut resources) = host_fixture();
     let stack = build(
         controller,
         &mut resources,
@@ -509,7 +520,7 @@ fn fixture_scan_report() -> LinkEvent {
 fn upstream_role_handoff_releases_the_only_host_slot_after_a_late_initiation() {
     let backend = Backend::default();
     let hci = HciController::new(Controller::new(backend.clone(), Version::new(8, 0xffff, 1)));
-    let mut resources = Resources::new();
+    let (_pool, mut resources) = host_fixture();
     let stack = build(
         hci.borrowed(),
         &mut resources,
@@ -599,7 +610,7 @@ fn upstream_role_handoff_releases_the_only_host_slot_after_a_late_initiation() {
 fn upstream_role_handoff_releases_a_late_peripheral_before_central_can_connect_again() {
     let backend = Backend::default();
     let hci = HciController::new(Controller::new(backend.clone(), Version::new(8, 0xffff, 1)));
-    let mut resources = Resources::new();
+    let (_pool, mut resources) = host_fixture();
     let stack = build(
         hci.borrowed(),
         &mut resources,
@@ -675,6 +686,27 @@ fn upstream_role_handoff_releases_a_late_peripheral_before_central_can_connect_a
 
 #[cfg(feature = "central")]
 #[test]
+fn parallel_central_trials_keep_the_full_packet_pool_for_each_peer() {
+    let start = std::sync::RwLock::new(());
+    std::thread::scope(|scope| {
+        // Release all readers together, including on a partial spawn failure.
+        let _gate = start.write().unwrap();
+        for i in 0..8 {
+            let start = &start;
+            scope.spawn(move || {
+                drop(start.read().unwrap());
+                if i % 2 == 0 {
+                    replay_echo_read(b"\x0bFR29READ", true);
+                } else {
+                    replay_echo_read(b"\x0bFR29REAE", false);
+                }
+            });
+        }
+    });
+}
+
+#[cfg(feature = "central")]
+#[test]
 fn upstream_central_scans_reconnects_and_receives_notifications_from_the_current_handles() {
     replay_echo_read(b"\x0bFR29READ", true);
 }
@@ -697,7 +729,7 @@ fn replay_echo_read(second_response: &[u8], success: bool) {
     let echo = GattEchoProfile::new(FIXTURE_SERVICE, FIXTURE_VALUE);
     let backend = Backend::default();
     let hci = HciController::new(Controller::new(backend.clone(), Version::new(8, 0xffff, 1)));
-    let mut resources = Resources::new();
+    let (_pool, mut resources) = host_fixture();
     let stack = build(
         hci,
         &mut resources,

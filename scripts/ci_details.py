@@ -250,15 +250,23 @@ def device_windows(lines, receipt):
     return windows
 
 
+def action_time(stamp):
+    """Order UTC log rows without losing the seventh fractional digit to datetime."""
+    match = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
+                         r"(?:\.([0-9]{1,9}))?(?:Z|\+00:00)", stamp)
+    if not match:
+        raise ValueError("expected a UTC log timestamp")
+    return datetime.fromisoformat(match[1]), (match[2] or "").ljust(9, "0")
+
+
 def rust_details(output, doc, labels, windows):
     rows, lines, _ = output
     direct = ci_cases.CASES
     # Two receiver commands defer the same pair. Each distinct test must be
     # replayed once, after the last deferral, in the step that builds its images.
-    replay = {name: step for group, step in (("dp", "psram"), ("digest", "digest"))
-              for name in guide_cases.OTA[group]}
+    replay = set(guide_cases.OTA["dp"] + guide_cases.OTA["digest"])
     pending = [name for _, _, ignored, _ in direct.values() for name in ignored]
-    if set(pending) != replay.keys():
+    if set(pending) != replay:
         raise ValueError("unmatched ARM test deferral")
     steps = {step["name"]: step for step in doc["steps"]}
     summaries = [i for i, line in enumerate(lines)
@@ -268,9 +276,9 @@ def rust_details(output, doc, labels, windows):
     for key, (start, _, stop) in windows.items():
         step = steps[labels[key]]
         stamps = [row[0] for row in rows[start:stop]]
+        times = [action_time(stamp) for stamp in stamps]
         if (not all(in_window(stamp, step) for stamp in stamps)
-                or any(datetime.fromisoformat(a) > datetime.fromisoformat(b)
-                       for a, b in zip(stamps, stamps[1:]))):
+                or any(a > b for a, b in zip(times, times[1:]))):
             raise ValueError("out-of-order or misplaced command output")
     last, starts = {}, {}
     for (case, expected), index in zip(direct.items(), summaries):
@@ -282,17 +290,28 @@ def rust_details(output, doc, labels, windows):
         starts[key] = index+1
         for name in expected[2]:
             last[name] = index
-    starts["digest"] = windows["digest"][1]+1
+    for key in ("signed", "digest"):
+        starts[key] = windows[key][1]+1
     for key, begin in starts.items():
         if any(line.lstrip().startswith(("running ", "test ")) for line in lines[begin:windows[key][2]]):
             raise ValueError("unexpected trailing Rust test output")
-    for name, key in replay.items():
-        index, = [i for i, line in enumerate(lines) if line.strip().startswith(name+":")]
+    # GitHub merges stdout (OTA cases) and stderr (ELF budgets) asynchronously.
+    # Bind each stream to the same step, preserving order within OTA stdout.
+    # The layout case runs once on signed images and again on the digest manifest.
+    ota_steps = {"psram": guide_cases.OTA["dp"], "signed": guide_cases.OTA["signed"],
+                 "digest": guide_cases.OTA["digest"] + guide_cases.OTA["manifest"]}
+    prefixes = tuple(name+":" for cases in ota_steps.values() for name in cases)
+    results = [i for i, line in enumerate(lines) if line.lstrip().startswith(prefixes)]
+    if len(results) != sum(map(len, ota_steps.values())):
+        raise ValueError("missing or duplicate OTA result")
+    for key, cases in ota_steps.items():
         _, end, stop = windows[key]
-        budget = next(i for i in range(end+1, stop) if lines[i].startswith(acceptance.BUDGET_PREFIX))
-        if (not max(last[name], end) < index < budget or lines[index] != f"{name}: 1 passed, 0 skipped"
-                or datetime.fromisoformat(rows[index][0]) < datetime.fromisoformat(rows[last[name]][0])):
-            raise ValueError("missing or conflicting OTA replay")
+        indices = [i for i in results if end < i < stop]
+        for name, index in zip(cases, indices, strict=True):
+            if lines[index] != f"{name}: 1 passed, 0 skipped":
+                raise ValueError("wrong OTA result or step")
+            if name in last and (index <= last[name] or action_time(rows[index][0]) < action_time(rows[last[name]][0])):
+                raise ValueError("OTA replay before last deferral")
     return (f"Rust {len(direct)} commands, {sum(v[1] for v in direct.values())} passed, "
             f"{len(pending)} deferrals · OTA {len(replay)}/{len(replay)} distinct replays")
 
@@ -340,6 +359,7 @@ def budget_details(output, doc, labels, windows):
 
 def details(folder, doc, name=None, command=None, *, swift=(), python=None, labels=None, budgets=None):
     key = SPECIAL[doc["name"]]
+    stage = key
     path = folder / (doc["name"]+".log")
     try:
         if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 32*1024*1024:
@@ -360,13 +380,16 @@ def details(folder, doc, name=None, command=None, *, swift=(), python=None, labe
             counts = python_cases.summary(transcript.splitlines(), full, ci=True)
             note += f" · Python {counts['passed']} passed ({counts['required']} required), 0 deferred"
         if key == "mh1902t":
+            stage = "device Rust/OTA"
             windows = device_windows(output[1], output[2])
             note += " · " + rust_details(output, doc, labels, windows)
+            stage = "device ELF budgets"
             archive = budget_details(output, doc, labels, windows)
             note += f" · {sum(map(len, archive['groups'].values()))} ELF budgets"
             if archive["tool_differences"]:
                 note += " · groups not directly comparable (different checker versions: " + ", ".join(
                     archive["tool_differences"]) + ")"
+        stage = key
         step, = [s for s in doc["steps"] if s["name"] == name]
         if step["conclusion"] == "skipped":
             return False, key+" · skipped"
@@ -374,7 +397,7 @@ def details(folder, doc, name=None, command=None, *, swift=(), python=None, labe
         if key == "miri" and labels:
             miri_setup(output, doc["steps"], labels["setup"], run_start)
     except (KeyError, ValueError, TypeError, OSError, StopIteration, RecursionError):
-        return False, key+" · unverified step or log identity"
+        return False, stage+" · unverified step or log identity"
     try:
         if step["status"] == "completed" and step["conclusion"] == "success":
             result = analyze(key, body)

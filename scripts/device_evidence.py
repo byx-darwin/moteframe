@@ -91,6 +91,7 @@ CENTRAL = (
     "test_should_use_real_typed_startup_commands_and_reject_unsupported_before_side_effects",
     "test_should_validate_standard_parameters_without_chip_register_units",
     "test_should_wait_for_host_reset_when_rx_future_is_polled_first",
+    "parallel_central_trials_keep_the_full_packet_pool_for_each_peer",
     "upstream_central_rejects_invalid_reads_before_enabling_notifications",
     "upstream_central_scans_reconnects_and_receives_notifications_from_the_current_handles",
 )
@@ -165,6 +166,7 @@ RADIO = (
     "gatt_board_radio::tests::repeated_data_can_track_the_anchor_but_is_never_delivered_twice",
     "gatt_board_radio::tests::supervision_timeout_retires_held_descriptors_before_new_session",
     "gatt_runner::maintenance::tests::link::ota_data_follows_the_att_mtu_of_each_connection",
+    "parallel_links_cannot_reset_another_radios_dle_observations",
     "reset_recovers_the_radio_after_an_advertising_slot_never_completes",
 )
 

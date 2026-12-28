@@ -742,7 +742,7 @@ class Assurance(unittest.TestCase):
             "handoff": (fw, ["--test ota_roles --test ota_ab", "ble-ota-role-switch --lib --target",
                              "ble-dual-role-runner --lib --test dual_runner", "ota-release-auth --test dual_runner",
                              "ble-gatt-dle --test dual_runner", "ota-admission-trace --lib --test dual_runner",
-                             "ble-gatt-probe,ota-release-auth --lib --test ota_ab", "--test board_radio -- --test-threads=1",
+                             "ble-gatt-probe,ota-release-auth --lib --test ota_ab", "--test board_radio -- --test-threads=8",
                              "ble-gatt-probe,ota-release-auth --lib --test ota_ab -- -D warnings",
                              "--test dual_runner -- -D warnings", "ble-dual-role-runner --lib --target"]),
             "mh1902t": (".", ["mh1902t-chip -- --check", "mh1902t-bringup/Cargo.toml -- --check",
