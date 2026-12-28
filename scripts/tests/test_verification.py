@@ -286,7 +286,31 @@ def device_commands():
                 yield line
 
 
+def replay_image(opts, runtime):
+    return (f"sdk-replay{opts} {runtime} mh1902t-replay: load=1234 B static=16 B "
+            f"MSP=2048 B task stacks=0 B sha256={'a'*64}")
+
+
 class Logs(unittest.TestCase):
+    def test_digest_must_describe_one_image(self):
+        from scripts import acceptance as ac
+        from copy import deepcopy
+        rows = [json.loads(line[len(ac.BUDGET_PREFIX):])["image"] for line in budget_lines()]
+        families = {group: [r for r in rows if r["group"] == group] for group in ac.MATRIX}
+        services = families["services"]
+        services[1]["elf_sha256"] = services[0]["elf_sha256"]
+        with self.assertRaises(ValueError):
+            ac.check_rows("services", services)
+        # Different feature labels can legitimately link the same image.
+        a, b = [r for r in families["digest"] if r["runtime"] == "bare" and
+                r["profile"] in ("ota", "ota-dle") and r["slot"] == "a"]
+        b["elf_sha256"] = a["elf_sha256"]
+        ac.check_rows("digest", families["digest"])
+        bad = deepcopy(families["digest"])
+        bad[families["digest"].index(b)]["bytes"]["load"] += 1
+        with self.assertRaises(ValueError):
+            ac.check_rows("digest", bad)
+
     def test_archive_rechecks_producer_limits(self):
         from scripts import acceptance as ac
         from copy import deepcopy
@@ -338,16 +362,24 @@ class Logs(unittest.TestCase):
         for runtime in ("bare", "freertos"):
             qemu.append(f"PASS {runtime} 3, corrupted startup data rejected")
             for opts in ev.REPLAY:
-                qemu.extend([f"sdk-replay{opts} {runtime} mh1902t-replay: ok",
+                qemu.extend([replay_image(opts, runtime),
                              f"PASS {runtime} reference handoff, IRQ9, three beats and bad init rejection"])
         faults = [f"{case.split('.')[-1]} ({case}) ... ok" for case in ev.FAULTS]
-        text = "\n".join([*qemu, cd.FAULT_COMMAND, *faults, f"Ran {len(faults)} tests in 0s", "OK"])
+        text = "\n".join([cd.MODEL_COMMAND, *qemu, cd.FAULT_COMMAND, *faults, f"Ran {len(faults)} tests in 0s", "OK"])
         self.assertIn("17/17", cd.analyze("mh1902t", text))
         for bad in (text.replace(" ... ok", " ... skipped", 1), text.replace(" ... ok", " ... ERROR", 1),
                     text.replace(faults[0], faults[0][:-2]+"skipped\n"+faults[0]),
                     text.replace(faults[0], faults[1]), text.replace(qemu[0], ""), text.replace(qemu[1], "other")):
             with self.assertRaises(ValueError):
                 cd.analyze("mh1902t", bad)
+
+    def test_contradictory_special_results(self):
+        from scripts import ci_details as cd
+        for marker in ("error: Miri execution failed", "error[E0080]: bad execution", "FAILED", "FAIL: run"):
+            for lines in ((marker, cd.MIRI), (cd.MIRI, marker)):
+                with self.subTest(lines=lines), self.assertRaises(ValueError):
+                    cd.analyze("miri", "\n".join(lines))
+        cd.analyze("miri", cd.MIRI)
 
     def test_matched_attempt_only(self):
         from scripts import ci_details as cd
@@ -424,15 +456,18 @@ class Logs(unittest.TestCase):
                         lines.extend(assurance.SWIFT_PASS.get(key, "").splitlines())
                 else:
                     lines.extend(python_lines(name))
+                    if cd.SPECIAL[name] == "miri":
+                        lines.extend(["##[group]Run "+cd.MIRI_INSTALL, cd.MIRI_INSTALL, cd.MIRI_SETUP, "##[endgroup]"])
                     command = ar.JOBS[name][cd.SPECIAL[name]][0]
                     lines.extend(["##[group]Run "+command, "##[endgroup]"])
                 if cd.SPECIAL[name] == "miri":
                     lines.append(cd.MIRI)
                 elif cd.SPECIAL[name] == "mh1902t":
+                    lines.append(cd.MODEL_COMMAND)
                     for runtime in ("bare", "freertos"):
                         lines.append(f"PASS {runtime} 3, corrupted startup data rejected")
                         for opts in ev.REPLAY:
-                            lines.extend([f"sdk-replay{opts} {runtime} mh1902t-replay: synthetic",
+                            lines.extend([replay_image(opts, runtime),
                                           f"PASS {runtime} reference handoff, IRQ9, three beats and bad init rejection"])
                     lines.append(cd.FAULT_COMMAND)
                     lines.extend(f"{c.split('.')[-1]} ({c}) ... ok" for c in ev.FAULTS)
@@ -449,6 +484,30 @@ class Logs(unittest.TestCase):
             self.assertIn("Miri · deferred locally · CI verified", text)
             self.assertEqual(sum(map(len, archive["groups"].values())), 86)
             self.assertEqual(archive["revision"], revision)
+            self.assertEqual(archive["tool_differences"], {})
+            device_log = folder/"device-regression.log"
+            baseline = device_log.read_text()
+            original_groups = archive["groups"]
+            for first, second in (("mh", "signed"), ("digest", "dp"), ("services", "mh")):
+                src, dst = (original_groups[g][0]["elf_sha256"] for g in (first, second))
+                device_log.write_text(baseline.replace(src, dst))
+                export = {}
+                self.assertFalse(ar.report(folder, revision, source, budgets=export)[1])
+                self.assertEqual(export, {})
+            model_errors = ("FAIL HARD_FAULT", "FAIL SYSTICK_CONFIG",
+                            "Expected only INIT_DATA_ERROR, got 1, ['FAIL HARD_FAULT']",
+                            "Replay case 9: expected 9, got (1, ['REF 01'])")
+            suite_errors = ("FAIL: test_late_wake", "ERROR: test_late_wake", "OK (skipped=1)",
+                            "AssertionError: False is not true", "  test_extra (__main__.ModelFaults.test_extra) ... FAIL",
+                            "  test_bad (__main__.Tests.test_bad) (freertos=False) ... \x1b[31mFAIL\x1b[0m")
+            for marker in (*model_errors, *suite_errors):
+                anchor = "PASS bare 3" if marker in model_errors else "Ran 17 tests"
+                self.assertIn(anchor, baseline)
+                device_log.write_text(baseline.replace(anchor, marker+"\n"+stamp+" "+anchor, 1))
+                export = {}
+                self.assertFalse(ar.report(folder, revision, source, budgets=export)[1])
+                self.assertEqual(export, {})
+            device_log.write_text(baseline)
             for name in ar.JOBS:
                 path = folder/(name+".log")
                 text = path.read_text()
@@ -513,6 +572,22 @@ class Logs(unittest.TestCase):
                 self.assertIn(before, original)
                 log.write_text(original.replace(before, after, 1))
                 self.assertFalse(ar.report(folder, revision, source)[1])
+            changed_tools = "\n".join(line.replace('"rustc": "1.0.0"', '"rustc": "1.1.0"')
+                                      if '"group": "dp"' in line else line for line in original.splitlines())
+            log.write_text(changed_tools)
+            export = {}
+            note, ok = ar.report(folder, revision, source, budgets=export)
+            self.assertTrue(ok, note)
+            self.assertIn("not directly comparable", note)
+            self.assertEqual(export["tool_differences"], {"rustc": {"1.0.0": ["digest", "mh", "services", "signed"],
+                                                                   "1.1.0": ["dp"]}})
+            for tool in ("rustc", "cargo", "rust-lld", "clang"):
+                invalid = original.replace(f'"{tool}": "1.0.0"', f'"{tool}": "１.０.０"')
+                self.assertNotEqual(invalid, original)
+                log.write_text(invalid)
+                export = {}
+                self.assertFalse(ar.report(folder, revision, source, budgets=export)[1])
+                self.assertEqual(export, {})
             # The time windows overlap deliberately. Only the owning command can emit a budget.
             rows = archive["groups"]["signed"]
             a, b = rows[:2]
@@ -528,7 +603,14 @@ class Logs(unittest.TestCase):
                 self.assertFalse(ar.report(folder, revision, source)[1])
             offline = folder/"offline-regression.log"
             source_log = offline.read_text()
-            for change in [source_log.replace("python_cases full", "python_cases reviewed"),
+            other = "cargo +stable miri setup"
+            extra = "\n".join(stamp+" "+s for s in ("##[group]Run "+other, "##[endgroup]", "error: Miri setup failed"))
+            callback = stamp+" ##[group]Run make callback-miri"
+            for change in [source_log.replace(cd.MIRI_SETUP, "other"),
+                           source_log.replace(cd.MIRI_SETUP, cd.MIRI_SETUP+"\n"+stamp+" "+other),
+                           source_log.replace(callback, extra+"\n"+callback),
+                           source_log.replace(cd.MIRI, cd.MIRI+"\n"+stamp+" error: Miri execution failed"),
+                           source_log.replace("python_cases full", "python_cases reviewed"),
                            source_log.replace("Ran 200", "FAILED (errors=1)\n"+stamp+" Ran 200"),
                            source_log.replace("Ran 200", "Ran 1 tests in 2s\n"+stamp+" Ran 200"),
                            source_log.replace(stamp+" ##[group]Run python3 -B scripts/assurance.py receipts",

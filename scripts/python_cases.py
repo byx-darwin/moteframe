@@ -43,6 +43,11 @@ REQUIRED = {
     "test_maintenance.MigrationAndRules.test_link_changes_keep_normative_text",
     "test_maintenance.MigrationAndRules.test_local_outcomes_and_skips",
     "test_maintenance.MigrationAndRules.test_live_guides_link_to_tasks",
+    "test_verification.Logs.test_digest_must_describe_one_image",
+    "test_verification.Logs.test_contradictory_special_results",
+    "test_maintenance.MigrationAndRules.test_fresh_decisions_cannot_move_between_clauses",
+    "test_maintenance.MigrationAndRules.test_release_profile_changes",
+    "test_maintenance.MigrationAndRules.test_evidence_route_changes",
 }
 SECRET_CASE = "test_secrets.WorktreeScanTests.test_only_public_metadata_in_real_checkouts_is_exempt"
 TCL_CASE = "test_assurance.Assurance.test_nor_tail_must_cover_distinct_states"

@@ -47,3 +47,7 @@ For downstream upgrades, check the [policy diff](../../../docs/standards/downstr
 and the [evidence checklist](../../../docs/standards/verification.md#条款验收方式).
 Inspect dependency sources and moved bin paths in the private checkout.
 Require new evidence for a newly strengthened constraint or a revised obligation.
+
+Inspect changes to the evidence method, check entry, acceptance criterion and
+direct release profile settings. Check new decision and evidence IDs against
+all past clauses in the supplied indexes, including both histories on rollback.

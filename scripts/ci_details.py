@@ -9,8 +9,11 @@ else:
     import device_evidence as evidence, python_cases, acceptance, ci_cases, guide_cases
 
 
+MODEL_COMMAND = "python3 -B devices/firmware/mh1902t-bringup/check.py"
 FAULT_COMMAND = "python3 -B devices/firmware/mh1902t-bringup/check_faults.py -v"
 MIRI = "Miri verified Rust callback and resource ownership"
+MIRI_INSTALL = "rustup toolchain install nightly-2026-05-12 --profile minimal --component miri,rust-src"
+MIRI_SETUP = "cargo +nightly-2026-05-12 miri setup"
 SPECIAL = {"offline-regression": "miri", "device-regression": "mh1902t", "mac-probe-regression": "swift"}
 
 
@@ -22,10 +25,14 @@ def analyze(key, body):
     if "##[error]" in body:
         raise ValueError("step logged an error")
     if key == "miri":
-        if body.splitlines().count(MIRI) != 1:
+        # The probe captures cargo's output and emits a single success line.
+        lines = [line.strip() for line in body.splitlines() if line.strip()]
+        if lines not in ([MIRI], ['"python3" -B scripts/sdk_probe.py miri', MIRI]):
             raise ValueError("missing or duplicate callback verification")
         return "Miri · callback and resource ownership 1/1"
-    model, faults = re.split("^"+re.escape(FAULT_COMMAND)+"$", body, flags=re.M)
+    builds, faults = re.split("^"+re.escape(FAULT_COMMAND)+"$", body, flags=re.M)
+    prelude, model = re.split("^"+re.escape(MODEL_COMMAND)+"$", builds, flags=re.M)
+    evidence.reject_failures(prelude)
     evidence.qemu(model)
     evidence.python_suite(faults, evidence.FAULTS)
     cases = len(evidence.FAULTS)
@@ -82,6 +89,25 @@ def command_output(output, step, command):
     if end > group or any(not in_window(stamp, step) for stamp, _, _ in rows[start:end]):
         raise ValueError("mixed step windows")
     return start, "\n".join(lines[body:end])
+
+
+def miri_setup(output, steps, title, run_start):
+    step, = [step for step in steps if step["name"] == title]
+    start, body = command_output(output, step, MIRI_INSTALL)
+    lines = output[1]
+    end = lines.index("##[endgroup]", start+1, run_start)
+    header = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines[start+1:end]]
+    commands = [line.strip() for line in header[:2]]
+    metadata = header[2:]
+    if metadata and metadata[0].startswith("shell: "):
+        metadata = metadata[1:]
+    if metadata and metadata[0] == "env:":
+        metadata = [line for line in metadata[1:] if not re.fullmatch(r"  [^: ]+:.*", line)]
+    if (step["status"] != "completed" or step["conclusion"] != "success" or metadata
+            or commands != [MIRI_INSTALL, MIRI_SETUP]
+            or any(line.startswith("##[group]Run ") for line in lines[end+1:run_start])):
+        raise ValueError("incomplete pinned Miri setup")
+    evidence.reject_failures(body)
 
 
 def swift_details(output, steps, commands):
@@ -293,15 +319,23 @@ def budget_details(output, doc, labels, windows):
         if (not end < index < stop or not in_window(rows[start][0], step)
                 or not in_window(rows[index][0], step) or not isinstance(tools, dict)
                 or tools.keys() != {"rustc", "cargo", "clang", "rust-lld"}
-                or not all(re.fullmatch(r"\d+\.\d+\.\d+", v) for v in tools.values())
+                or not all(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", v) for v in tools.values())
                 or step_tools.setdefault(key, tools) != tools):
             raise ValueError("wrong budget step or toolchain")
         versions[group] = tools
         groups[group].append(image)
+    identities = {}
     for group, images in groups.items():
-        acceptance.check_rows(group, images)
+        acceptance.check_rows(group, images, identities=identities)
+    differences = {}
+    for tool in ("rustc", "cargo", "clang", "rust-lld"):
+        by_version = {}
+        for group in sorted(groups):
+            by_version.setdefault(versions[group][tool], []).append(group)
+        if len(by_version) > 1:
+            differences[tool] = by_version
     return dict(schema=1, revision=context[0], run=doc["run_id"], attempt=doc["run_attempt"],
-                tools=versions, groups=groups)
+                tools=versions, tool_differences=differences, groups=groups)
 
 
 def details(folder, doc, name=None, command=None, *, swift=(), python=None, labels=None, budgets=None):
@@ -330,17 +364,23 @@ def details(folder, doc, name=None, command=None, *, swift=(), python=None, labe
             note += " · " + rust_details(output, doc, labels, windows)
             archive = budget_details(output, doc, labels, windows)
             note += f" · {sum(map(len, archive['groups'].values()))} ELF budgets"
-            if budgets is not None:
-                budgets.update(archive)
+            if archive["tool_differences"]:
+                note += " · groups not directly comparable (different checker versions: " + ", ".join(
+                    archive["tool_differences"]) + ")"
         step, = [s for s in doc["steps"] if s["name"] == name]
         if step["conclusion"] == "skipped":
             return False, key+" · skipped"
-        _, body = command_output(output, step, command)
+        run_start, body = command_output(output, step, command)
+        if key == "miri" and labels:
+            miri_setup(output, doc["steps"], labels["setup"], run_start)
     except (KeyError, ValueError, TypeError, OSError, StopIteration, RecursionError):
         return False, key+" · unverified step or log identity"
     try:
         if step["status"] == "completed" and step["conclusion"] == "success":
-            return True, analyze(key, body) + note
+            result = analyze(key, body)
+            if key == "mh1902t" and budgets is not None:
+                budgets.update(archive)
+            return True, result + note
     except (ValueError, IndexError):
         pass
     return False, incomplete(key, body)

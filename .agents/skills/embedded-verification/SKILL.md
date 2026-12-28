@@ -57,3 +57,7 @@ to match each deferred case to its later image test. Check the
 [exported budgets](../../../docs/standards/verification.md#预算归档) against
 the same runtime, slot and growth limits used at link time. A missing test
 or an exceeded limit blocks acceptance even when all three jobs are green.
+
+Reject mixed success and failure diagnostics in the same Miri or QEMU check.
+Compare matching ELF digests across all groups, including their resource values.
+Review checker version differences before comparing groups.

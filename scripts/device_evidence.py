@@ -277,7 +277,24 @@ def rust(output, cases, deferred=()):
         raise ValueError("incomplete Rust test summary")
 
 
+def reject_failures(output):
+    """Check terminal diagnostics, not test names or expected fault descriptions."""
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", output)
+    if re.search(r"^\s*(?:(?:FAIL(?:ED)?|FAILURES?)\b|(?:fatal )?error(?:s)?\b|Traceback \(most recent call last\)"
+                 r"|test result: FAILED\b|test .+ \.\.\. FAILED\b|thread .+ panicked at\b"
+                 r"|(?:\S+ )?(?:bare|freertos) mh1902t-replay:\s*(?:FAIL(?:ED)?|ERROR)\b)",
+                 plain, re.M | re.I):
+        raise ValueError("conflicting failure diagnostic")
+
+
 def python_suite(output, cases):
+    reject_failures(output)
+    if cases == FAULTS:
+        # The fault suite emits only verbose unittest rows and one terminal summary.
+        lines = [line for line in output.splitlines() if line.strip() and line.strip("-")]
+        if (len(lines) != len(cases)+2 or lines[-1] != "OK"
+                or not re.fullmatch(rf"Ran {len(cases)} tests in [0-9]+(?:\.[0-9]+)?s", lines[-2])):
+            raise ValueError("contradictory fault test output")
     passed = re.findall(r"^(test_\w+) \(([\w.]+)\) \.\.\. ok$", output, re.M)
     exact((case for name, case in passed if case.endswith("."+name)), cases)
     if (len(passed) != len(cases) or len(re.findall(r"^test_", output, re.M)) != len(cases)
@@ -287,11 +304,18 @@ def python_suite(output, cases):
 
 
 def qemu(output):
+    # check.py captures the child processes. Any other diagnostics (including
+    # wrapper failures without a FAIL prefix) conflict with a successful run.
+    image = re.compile(r"(?:sdk-(?:reference|replay)(?:,[a-z0-9]+)* )?(?:bare|freertos) "
+                       r"mh1902t-(?:model|reference|replay): load=[0-9]+ B static=[0-9]+ B MSP=[0-9]+ B "
+                       r"task stacks=[0-9]+ B sha256=[0-9a-f]{64}")
     starts = []
     profiles = []
     lines = output.splitlines()
     for i, line in enumerate(lines):
-        if line.startswith("PASS "):
+        if not line.strip() or image.fullmatch(line):
+            continue
+        if line.startswith("PASS ") and len(line.split()) >= 2:
             runtime = line.split()[1]
             if line == f"PASS {runtime} 3, corrupted startup data rejected":
                 starts.append(runtime)
@@ -300,6 +324,8 @@ def qemu(output):
                 profiles.append((runtime, lines[i-1].split()[0]))
             else:
                 raise ValueError("invalid QEMU result")
+        else:
+            raise ValueError("unexpected QEMU diagnostic")
     exact(starts, ("bare", "freertos"))
     exact(profiles, ((r, "sdk-replay"+opts) for r in ("bare", "freertos") for opts in REPLAY))
 

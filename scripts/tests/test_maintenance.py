@@ -240,6 +240,101 @@ class SwiftEvidence(unittest.TestCase):
 
 
 class MigrationAndRules(unittest.TestCase):
+    def test_fresh_decisions_cannot_move_between_clauses(self):
+        from copy import deepcopy
+        def record(tag):
+            rules = {k: dict(source=delivery.POLICIES[k][0], mode="inherit", scope="demo", evidence=tag+k)
+                     for k in ("DS-01", "DS-02", "RT-03", "RT-04")}
+            for key in ("RT-03", "RT-04"):
+                rules[key].update(mode="exception", reviewed=tag*40, protection="guard", reason="legacy",
+                                  approval=tag+"decision"+key, expires="2050-01-01", exit="migrate")
+            return dict(revision=tag*40, lock_sha256="e"*64, bin="demo", rules=rules)
+        a, b = record("a"), record("b")
+        current = deepcopy(a)
+        current["rules"]["DS-02"]["evidence"] = "batch"
+        for key in ("RT-03", "RT-04"):
+            current["rules"][key].update(evidence="batch", approval="joint-review")
+        delivery.upgrade(a, a)
+        delivery.upgrade(a, b)
+        delivery.check_rollback(a, current, previous=b)
+        for key, field in (("DS-02", "evidence"), ("RT-03", "evidence"), ("RT-03", "approval")):
+            for prior in (a, b):
+                bad = deepcopy(current)
+                bad["rules"][key][field] = prior["rules"]["RT-04"][field]
+                with self.subTest(key=key, field=field, prior=prior["revision"]), self.assertRaises(ValueError):
+                    delivery.check_rollback(a, bad, previous=b)
+            changed = deepcopy(b)
+            changed["rules"][key][field] = a["rules"]["RT-04"][field]
+            with self.subTest(key=key, field=field), self.assertRaises(ValueError):
+                delivery.upgrade(a, changed)
+        # Same product and framework. A changed identifier still cannot be borrowed.
+        for key, field in (("DS-02", "evidence"), ("RT-03", "evidence"), ("RT-03", "approval")):
+            for old_field in ("evidence", "approval"):
+                moved = deepcopy(a)
+                moved["rules"][key][field] = a["rules"]["RT-04"][old_field]
+                with self.subTest(key=key, field=field, old_field=old_field), self.assertRaises(ValueError):
+                    delivery.upgrade(a, moved)
+        renewed = deepcopy(a)
+        renewed["rules"]["RT-03"]["approval"] = "new-decision"
+        with self.assertRaises(ValueError):
+            delivery.upgrade(a, renewed)
+        renewed["rules"]["RT-03"]["evidence"] = "new-check"
+        delivery.upgrade(a, renewed)
+        updated = deepcopy(a)
+        updated["rules"]["RT-03"]["evidence"] = "supplement"
+        delivery.upgrade(a, updated)
+        closed = deepcopy(a)
+        closed["rules"]["RT-03"] = dict(source="runtime-safety.md", mode="inherit", scope="demo",
+                                        evidence=a["rules"]["DS-01"]["evidence"])
+        with self.assertRaises(ValueError):
+            delivery.upgrade(a, closed)
+        just_added = deepcopy(a)
+        del just_added["rules"]["RT-03"]
+        wrong = deepcopy(a)
+        wrong["rules"]["RT-03"]["approval"] = a["rules"]["RT-04"]["approval"]
+        with self.assertRaises(ValueError):
+            delivery.upgrade(just_added, wrong)
+
+    def test_release_profile_changes(self):
+        path = "Cargo.toml"
+        old = '[profile.release]\nopt-level = "s"\nlto = true\ncodegen-units = 1\npanic = "abort"'
+        new = '[profile.release]\nopt-level = "z"\nlto = "thin"\ncodegen-units = 4'
+        def delta(a, b):
+            with patch.object(delivery, "manifest_at", side_effect=[a, b]):
+                return delivery.review_scope([path], "a", "b")["release_profiles"]
+        self.assertEqual(delta(old, new)[path], {
+            "opt-level": dict(before="s", after="z"), "lto": dict(before=True, after="thin"),
+            "codegen-units": dict(before=1, after=4), "panic": dict(before="abort", after=None)})
+        self.assertEqual(delta(old, old), {})
+        self.assertEqual(delta(None, old)[path]["lto"], dict(before=None, after=True))
+        self.assertIsNone(delta(old, None)[path]["opt-level"]["after"])
+        self.assertNotIn("private", str(delta(old, old.replace('"s"', '"/private/value"'))))
+
+    def test_evidence_route_changes(self):
+        v = Path("docs/standards/verification.md")
+        row = "| `RT-03` | 离线回放、实板验证 | `make power-replay` | 原判据 |"
+        heading = "## 条款验收方式\n"
+        def compare(old, new):
+            return delivery.evidence_changes([(v, old)], [(v, new)])
+        original = heading+row
+        for field, a, b in (("methods", "离线回放、实板验证", "源码评审"),
+                            ("entry", "make power-replay", "make old-check"), ("criterion", "原判据", "新判据")):
+            result = compare(original, original.replace(a, b))
+            self.assertEqual(result[field], ["RT-03"])
+            self.assertEqual(sum(map(len, result.values())), 1)
+        self.assertEqual(compare("", original)["added"], ["RT-03"])
+        self.assertEqual(compare(original, "")["removed"], ["RT-03"])
+        self.assertFalse(any(compare(original, original.replace("离线回放、实板验证", "实板验证、离线回放")).values()))
+        with self.assertRaises(ValueError):
+            compare(original, original+"\n"+row)
+        docs = [[(v, original)], [(v, original.replace("原判据", "新判据"))]]
+        with patch.object(delivery, "policy_documents", side_effect=docs), \
+                patch.object(subprocess, "check_output", return_value=b""), patch("builtins.print") as emit:
+            delivery.compare_policies("a", "b")
+        report = json.loads(emit.call_args.args[0])
+        self.assertEqual(report["review"]["evidence_routes"]["criterion"], ["RT-03"])
+        self.assertNotIn("新判据", str(report))
+
     def test_strengthening_requires_its_own_evidence(self):
         from copy import deepcopy
         old = dict(revision="a"*40, bin="demo", lock_sha256="b"*64,

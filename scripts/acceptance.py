@@ -138,7 +138,11 @@ def check_layout(group, key, metrics):
         raise ValueError("inconsistent reference memory layout")
 
 
-def check_rows(group, rows):
+def check_rows(group, rows, *, identities=None):
+    # Share this ledger across one export only. Feature labels may differ
+    # when the linker eliminates a feature, but the image cannot change.
+    if identities is None:
+        identities = {}
     keys = []
     for row in rows:
         profile = row["profile"]
@@ -158,6 +162,10 @@ def check_rows(group, rows):
                 or bool(metrics["largest_gap"]) != bool(metrics["free"])
                 or row != budget_row(group, key, sizes, row["elf_sha256"])):
             raise ValueError("invalid budget record")
+        identity = (row["chip"], row["target"], row["runtime"], row["storage"], row["slot"],
+                    *(metrics[k] for k in BUDGET_METRICS))
+        if identities.setdefault(row["elf_sha256"], identity) != identity:
+            raise ValueError("one ELF digest has conflicting identities or sizes")
     verify_group(group, keys)
     images = dict(zip(keys, rows))
     for key, row in images.items():

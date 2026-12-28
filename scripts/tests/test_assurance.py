@@ -28,7 +28,8 @@ def outcomes(check):
         for runtime in ("bare", "freertos"):
             out += f"PASS {runtime} 3, corrupted startup data rejected\n"
             for options in evidence.REPLAY:
-                out += f"sdk-replay{options} {runtime} mh1902t-replay: load=1234 B\n"
+                out += (f"sdk-replay{options} {runtime} mh1902t-replay: load=1234 B static=16 B "
+                        f"MSP=2048 B task stacks=0 B sha256={'a'*64}\n")
                 out += f"PASS {runtime} reference handoff, IRQ9, three beats and bad init rejection\n"
     elif check == (evidence.flash,):
         out = "\n".join(evidence.FLASH)

@@ -150,15 +150,17 @@ EVIDENCE_METHODS = {
 }
 
 
-def evidence_routes(text):
-    """Read the live checklist, never treating its commands as instructions."""
+def route_rows(text, *, historical=False):
+    """Parse the table as data, including references to retired verification tools."""
     if __package__:
         from .check_skills import markdown, MASK
     else:
         from check_skills import markdown, MASK
     visible = [line.replace(MASK, "").strip() for kind, line in markdown(text, keep_code=True) if kind is None]
-    start, = [i for i, line in enumerate(visible) if line == "## 条款验收方式"]
-    targets = set(re.findall(r"^([a-z][a-z0-9-]*):", (ROOT/"Makefile").read_text(), re.M))
+    headings = [i for i, line in enumerate(visible) if line == "## 条款验收方式"]
+    if historical and not headings:
+        return {}
+    start, = headings
     routes = {}
     for line in visible[start+1:]:
         if line.startswith("#"):
@@ -170,16 +172,25 @@ def evidence_routes(text):
             raise ValueError("malformed clause evidence row")
         key, modes, entry, criterion = match.groups()
         kinds = modes.split("、")
-        if (EVIDENCE_ENTRIES.get(key) != entry or key in routes
-                or set(kinds) != EVIDENCE_METHODS.get(key) or len(kinds) != len(set(kinds))
-                or not criterion.strip()):
+        if (key in routes or len(kinds) != len(set(kinds)) or not all(k.strip() for k in kinds)
+                or not entry.strip() or not criterion.strip()):
             raise ValueError("duplicate or incomplete clause evidence")
+        routes[key] = (sorted(kinds), entry, criterion.strip())
+    return routes
+
+
+def evidence_routes(text):
+    """Validate only the live checklist against the current checkout."""
+    routes = route_rows(text)
+    targets = set(re.findall(r"^([a-z][a-z0-9-]*):", (ROOT/"Makefile").read_text(), re.M))
+    for key, (kinds, entry, _) in routes.items():
+        if EVIDENCE_ENTRIES.get(key) != entry or set(kinds) != EVIDENCE_METHODS.get(key):
+            raise ValueError("unexpected clause evidence route")
         if entry.startswith("make "):
             if entry[5:] not in targets:
                 raise ValueError("unknown verification target")
         elif not (re.fullmatch(r"scripts/[a-z_]+\.py", entry) and (ROOT/entry).is_file()):
             raise ValueError("unknown verification script")
-        routes[key] = (kinds, entry, criterion)
     if not routes.keys() == POLICIES.keys() == EVIDENCE_ENTRIES.keys() == EVIDENCE_METHODS.keys():
         raise ValueError("missing or unknown clause evidence route")
     return routes
@@ -283,6 +294,22 @@ def policy_changes(before, after):
     return report
 
 
+def evidence_changes(before, after):
+    def historical(documents):
+        tables = [text for path, text in documents if path.name == "verification.md"]
+        if not tables:
+            return {}
+        text, = tables
+        return route_rows(text, historical=True)
+
+    old, new = historical(before), historical(after)
+    shared = sorted(old.keys() & new.keys())
+    report = dict(added=sorted(new.keys()-old.keys()), removed=sorted(old.keys()-new.keys()))
+    for i, field in enumerate(("methods", "entry", "criterion")):
+        report[field] = [key for key in shared if old[key][i] != new[key][i]]
+    return report
+
+
 def manifest_at(revision, name):
     def git(*args):
         return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=ROOT, text=True,
@@ -302,7 +329,7 @@ def manifest_features(text):
         return sorted(values)
 
     if text is None:
-        return None, {}, {}, {}, {}, {}
+        return None, {}, {}, {}, {}, {}, {}
     manifest = tomllib.loads(text)
     features = {name: names(values) for name, values in manifest.get("features", {}).items()}
     tables = [("", manifest), ("workspace.", manifest.get("workspace", {}))]
@@ -336,7 +363,29 @@ def manifest_features(text):
                 raise ValueError("duplicate Cargo target")
             entries[key] = names(item.get("required-features", []))
             paths[key] = item.get("path")
-    return features.get("default", []), features, dependencies, entries, inputs, paths
+    release = manifest.get("profile", {}).get("release", {})
+    return features.get("default", []), features, dependencies, entries, inputs, paths, release
+
+
+def changed_release(old, new):
+    """Report only recognized direct release settings. Never print arbitrary TOML."""
+    def safe(key, value):
+        if key == "opt-level" and (type(value) is int and 0 <= value <= 3 or value in ("s", "z")):
+            return value
+        if key == "lto" and (type(value) is bool or value in ("off", "thin", "fat")):
+            return value
+        if key == "codegen-units" and type(value) is int and value > 0:
+            return value
+        if key == "panic" and value in ("abort", "unwind"):
+            return value
+        return None if value is None else "redacted"
+
+    result = {}
+    for key in ("opt-level", "lto", "codegen-units", "panic"):
+        a, b = old.get(key), new.get(key)
+        if type(a) is not type(b) or a != b:
+            result[key] = dict(before=safe(key, a), after=safe(key, b))
+    return result
 
 
 def changed_inputs(old, new):
@@ -395,7 +444,7 @@ def default_dependencies(manifest):
 def review_scope(files, before, after):
     """Conservative manual review list. A changed source is not necessarily an API break."""
     result = dict(standards=[], tools=[], interface_candidates=[], platform_inputs=[], manifests=[],
-                  defaults={}, forwarding={}, entries={}, dependency_inputs={}, entry_paths={}, other=[])
+                  defaults={}, forwarding={}, entries={}, dependency_inputs={}, entry_paths={}, release_profiles={}, other=[])
 
     files = sorted(files)
     for name in files:
@@ -421,6 +470,9 @@ def review_scope(files, before, after):
             old, new = (manifest_features(manifest_at(rev, name)) for rev in (before, after))
             if old[0] != new[0]:
                 result["defaults"][name] = dict(before=old[0], after=new[0])
+            release = changed_release(old[6], new[6])
+            if release:
+                result["release_profiles"][name] = release
             inputs = changed_inputs(old[4], new[4])
             if inputs:
                 result["dependency_inputs"][name] = inputs
@@ -444,14 +496,16 @@ def review_scope(files, before, after):
 
 
 def compare_policies(before, after):
-    changes = policy_changes(policy_documents(before), policy_documents(after))
+    old, new = policy_documents(before), policy_documents(after)
+    changes = policy_changes(old, new)
     # Treat renames as removal plus addition to show both ends of a moved API.
     paths = subprocess.check_output(
         ["git", "--no-replace-objects", "diff", "--no-ext-diff", "--no-renames",
          "--name-only", "-z", before, after, "--"], cwd=ROOT, timeout=30)
     files = [part.decode() for part in paths.split(b"\0") if part]
-    print(json.dumps(dict(before=before, after=after, changes=changes,
-                          review=review_scope(files, before, after)), sort_keys=True))
+    review = review_scope(files, before, after)
+    review["evidence_routes"] = evidence_changes(old, new)
+    print(json.dumps(dict(before=before, after=after, changes=changes, review=review), sort_keys=True))
     return changes
 
 
@@ -720,45 +774,57 @@ def product_history(folder, old, new):
         raise ValueError("product fast-forward unproven: recover history or supply --rollback with historical evidence")
 
 
-def newly_strengthened(old, new):
-    return {key for key, rule in new["rules"].items()
-            if rule["mode"] == "strengthen" and old["rules"].get(key, {}).get("mode") != "strengthen"}
+def review_update(new, histories, revised, *, rollback=False):
+    """Determine obligations first. New decisions must be fresh across every prior clause."""
+    validate_record(new)
+    fresh = set(revised) & new["rules"].keys()
+    decisions, used, closures, replaced = set(), set(), set(), set()
+    if rollback:
+        fresh.add("DS-02")
+    for old in histories:
+        validate_record(old)
+        if old["bin"] != new["bin"] or not old["rules"].keys() <= new["rules"].keys():
+            raise ValueError("review missing product or policy coverage")
+        if any(k in old and k not in new for k in ("profile", "artifact")):
+            raise ValueError("cannot drop product selection or artifact")
+        for rule in old["rules"].values():
+            used.add(rule["evidence"])
+            if "approval" in rule:
+                used.add(rule["approval"])
+        changed = any(old.get(k) != new.get(k) for k in ("revision", "lock_sha256", "profile", "artifact"))
+        if changed:
+            fresh.add("DS-02")
+        for key, row in new["rules"].items():
+            previous = old["rules"].get(key, {})
+            # Inherited clauses outside the decision may return unchanged with their target.
+            if (key == "DS-02" or row["mode"] == "exception") and previous.get("evidence") != row["evidence"]:
+                replaced.add(key)
+            if row["mode"] == "exception":
+                fields = ("mode", "source", "scope", "expires", "reason", "protection", "exit", "approval")
+                if rollback or changed or key in fresh or any(previous.get(k) != row[k] for k in fields):
+                    decisions.add(key)
+                continue
+            if previous and (previous["scope"] != row["scope"] or
+                             previous.get("constraint") is not None and previous["constraint"] != row.get("constraint")):
+                raise ValueError("scope or constraint changes require a newly reviewed exception")
+            if previous.get("mode") == "exception":
+                closures.add(key)
+            if row["mode"] == "strengthen" and previous.get("mode") != "strengthen":
+                fresh.add(key)
+    # A single new run may cover multiple current clauses. Only compare with history.
+    for key in sorted(fresh | decisions | closures | replaced):
+        if new["rules"][key]["evidence"] in used:
+            if key in closures:
+                raise ValueError(f"{key}: exception closure requires new evidence")
+            if key == "DS-02":
+                raise ValueError("DS-02: refresh upgrade or rollback verification evidence")
+            raise ValueError(f"{key}: supply new verification evidence")
+        if key in decisions and new["rules"][key]["approval"] in used:
+            raise ValueError(f"{key}: supply new exception approval")
 
 
 def upgrade(old, new, *, revised=()):
-    """Do not silently drop inherited coverage or carry decisions across a change."""
-    validate_record(old)
-    validate_record(new)
-    if old["bin"] != new["bin"] or not old["rules"].keys() <= new["rules"].keys():
-        raise ValueError("review missing product or policy coverage")
-    if "profile" in old and "profile" not in new:
-        raise ValueError("cannot remove release selection")
-    if "artifact" in old and "artifact" not in new:
-        raise ValueError("cannot drop product evidence")
-    prior = {rule["evidence"] for rule in old["rules"].values()}
-    for key in newly_strengthened(old, new) | (set(revised) & new["rules"].keys()):
-        if new["rules"][key]["evidence"] in prior:
-            raise ValueError("recheck scope and supply new evidence for revised or strengthened clauses")
-    changed = any(old.get(key) != new.get(key) for key in ("revision", "lock_sha256", "profile", "artifact"))
-    for key, rule in old["rules"].items():
-        replacement = new["rules"][key]
-        if (rule["mode"] == "exception" and replacement["mode"] != "exception"
-                and rule["evidence"] == replacement["evidence"]):
-            raise ValueError("exception closure requires new evidence")
-        if replacement["mode"] == "exception":
-            # Approval and evidence must both track a new or changed decision.
-            fields = ("mode", "source", "scope", "expires", "reason", "protection", "exit")
-            if changed or any(rule.get(field) != replacement[field] for field in fields):
-                if (rule.get("approval") == replacement["approval"]
-                        or rule["evidence"] == replacement["evidence"]):
-                    raise ValueError("renew both approval and evidence for the exception")
-        if changed and key == "DS-02":
-            if rule["evidence"] == replacement["evidence"]:
-                raise ValueError("refresh upgrade or compatibility evidence")
-        if (rule["scope"] != replacement["scope"] or
-                (rule["mode"] == "strengthen" and rule["constraint"] != replacement.get("constraint"))):
-            if replacement["mode"] != "exception" or rule["evidence"] == replacement["evidence"]:
-                raise ValueError("scope or constraint changes require a newly reviewed exception")
+    review_update(new, (old,), revised)
 
 
 def check_rollback(original, current, *, previous, revised=()):
@@ -771,17 +837,7 @@ def check_rollback(original, current, *, previous, revised=()):
     if original.get("artifact") != current.get("artifact"):
         raise ValueError("rollback artifact differs")
     # A rollback is a new decision even if the inputs at A and B are identical.
-    validate_record(previous)
-    revised = set(revised) | newly_strengthened(original, current) | newly_strengthened(previous, current)
-    for history in (original, previous):
-        upgrade(history, current, revised=revised)
-        for key, old in history["rules"].items():
-            row = current["rules"][key]
-            if row["mode"] == "exception" and (old.get("approval") == row["approval"]
-                                               or old["evidence"] == row["evidence"]):
-                raise ValueError("rollback requires fresh exception approval and evidence")
-        if history["rules"]["DS-02"]["evidence"] == current["rules"]["DS-02"]["evidence"]:
-            raise ValueError("rollback requires fresh verification")
+    review_update(current, (original, previous), revised, rollback=True)
 
 
 def check_config(*directories):
