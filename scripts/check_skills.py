@@ -341,6 +341,9 @@ def verify_lock(root, expected):
 
 RESOURCES = (
     ".github/workflows/check.yml", "Makefile", "devices/crates/moteframe-services/src/resources.rs",
+    "devices/runtimes/freertos/verify.rs", "devices/scripts/ble_ota.swift",
+    "devices/firmware/fr8026d-bringup/build.rs", "devices/firmware/fr8029d-bringup/build.rs",
+    "devices/firmware/fr8029dp-bringup/build.rs", "devices/firmware/fr8029dp-bringup/tools/check_gatt_client_stack.py",
     "scripts/assurance.py", "scripts/device_evidence.py", "scripts/probes/flash-evidence.tcl", "scripts/tests/test_assurance.py",
     "scripts/probes/joint-example.json", "scripts/probes/consumer.rs",
     "scripts/acceptance.py", "scripts/sdk_probe.py", "scripts/tests/test_acceptance.py",

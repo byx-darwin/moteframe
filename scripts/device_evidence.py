@@ -321,3 +321,30 @@ CHECKS = {
                 (qemu,), (python_suite, FAULTS)),
     "recovery": ((flash,), (python_suite, RECOVERY)),
 }
+
+
+GATT_FLOOR = 512  # FR8029DP FreeRTOS GATT client fixture only, bytes.
+
+
+def gatt_replay(statuses, phase, requests, completed_tx, tx_pending, cleared, timing, stack, watermark, live):
+    """Check the observed trace independently of the synthetic peer's response code."""
+    if statuses != [0, 1, 6] or phase != 4:
+        raise ValueError("incomplete GATT terminal state")
+    if requests[-4:] != [bytes.fromhex("0a 0c 00"), bytes.fromhex("12 0d 00 01 00"),
+                        bytes.fromhex("12 0c 00") + bytes(range(1, 21)), bytes.fromhex("12 0c 00 a1 01")]:
+        raise ValueError("wrong GATT read, subscription, write or split echo request")
+    if tx_pending or completed_tx != (3, b"\x02\x13") or cleared != bytes(20):
+        raise ValueError("missing disconnect or stale GATT request")
+    state, limit, polls, gap = timing
+    if state != 4 or limit != 1_000_000 or polls <= 10 or not 0 < gap <= limit:
+        raise ValueError("invalid BLE service timing")
+    # A completely untouched stack or unsampled PSP is not a measurement.
+    if not GATT_FLOOR <= min(watermark, live) <= max(watermark, live) < stack:
+        raise ValueError(f"invalid GATT stack measurement: {watermark}/{live} B, floor {GATT_FLOOR} B")
+
+
+def gatt_summary(digest, watermark, live, timing):
+    _, limit, polls, gap = timing
+    return (f"ELF SHA-256 {digest} · watermark {watermark} B · "
+            f"minimum live PSP margin {live} B · floor {GATT_FLOOR} B · "
+            f"{polls} polls · maximum service gap {gap}/{limit} µs")

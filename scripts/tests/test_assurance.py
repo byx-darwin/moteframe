@@ -886,7 +886,12 @@ class Assurance(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "digest"):
                 delivery.check_artifact(a, elf, policy)
             c = index(migrated, 256, "reverified")
+            b["artifact"]["product_revision"] = "f"*40
             delivery.check_rollback(a, c, previous=b)
+            relaxed = copy.deepcopy(c)
+            relaxed["artifact"]["budget_sha256"] = b["artifact"]["budget_sha256"]
+            with self.assertRaisesRegex(ValueError, "rollback artifact"):
+                delivery.check_rollback(a, relaxed, previous=b)
             delivery.check_artifact(c, elf, policy)
 
     def test_nor_tail_must_cover_distinct_states(self):
@@ -913,3 +918,214 @@ foreach {sector index} {app 10 header 32 header 56} { catch {trial restore} }
                 result = subprocess.run(["tclsh", str(probe)], capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, passed)
                 self.assertEqual(evidence.FLASH[-1] in result.stdout, passed)
+
+
+class ProbeAndHistoryTests(unittest.TestCase):
+    def test_mac_self_tests_are_distinct_from_builds(self):
+        from scripts import assurance as gate
+        from unittest.mock import patch
+        job = gate.JOBS["mac-probe-regression"]
+        self.assertEqual({k for k, (_, outputs) in job.items() if not outputs},
+                         {"type_peripheral", "type_ota", "secure_build", "mic1", "m4"})
+        self.assertEqual(len(set(gate.SWIFT_PASS.values())), 8)
+        for key, line in gate.SWIFT_PASS.items():
+            with patch.object(gate, "receipt") as emit:
+                for bad in ("", line+"\n"+line, "SKIP\n"+line, line+" partial",
+                            gate.SWIFT_PASS["faults" if key == "ota" else "ota"]):
+                    with self.assertRaises(ValueError):
+                        gate.swift_result(key, bad)
+                emit.assert_not_called()
+                gate.swift_result(key, line+"\n")
+                emit.assert_called_once_with("tested")
+
+    def test_nonzero_exit_cannot_issue_swift_receipt(self):
+        import os
+        import subprocess
+        import tempfile
+        from scripts import assurance as gate
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "result"
+            command, _ = gate.swift_test("ota", "echo 'BLE OTA client tests passed'; exit 7")
+            result = subprocess.run(["bash", "-ec", command], cwd=ROOT,
+                                    env=dict(os.environ, GITHUB_OUTPUT=str(output)), capture_output=True)
+            self.assertEqual(result.returncode, 7)
+            self.assertFalse(output.exists())
+
+    def test_stack_gate_is_required_even_without_assertions(self):
+        import subprocess
+        from scripts import assurance as gate
+        path = ROOT / "devices/firmware/fr8029dp-bringup/tools/check_gatt_client_stack.py"
+        result = subprocess.run([sys.executable, "-O", "-B", str(path), "absent.elf"],
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires assertions", result.stderr)
+        workflow = (ROOT / ".github/workflows/check.yml").read_text()
+        for part in ("        id: stack", "steps.stack.outputs.gatt_stack",
+                     "tools/check_gatt_client_stack.py", "--profile gatt"):
+            self.assertIn(part, workflow)
+            with self.assertRaises(ValueError):
+                gate.workflow(workflow.replace(part, ""))
+        self.assertIn(("stack.gatt_stack", "steps.stack.outputs.gatt_stack", "passed"),
+                      list(gate.fields("device-regression")))
+
+    def test_product_history_independent_of_framework(self):
+        import os
+        import subprocess
+        import tempfile
+        clean = {k:v for k,v in os.environ.items() if not k.startswith("GIT_")}
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "core.hooksPath=/dev/null",
+                    "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "-c", "commit.gpgSign=false", *args], cwd=tmp, env=clean, text=True).strip()
+
+            def commit(name):
+                git("commit", "--quiet", "--allow-empty", "-m", name)
+                return {"artifact": {"product_revision": git("rev-parse", "HEAD")}}
+
+            git("init", "-q")
+            first, second = commit("one"), commit("two")
+            git("checkout", "--quiet", "--detach", first["artifact"]["product_revision"])
+            other = commit("other")
+            delivery.product_history(tmp, first, second)
+            delivery.product_history(tmp, second, second)
+            for old in (second, other, {"artifact": {"product_revision": "a"*40}}):
+                with self.assertRaises(ValueError):
+                    delivery.product_history(tmp, old, first if old == second else second)
+
+            # Exercise the delivery entry point with a *constant* framework pin.
+            product = Path(tmp)
+            (product / "Cargo.toml").write_text('[[bin]]\nname="demo"\n')
+            lock = product / "Cargo.lock"
+            lock.write_text('version=4\n[[package]]\nname="demo"\nversion="0.1.0"\n')
+            framework = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+
+            def write_index(name, commit):
+                path = product / name
+                rules = {key: dict(source="downstream.md", scope="app", mode="inherit", evidence=name)
+                         for key in ("DS-01", "DS-02")}
+                artifact = dict(commit["artifact"], source="src/main.rs", runtime="bare", chip="example",
+                                board="evb", budget_sha256="a"*64, elf_sha256="b"*64,
+                                flash=256, static_ram=16, msp=128, tasks=0)
+                profile = dict(target="thumbv7m-none-eabi", features=[], framework={"core": []})
+                path.write_text(json.dumps(dict(bin="demo", revision=framework, rules=rules,
+                    lock_sha256=delivery.digest(lock.read_bytes()), profile=profile, artifact=artifact)))
+                return path
+
+            with self.assertRaisesRegex(ValueError, "product fast-forward"):
+                delivery.downstream(write_index("candidate", first), "demo", write_index("previous", second),
+                                    elf=product / "demo.elf", budget=product / "budget.json")
+
+    def test_kernel_preflight_with_isolated_checkout(self):
+        import os
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            kernel = folder / "kernel"
+            config = folder / "firmware/demo/freertos"
+            for directory in (kernel / "include", kernel / "portable/GCC/ARM_CM33_NTZ/non_secure",
+                              config / "freestanding", folder / "runtimes/freertos"):
+                directory.mkdir(parents=True)
+            env = {k:v for k,v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(OUT_DIR=str(folder), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "core.hooksPath=/dev/null",
+                    "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+                    cwd=kernel, env=env, text=True).strip()
+
+            bridge = folder / "runtimes/freertos/moteframe_freertos.h"
+            bridge.write_text("shared")
+            git("init", "-q")
+            for name in ("tasks.c", "list.c", "include/task.h", "portable/GCC/ARM_CM33_NTZ/non_secure/portmacro.h"):
+                (kernel / name).write_text("reference\n")
+            git("add", ".")
+            git("commit", "-qm", "reference")
+            pin = git("rev-parse", "HEAD")
+            src = (ROOT / "devices/runtimes/freertos/verify.rs").read_text()
+            original = "0adc196d4bd52a2d91102b525b0aafc1e14a2386"
+            self.assertEqual(src.count(original), 1)
+            for chip in ("fr8026d", "fr8029d", "fr8029dp"):
+                build = (ROOT / f"devices/firmware/{chip}-bringup/build.rs").read_text()
+                self.assertIn('path = "../../runtimes/freertos/verify.rs"', build)
+                self.assertLess(build.index("verify::kernel("), build.index('let config = root.join("freertos")')
+                                if chip != "fr8029d" else build.index("Ok(kernel)"))
+            # Substitute only the test commit. No network or real SDK is required.
+            (folder / "Cargo.toml").write_text(
+                '[package]\nname="kernel-test"\nversion="0.1.0"\nedition="2021"\n'
+                '[lib]\npath="lib.rs"\n[workspace]\n')
+            (folder / "lib.rs").write_text("#![no_std]\n")
+            env["CARGO_TARGET_DIR"] = str(folder / "target")
+            test = folder / "build.rs"
+            test.write_text(src.replace(original, pin) + '''
+fn main() -> Result<(), Box<dyn Error>> {
+    kernel(&Path::new("kernel").canonicalize()?, Path::new("firmware/demo"))
+}
+''')
+            def probe(reason=None):
+                r = subprocess.run(["cargo", "check", "--offline", "--quiet", "--manifest-path",
+                                    str(folder / "Cargo.toml")], cwd=ROOT, env=env, text=True, capture_output=True)
+                if reason:
+                    self.assertNotEqual(r.returncode, 0)
+                    self.assertIn(reason, r.stderr)
+                else:
+                    self.assertEqual(r.returncode, 0, r.stderr)
+
+            probe()
+            bridge.unlink()
+            probe("bridge")
+            bridge.symlink_to(kernel / "tasks.c")
+            probe("bridge")
+            bridge.unlink()
+            bridge.write_text("shared")
+            for header in (config / bridge.name, config / "task.h", config / "freestanding/portmacro.h",
+                           folder / "runtimes/freertos/task.h"):
+                header.write_text("shadow")
+                probe("shadowed")
+                header.unlink()
+            (kernel / ".git/info/exclude").write_text("ignored.h\n")
+            for name in ("ignored.h", "other.h"):
+                (kernel / name).write_text("extra")
+                probe("dirty")
+                (kernel / name).unlink()
+            git("update-index", "--assume-unchanged", "tasks.c")
+            probe()
+            task = kernel / "tasks.c"
+            stamp = task.stat().st_mtime_ns
+            task.write_text("different\n")
+            os.utime(task, ns=(stamp, stamp))
+            probe("input bytes")
+            task.write_text("reference\n")
+            os.utime(task, ns=(stamp, stamp))
+            probe()
+            git("commit", "--allow-empty", "-qm", "other")
+            probe("V11.2.0")
+
+    def test_gatt_terminal_and_stack_boundaries(self):
+        good = dict(statuses=[0, 1, 6], phase=4,
+                    requests=[b"\x0a\x0c\0", b"\x12\x0d\0\x01\0",
+                              b"\x12\x0c\0" + bytes(range(1, 21)), b"\x12\x0c\0\xa1\x01"],
+                    completed_tx=(3, b"\x02\x13"), tx_pending=False, cleared=bytes(20), timing=(4, 1000000, 11, 1000000),
+                    stack=4096, watermark=512, live=512)
+        evidence.gatt_replay(**good)
+        self.assertIn("1000000/1000000 µs", evidence.gatt_summary("a"*64, 512, 512, good["timing"]))
+        for change in (dict(statuses=[0, 1]), dict(phase=3), dict(requests=good["requests"][1:]),
+                       dict(completed_tx=None), dict(tx_pending=True), dict(completed_tx=(2, b"\x02\x13")), dict(cleared=b"\x01"*20), dict(timing=(4, 1000000, 10, 1)),
+                       dict(timing=(4, 1000000, 11, 1000001)), dict(live=511), dict(watermark=511),
+                       dict(live=4096), dict(watermark=4096)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                evidence.gatt_replay(**(good | change))
+
+    def test_build_helper_is_the_only_new_public_path(self):
+        from scripts.check_boundary import allowed
+        for filename in ("verify.rs", "verify.rs.bak", "verify.c", "other.rs", "kernel/tasks.c"):
+            self.assertEqual(allowed("devices/runtimes/freertos/" + filename), filename == "verify.rs")
+
+    def test_elf_copies_required_for_both_slots(self):
+        from scripts.assurance import workflow
+        text = (ROOT / ".github/workflows/check.yml").read_text()
+        for marker in ('$artifact.elf', '$dp_stem.elf', '$images/$runtime-$slot-$role.elf'):
+            with self.assertRaisesRegex(ValueError, "retention"):
+                workflow(text.replace(marker, "missing"))

@@ -291,6 +291,32 @@ def device_group(name):
     receipt("checked")
 
 
+SWIFT_PASS = {
+    "connect": "BLE probe advertisement, exchange, FR8029DP sequence and clock checks passed",
+    "compat": "SDK probe target and advertisement checks passed",
+    "ota": "BLE OTA client tests passed",
+    "faults": "BLE OTA fault injection tests passed",
+    "peripheral": "BLE peripheral echo, backpressure, split notifications and subscription isolation passed\n"
+                  "Central qualification requires full, sequential reconnect rounds from the same peer",
+    "secure": "PASS App framing and OTA manifest",
+    "finish": "PASS FINISH replay evidence and single authenticated retry write",
+    "fr26": "PASS FR26 pre-auth RESUME denial, sector resume, bounded FINISH batches, persistent recovery and activation",
+}
+
+
+def swift_result(key, output):
+    if output.splitlines() != SWIFT_PASS[key].splitlines():
+        raise ValueError(f"{key}: missing, extra or mismatched self-test output")
+    print(SWIFT_PASS[key])
+    receipt("tested")
+
+
+def swift_test(key, command):
+    # Wait for the process to exit successfully before accepting even a perfect marker.
+    return (f"output=$({command}) && printf '%s\\n' \"$output\" | "
+            f"python3 -B scripts/assurance.py swift {key}"), ("tested",)
+
+
 JOBS = {
     "offline-regression": {
         "secrets": ("make secrets", ()),
@@ -308,6 +334,7 @@ JOBS = {
         "signed": ("scripts/profile_budget.py signed ", ("signed", "ota_signed")),
         "summaries": ("make peripheral-summary ", ("product", "mh", "services")),
         "psram": ("scripts/profile_budget.py dp ", ("dp", "ota_dp")),
+        "stack": ('cargo build --locked --offline --profile gatt --target thumbv8m.main-none-eabi --bin fr8029dp-heartbeat --features freertos,psram,ble-gatt-client,ble-service-timing', ("gatt_stack",)),
         "digest": ("scripts/profile_budget.py digest ", ("digest", "ota_digest", "ota_manifest")),
         "recovery": ("python3 -B scripts/assurance.py device recovery", ("checked",)),
         "python_tests": ("python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates"
@@ -316,17 +343,17 @@ JOBS = {
         "guides": ("make guide-tests", ("guides",)),
     },
     "mac-probe-regression": {
-        "connect": ('swift -D BLE_CONNECT_TESTS devices/scripts/ble_connect.swift', ()),
-        "compat": ('swift -D BLE_SDK_COMPAT_TESTS devices/scripts/ble_sdk_compat.swift', ()),
-        "ota": ('swift -D BLE_OTA_TESTS devices/scripts/ble_ota.swift', ()),
-        "faults": ('swift -D BLE_OTA_TESTS -D BLE_OTA_FAULTS devices/scripts/ble_ota.swift', ()),
-        "peripheral": ('swift -D BLE_PERIPHERAL_TESTS devices/scripts/ble_peripheral.swift', ()),
+        "connect": swift_test("connect", 'swift -D BLE_CONNECT_TESTS devices/scripts/ble_connect.swift'),
+        "compat": swift_test("compat", 'swift -D BLE_SDK_COMPAT_TESTS devices/scripts/ble_sdk_compat.swift'),
+        "ota": swift_test("ota", 'swift -D BLE_OTA_TESTS devices/scripts/ble_ota.swift'),
+        "faults": swift_test("faults", 'swift -D BLE_OTA_TESTS -D BLE_OTA_FAULTS devices/scripts/ble_ota.swift'),
+        "peripheral": swift_test("peripheral", 'swift -D BLE_PERIPHERAL_TESTS devices/scripts/ble_peripheral.swift'),
         "type_peripheral": ('swiftc -warnings-as-errors -typecheck devices/scripts/ble_peripheral.swift', ()),
         "type_ota": ('swiftc -typecheck devices/scripts/ble_ota.swift', ()),
         "secure_build": ('swiftc -warnings-as-errors devices/scripts/ble_wearable_secure.swift -o "$RUNNER_TEMP/ble_wearable_secure"', ()),
-        "secure": ('exec "$RUNNER_TEMP/ble_wearable_secure" --self-test', ()),
-        "finish": ('exec "$RUNNER_TEMP/ble_wearable_secure" --self-test-finish-retry', ()),
-        "fr26": ('exec "$RUNNER_TEMP/ble_wearable_secure" --self-test-fr26', ()),
+        "secure": swift_test("secure", 'exec "$RUNNER_TEMP/ble_wearable_secure" --self-test'),
+        "finish": swift_test("finish", 'exec "$RUNNER_TEMP/ble_wearable_secure" --self-test-finish-retry'),
+        "fr26": swift_test("fr26", 'exec "$RUNNER_TEMP/ble_wearable_secure" --self-test-fr26'),
         "mic1": ('swiftc devices/scripts/ble_mic1.swift -o "$RUNNER_TEMP/ble_mic1"', ()),
         "m4": ('swiftc devices/scripts/ble_m4.swift -o "$RUNNER_TEMP/ble_m4"', ()),
     },
@@ -343,6 +370,7 @@ def commands(key, primary):
                   f'"${variable}" >> "$GITHUB_STEP_SUMMARY"')
         return [ota + group, budget] + ([ota + "manifest"] if group == "digest" else [])
     return {
+        "stack": [primary, '"$RUNNER_TEMP/fr80-model/bin/python" tools/check_gatt_client_stack.py "${CARGO_TARGET_DIR:-target}/thumbv8m.main-none-eabi/gatt/fr8029dp-heartbeat"'],
         "summaries": ['make external-product PYTHON="$model"',
                       'make peripheral-summary PYTHON="$model" >> "$GITHUB_STEP_SUMMARY"',
                       'make firmware-summary PYTHON="$model" >> "$GITHUB_STEP_SUMMARY"'],
@@ -399,6 +427,9 @@ def receipts(job, args):
             print(f"### {job} execution", file=stream)
             if link:
                 print(link, file=stream)
+            if job == "mac-probe-regression":
+                print("Self-tests require a .tested receipt. Compile/typecheck only: " +
+                      ", ".join(k for k in JOBS[job] if k not in SWIFT_PASS), file=stream)
             for item in expected:
                 print("- " + item.split("=")[0], "passed" if args.count(item) == 1 else "missing or failed",
                       file=stream)
@@ -441,6 +472,16 @@ def workflow(source):
                     if lines != [command] or step.splitlines()[-1] != "        run: " + command:
                         raise ValueError("expected a single standalone command")
                 last = -1
+                copies = {
+                    "signed": 'if [ "$generation" = 2 ]; then cp "$elf" "$artifact.elf"; fi',
+                    "psram": 'if [ "$sequence" = 17 ]; then cp "$dp_elf" "$dp_stem.elf"; fi',
+                    "digest": 'cp "$elf" "$images/$runtime-$slot-$role.elf"',
+                }
+                if key in copies and sum(line.strip() == copies[key] for line in lines) != 1:
+                    raise ValueError("missing A/B ELF retention step")
+                if key == "stack" and (lines[-3:] != ["|", *commands(key, command)]
+                        or "        working-directory: devices/firmware/fr8029dp-bringup" not in step.splitlines()):
+                    raise ValueError("expected the standalone GATT build and replay")
                 for required in commands(key, command):
                     if lines.count(required) != 1 or lines.index(required) <= last:
                         raise ValueError("missing or reordered gate command")
@@ -460,6 +501,8 @@ if __name__ == "__main__":
         receipt("contracts")
     elif len(sys.argv) == 3 and sys.argv[1] == "device" and sys.argv[2] in DEVICE_GROUPS:
         device_group(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == "swift" and sys.argv[2] in SWIFT_PASS:
+        swift_result(sys.argv[2], sys.stdin.read())
     elif sys.argv[1:] == ["audit-passed"]:
         receipt("audit")
     elif sys.argv[1] == "receipts":

@@ -1,9 +1,16 @@
 """Run the FR8029DP FreeRTOS GATT Client ELF against a synthetic ATT peer."""
 
+if not __debug__:
+    raise SystemExit("GATT replay requires assertions (remove -O or PYTHONOPTIMIZE)")
+
 import argparse
+import hashlib
+import io
+import os
 from dataclasses import dataclass
 from pathlib import Path
 import struct
+import sys
 from typing import Optional
 from zlib import crc32
 
@@ -17,6 +24,8 @@ from unicorn.arm_const import (
     UC_ARM_REG_PSP, UC_ARM_REG_R0, UC_CPU_ARM_CORTEX_M33,
 )
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+from scripts.device_evidence import gatt_replay, gatt_summary
 
 SRAM_START, SRAM_END = 0x20000000, 0x20018000
 BB, PK = 0x40000000, 0x40010000
@@ -30,7 +39,6 @@ SERVICE = bytes.fromhex("2f8029d27ff748b0a64ed6ebc735b251")[::-1]
 VALUE = bytes.fromhex("2f8029d37ff748b0a64ed6ebc735b251")[::-1]
 FIRST_HANDLE, VALUE_HANDLE, CCCD_HANDLE = 10, 12, 13
 PATTERN = bytes(range(1, 28))
-MIN_STACK_BYTES = 512
 
 
 def reply_to_att(request):
@@ -78,7 +86,9 @@ class ClientStackCheck:
         ):
             self.cpu.mem_map(start, length)
 
-        with path.open("rb") as source:
+        image = path.read_bytes()
+        self.elf_digest = hashlib.sha256(image).hexdigest()
+        with io.BytesIO(image) as source:
             elf = ELFFile(source)
             if elf.elfclass != 32 or not elf.little_endian or elf["e_machine"] != "EM_ARM":
                 raise ValueError("expected a little-endian ARM ELF32")
@@ -107,7 +117,7 @@ class ClientStackCheck:
         self.pending = None
         self.live_tx = None
         self.att_requests = []
-        self.transmitted = []
+        self.completed_tx = None
         self.statuses = []
         self.armed = False
         self.request = self.symbols["fr29dp_central_request"]
@@ -152,6 +162,7 @@ class ClientStackCheck:
                 next_link = self.read(descriptor, 2)
                 self.write(slot.control + 0x24, next_link & 0x3fff, 2)
                 self.write(descriptor, next_link | TX_DONE, 2)
+                self.completed_tx = (header & 3, frame)
                 self.live_tx = None
         slot.injected = True
 
@@ -204,7 +215,6 @@ class ClientStackCheck:
                     assert header & 3 in (2, 3) and 0 < len(frame) <= 27
                     tx = (head, header, frame)
                     if self.live_tx is None:
-                        self.transmitted.append(frame)
                         self.live_tx = tx
                     else:
                         assert self.live_tx == tx
@@ -284,28 +294,24 @@ class ClientStackCheck:
 
         self.cpu.emu_start(self.symbols["Reset_Handler"] | 1, 0, timeout=15_000_000, count=5_000_000)
         phase = self.read(self.symbols["fr29dp_gatt_phase"])
-        assert self.statuses == [0, 1, 6] and phase == 4, (self.statuses, phase)
-        assert self.att_requests[-4:] == [
-            bytes([0x0a, VALUE_HANDLE, 0]), bytes([0x12, CCCD_HANDLE, 0, 1, 0]),
-            bytes([0x12, VALUE_HANDLE, 0]) + PATTERN[:20], bytes([0x12, VALUE_HANDLE, 0, 0xa1, 1]),
-        ]
-        assert self.transmitted[-1] == b"\x02\x13"
-        assert self.cpu.mem_read(self.request, 20) == bytes(20)
         stamp = self.symbols["fr29dp_ble_service_timing"]
-        state, limit, polls, gap = struct.unpack("<4I", self.cpu.mem_read(stamp, 16))
-        assert state == 4 and limit == 1_000_000 and polls > 10 and 0 < gap <= limit, (
-            state, limit, polls, gap,
-        )
-
+        timing = struct.unpack("<4I", self.cpu.mem_read(stamp, 16))
         painted = bytes(self.cpu.mem_read(self.stack_bottom, self.stack_size))
         watermark = len(painted) - len(painted.lstrip(b"\xa5"))
         live = self.lowest_psp - self.stack_bottom
-        if min(watermark, live) < MIN_STACK_BYTES:
-            raise AssertionError(
-                f"GATT task stack below {MIN_STACK_BYTES} B: watermark={watermark} B, live PSP={live} B"
-            )
+        gatt_replay(self.statuses, phase, self.att_requests,
+                    self.completed_tx, self.live_tx is not None,
+                    self.cpu.mem_read(self.request, 20), timing, self.stack_size, watermark, live)
         print(f"GATT echo and disconnect verified; task stack free {min(watermark, live)} B "
               f"(watermark={watermark} B, live PSP={live} B)")
+
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                print("### FR8029DP FreeRTOS GATT · simulated peer", file=out)
+                print(gatt_summary(self.elf_digest, watermark, live, timing), file=out)
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                print("gatt_stack=passed", file=out)
 
 
 if __name__ == "__main__":

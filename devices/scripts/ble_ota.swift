@@ -1208,8 +1208,10 @@ precondition(!isDenial(NSError(domain: CBErrorDomain, code: 0)))
 precondition(!isDenial(NSError(domain: "CBInternalErrorDomain", code: 13)))
 precondition(!isDenial(NSError(domain: CBATTErrorDomain, code: 0x11)))
 precondition(!isDenial(nil))
-#endif
+print("BLE OTA fault injection tests passed")
+#else
 print("BLE OTA client tests passed")
+#endif
 #else
 private let args = Array(CommandLine.arguments.dropFirst())
 if args == ["--list"] {

@@ -20,13 +20,17 @@ def required(chips, variants):
                      for runtime in ("bare", "freertos") for variant in variants)
 
 
+def wireless(chip, variants):
+    return frozenset((*key, slot) for key in required((chip,), variants) for slot in ("a", "b"))
+
+
 # Deliberately separate from the tables that drive the builds.
 MATRIX = {
     "services": required(("fr8026d", "fr8029d", "fr8029dp", "mh1902t"),
                          ((), ("resources",), ("logging",), ("diagnostics",), ("resources", "logging", "diagnostics"))),
-    "digest": required(("fr8029d",), ("ota", "ota-dle", "peripheral", "dual")),
-    "signed": required(("fr8029d",), ("signed-peripheral", "signed-dual")),
-    "dp": required(("fr8029dp",), ("peripheral", "dual")),
+    "digest": wireless("fr8029d", ("ota", "ota-dle", "peripheral", "dual")),
+    "signed": wireless("fr8029d", ("signed-peripheral", "signed-dual")),
+    "dp": wireless("fr8029dp", ("peripheral", "dual")),
     "mh": required(("mh1902t",), ("off", "i2c", "spi", "pwm", "adc", "watchdog", "all")),
 }
 
@@ -48,19 +52,20 @@ def services(summary):
     # Check the actual JSON output even in Markdown mode. Build only once.
     script = ROOT / "devices/scripts/firmware_budget.py"
     raw = subprocess.check_output([sys.executable, "-B", str(script)], cwd=ROOT)
-    rows = json.loads(raw)["images"]
+    data = json.loads(raw)
+    rows = data["images"]
     verify_services(rows)
     if __package__:
         from .assurance import receipt
     else:
         from assurance import receipt
-    receipt("services")
     if summary:
         sys.path.insert(0, str(ROOT))
         from devices.scripts import firmware_budget
-        print(firmware_budget.summary(rows, firmware_budget.BASE))
+        print(firmware_budget.summary(rows, firmware_budget.BASE, data["tools"]))
     else:
         sys.stdout.buffer.write(raw)
+    receipt("services")
 
 
 METRICS = {"flash", "static_ram", "msp", "tasks"}

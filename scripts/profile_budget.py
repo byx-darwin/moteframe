@@ -19,7 +19,7 @@ else:
     sys.path.insert(0, str(ROOT))
     from scripts.acceptance import verify_group
     from scripts.delivery import check_image_target, linked_bytes, startup
-from devices.scripts.firmware_budget import check_budget, check_ram_sections, layout, measure
+from devices.scripts.firmware_budget import check_budget, check_ram_sections, layout, measure, toolchain, tool_summary
 
 # Rust 1.100.1, slot A, bare then FreeRTOS. Flash, static span (including gaps).
 D = {
@@ -32,6 +32,17 @@ D = {
 }
 DP = {"peripheral": ((116388, 1196), (119572, 35292)),
       "dual": ((150532, 1360), (153676, 35452))}
+# Independent slot B reference spans. Equal entries were measured in both slots.
+D_B = {
+    "ota": ((81832, 2048), (84872, 2392)),
+    "ota-dle": ((87588, 2560), (90660, 2904)),
+    "peripheral": ((80824, 2048), (83856, 2392)),
+    "dual": ((117776, 2052), (120808, 2396)),
+    "signed-peripheral": ((123376, 2560), (126408, 2904)),
+    "signed-dual": ((158248, 2564), (161304, 2908)),
+}
+DP_B = {"peripheral": ((116388, 1196), (119572, 35292)),
+        "dual": ((150532, 1360), (153676, 35452))}
 MH = {"off": (1508, 4476), "i2c": (4344, 7308), "spi": (4124, 7080), "pwm": (2836, 5800),
       "adc": (3352, 6280), "watchdog": (2624, 5580), "all": (5424, 8388)}
 # Reference PinPlan and resource IDs, never product wiring.
@@ -67,7 +78,7 @@ def require(active, module, feature, enabled):
         raise ValueError(f"missing or indirectly enabled {module}/{feature}")
 
 
-def radio_graph(profile, rtos, dp):
+def radio_graph(profile, rtos, dp, slot):
     dual = profile.endswith("dual")
     signed = dp or profile.startswith("signed-")
     long = profile == "ota-dle" or signed
@@ -79,7 +90,7 @@ def radio_graph(profile, rtos, dp):
             require(active, "fr8029dp-bringup", "ble-gatt-" + mode, role == mode)
         require(active, "fr8029dp-bringup", "freertos", rtos)
     else:
-        flags = ["boot-slot-a"]
+        flags = ["boot-slot-" + slot]
         if profile.startswith("ota"):
             flags.append("ble-gatt-ota-ab")
             if long:
@@ -89,6 +100,8 @@ def radio_graph(profile, rtos, dp):
         if rtos:
             flags.append("ble-gatt-freertos")
         active = graph("fr8029d", flags, TARGET)
+        for name in ("a", "b"):
+            require(active, "fr8029d-bringup", "boot-slot-" + name, slot == name)
         require(active, "fr8029d-bringup", "ble-gatt-freertos", rtos)
         require(active, "ble-controller", "data-length", long)
         require(active, "ble-host-trouble", "extended-mtu", long)
@@ -107,11 +120,11 @@ def radio_graph(profile, rtos, dp):
     return flags
 
 
-def check_identity(payload, opposite, profile, rtos):
+def check_identity(payload, opposite, profile, rtos, slot):
     # Same public CI fixture and maintenance-address layout as build/ota_identity.rs.
     domain = b"FR29 layout-v2 maintenance address" + bytes.fromhex("0123456789abcdef")
     pin = struct.pack("<II", len(opposite), zlib.crc32(opposite)) + hashlib.sha256(opposite).digest()
-    flags = bytes([0, rtos, profile == "ota-dle", profile in ("peripheral", "dual")])
+    flags = bytes([slot == "b", rtos, profile == "ota-dle", profile in ("peripheral", "dual")])
     address = bytearray(hashlib.sha256(domain + pin + flags).digest()[:6])
     address[5] |= 0xc0
     if address in (bytes(5) + b"\xc0", b"\xff"*6):
@@ -130,10 +143,21 @@ def reservations(dp, top, diag, tasks):
     return 256
 
 
-def radio_elf(path, profile, rtos, dp=False):
+def check_release(values, payload, dp, rtos, dual, slot):
+    if dp:
+        # See ab_layout::IDENTITY_OFFSET and the reference DPAB record.
+        offset = (16 + 51) * 4
+        expected = struct.pack("<4sHBBB3xI16s", b"DPAB", 2, 1 + rtos, 1 + dual,
+                               1 if slot == "a" else 2, 17, b"MoteFR8029DP-EV1")
+        if payload[offset:offset+len(expected)] != expected:
+            raise ValueError("expected DP candidate identity and sequence 17")
+    elif values.get("__gatt_release_sequence") != 2:
+        raise ValueError("expected signed candidate sequence 2")
+
+
+def radio_elf(path, blob, profile, rtos, dp, slot):
     from elftools.elf.elffile import ELFFile
 
-    blob = path.read_bytes()
     elf = ELFFile(io.BytesIO(blob))
     if elf.elfclass != 32 or not elf.little_endian or elf["e_machine"] != "EM_ARM":
         raise ValueError("expected ARM ELF32")
@@ -151,10 +175,10 @@ def radio_elf(path, profile, rtos, dp=False):
             raise ValueError("wrong release, packet length or retained Central code")
     if any("p256" in name for name in symbols) != signed:
         raise ValueError("wrong retained verifier")
-    origin = 0x10080000 if dp else 0x10006000
+    origin = {"a": 0x10080000 if dp else 0x10006000, "b": 0x10042000}[slot]
     start = "__dp_ab_start" if dp else "__boot_slot_start"
     if values[start] != origin or values[start.replace("start", "end")] - origin != 216 * 1024:
-        raise ValueError("expected reference slot A")
+        raise ValueError(f"expected reference slot {slot}")
     payload = bytearray()
     for address, chunk in sorted((s["p_paddr"], s.data()) for s in elf.iter_segments()
                                  if s["p_type"] == "PT_LOAD" and s["p_filesz"]):
@@ -163,9 +187,11 @@ def radio_elf(path, profile, rtos, dp=False):
         payload.extend(chunk)
     if not payload or payload != path.with_suffix(".bin").read_bytes():
         raise ValueError("ELF and packed candidate differ")
-    if not signed:
-        other = path.with_name(("freertos" if rtos else "bare") + "-b.bin")
-        check_identity(payload, other.read_bytes(), profile, rtos)
+    if signed:
+        check_release(values, payload, dp, rtos, dual, slot)
+    else:
+        other = path.with_name(("freertos" if rtos else "bare") + ("-b.bin" if slot == "a" else "-a.bin"))
+        check_identity(payload, other.read_bytes(), profile, rtos, slot)
     bottom, top = values["__stack_bottom"], values["__stack_top"]
     data, bss = (elf.get_section_by_name(n) for n in (".data", ".bss"))
     begin = data["sh_addr"]
@@ -210,46 +236,59 @@ RADIO_FLAGS = {
 
 
 def report(group, identity, flags, blob, sizes, reference, baseline):
-    chip, runtime, profile = identity
+    chip, runtime, profile = identity[:3]
     mh = group == "mh"
     if mh:
         expected = ("sdk-reference",) + (() if profile == "off" else
                    ("i2c", "spi", "pwm", "adc", "watchdog") if profile == "all" else (profile,))
     else:
+        slot = identity[3]
         expected = RADIO_FLAGS[group][profile]
+        if slot == "b" and group != "dp":
+            expected = ("boot-slot-b", *expected[1:])
     if runtime == "freertos":
         expected += ("freertos" if mh or group == "dp" else "ble-gatt-freertos",)
     if tuple(flags) != expected:
         raise ValueError("report features disagree with matrix")
     variant = profile if mh else ",".join(flags)
-    name = f"{group}/{runtime}/{variant}"
+    name = f"{group}/{runtime}/{variant}" + ("" if mh else f"/{slot.upper()}")
     limits = (9216, 2560) if mh else (216 * 1024, 40960 if name.startswith("dp/") else 4096)
     check_budget(sizes[:2], reference, limits, (256, 64) if mh else (1024, 128))
     load, static, msp, tasks, diagnostic, ram = sizes
     print(f"| {name} | {load} | {load-baseline[0]:+} | {static} | {static-baseline[1]:+} | "
           f"{msp} | {tasks} | {diagnostic} | {ram['free']} | {ram['largest_gap']} | {hashlib.sha256(blob).hexdigest()} |")
-    return chip, runtime, profile
+    return identity
 
 
 def radio(group, folder):
     dp = group == "dp"
-    profiles = DP if dp else {k: v for k, v in D.items() if k.startswith("signed-") == (group == "signed")}
+    profiles = {slot: {k: v for k, v in table.items()
+                       if dp or k.startswith("signed-") == (group == "signed")}
+                for slot, table in (("a", DP if dp else D), ("b", DP_B if dp else D_B))}
     chip = "fr8029dp" if dp else "fr8029d"
-    verify_group(group, [(chip, r, key) for r in ("bare", "freertos") for key in profiles])
-    rows = []
+    verify_group(group, [(chip, r, key, slot) for r in ("bare", "freertos")
+                         for slot, table in profiles.items() for key in table])
+    rows, deltas = [], []
     for rtos, runtime in enumerate(("bare", "freertos")):
         seen = {}
-        for profile, references in profiles.items():
-            flags = radio_graph(profile, rtos, dp)
-            stem = (f"ble-gatt-{profile}-{'rtos' if rtos else 'bare'}-A-17" if dp else
-                    f"{runtime}-a-{profile.removeprefix('signed-')}")
-            path = folder / (stem + ".elf")
-            sizes = radio_elf(path, profile, rtos, dp)
-            seen[profile] = sizes
-            base = "ota" if profile.startswith("ota") else profile.replace("dual", "peripheral")
-            rows.append(report(group, (chip, runtime, profile), flags, path.read_bytes(),
-                               sizes, references[rtos], seen[base]))
+        for slot, table in profiles.items():
+            for profile, references in table.items():
+                flags = radio_graph(profile, rtos, dp, slot)
+                stem = (f"ble-gatt-{profile}-{'rtos' if rtos else 'bare'}-{slot.upper()}-17" if dp else
+                        f"{runtime}-{slot}-{profile.removeprefix('signed-')}")
+                path = folder / (stem + ".elf")
+                blob = path.read_bytes()
+                sizes = radio_elf(path, blob, profile, rtos, dp, slot)
+                seen[slot, profile] = sizes
+                base = "ota" if profile.startswith("ota") else profile.replace("dual", "peripheral")
+                rows.append(report(group, (chip, runtime, profile, slot), flags, blob,
+                                   sizes, references[rtos], seen[slot, base]))
+                if slot == "b":
+                    diff = [sizes[i] - seen["a", profile][i] for i in range(4)]
+                    deltas.append(f"| {runtime}/{profile} | " + " | ".join(f"{v:+}" for v in diff) + " |")
     verify_group(group, rows)
+    print("\n| Slot B minus A | Flash | Static | MSP | Tasks |\n|---|---:|---:|---:|---:|")
+    print("\n".join(deltas))
 
 
 def peripheral_graph(active, ports):
@@ -345,6 +384,7 @@ def main():
     if (args.group == "mh") != (args.folder is None):
         parser.error("provide the matching image directory for radio groups only")
     print("### Reference ELF budgets (bytes, stack reservations only)\n")
+    print(tool_summary(toolchain()), end="\n\n")
     print("| Profile | Flash | Δ | Static | Δ | MSP | Tasks | Diagnostics | Free RAM | Largest gap | ELF SHA-256 |")
     print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
     if args.group == "mh":

@@ -51,9 +51,9 @@ MoteFrame 自行维护 18 个入口。四项新增指南和增强版 `embedded-n
 | --- | --- |
 | `make sdk-switch` | 需要 rustup、仓库指定的 Rust 工具链、Clang 和 ar。临时工程使用同一个构建缓存和两个同名头文件，A、B 的 C 对象摘要必须不同。故意混用 A 头与 B 的 ABI 必须命中特定编译错误。切回 A 后核对运行输出和原始对象摘要。 |
 | `make peripheral-summary` | 使用设备 CI 的 Python、FreeRTOS 与 ARM 工具链。MH1902T 裸机和 FreeRTOS 各构建全关、五项单开及全开。逐项核对两层 Cargo 开关、总线依赖、参考引脚和 ELF，另查优化后的 LLVM IR 是否按配置保留 PWM 和看门狗启动路径。 |
-| `python3 -B scripts/profile_budget.py signed "$lab"` | 读取 [CI](../../.github/workflows/check.yml) 同一轮 FR8029D 签名候选目录，A 槽第 2 代、两种角色和运行时。 |
-| `python3 -B scripts/profile_budget.py digest "$images"` | FR8029D 预置摘要候选，A 槽短包、长包、仅从机与主从。 |
-| `python3 -B scripts/profile_budget.py dp "$dp_images"` | FR8029DP 产品链接夹具，A 槽第 17 代 GATT，仅从机与主从。 |
+| `python3 -B scripts/profile_budget.py signed "$lab"` | 读取 [CI](../../.github/workflows/check.yml) 同一轮 FR8029D 签名候选目录，A、B 槽第 2 代、两种角色和运行时。 |
+| `python3 -B scripts/profile_budget.py digest "$images"` | FR8029D 预置摘要候选，A、B 槽短包、长包、仅从机与主从。 |
+| `python3 -B scripts/profile_budget.py dp "$dp_images"` | FR8029DP 产品链接夹具，A、B 槽第 17 代 GATT，仅从机与主从。 |
 | `python3 -B scripts/guide_cases.py --ota signed` | 从对应构建步骤继承镜像目录变量。signed、digest、manifest 分别用 FR29_AB_TEST_IMAGES，dp 用 FR29DP_AB_TEST_IMAGES。四组依次执行 2、2、1、1 条，清单测试使用两组不同镜像。以准确名称、一次通过、零跳过判定，缺镜像不能算通过。 |
 
 [预算脚本](../../scripts/profile_budget.py)按各自运行时和构建配置核对 Flash 连续装载区、静态 RAM、MSP、任务栈预留和 ELF 摘要。无线镜像逐字节比对已打包载荷，目录来自当前作业，不能混用其他提交。短长包比同一预置摘要接收器，主从比同组仅从机，外设比全关。签名版同时改变校验、维护功能和分包，不能把跨组差值全部归因于验签。任务栈在 D 上单独保留，在 DP、MH 上已计入静态 RAM。栈水位、时序和吞吐须实测。
@@ -66,7 +66,7 @@ MoteFrame 自行维护 18 个入口。四项新增指南和增强版 `embedded-n
 
 从根目录执行。只使用主机与合成输入，不读取设备。CI 在同一设备任务中分组产出预算表。分组通过不代表其他组已执行。
 
-- [独立验收清单](../../scripts/acceptance.py)按芯片、运行时和配置逐项比对，拒绝漏项、重复或等量替换。基础服务 40、预置摘要 8、签名 4、DP 4、MH 外设 14。各组沿用上表的原始构建与检查入口。产品采用[私有预算](downstream.md#产品资源预算)。
+- [独立验收清单](../../scripts/acceptance.py)按芯片、运行时和配置逐项比对，拒绝漏项、重复或等量替换。基础服务 40、预置摘要 16、签名 8、DP 8、MH 外设 14，共 86 项。各组沿用上表的原始构建与检查入口。产品采用[私有预算](downstream.md#产品资源预算)。
 - `make sdk-switch` 运行[主机探针](../../scripts/sdk_probe.py)。C 端分别使用 `-O0` 与 `-O2 -DNDEBUG`，对应 Rust Debug 与 Release。分别核对 C 静态库版本、结构体大小、对齐和字段偏移，再由 Rust 调 C、C 回调 Rust 一次。旧头文件必须在编译时报错，新头配旧库必须在传递结构体前被拒。两次 A 的对象摘要和输出必须一致。
 - `make sdk-sanitize` 为同一 C 夹具开启 ASan 和 UBSan，使用 Clang 链接，禁用泄漏检测。仅检查实际执行的受检测代码。CI 预装 nightly-2026-05-12、miri 和 rust-src 并准备 sysroot 后，`make callback-miri` 在临时无依赖工程中离线解释 [Rust 回调](../../scripts/probes/ffi.rs)，使用严格指针来源检查，不调用 C。工具缺失时专项失败。正式固件工具链不变。
 - `make power-replay` 回放[共享电源示例](../../scripts/probes/power-example.json)和反例。私有记录可用 `python3 -B scripts/contract_review.py power "$TRACE"`，输入沿用契约工具边界。每条记录表示一条电源轨从 on 到 off 的完整观测，单 DMA 通道，每个唯一会话最多一次传输。open、dma、complete、idle、stop、ignored 后接冒号和会话标识。本示例要求先记录 complete 或 stop，再用 idle 确认物理停稳后复用通道。stop 取消未完成事务。先观察到停稳的轨迹另用缓冲区回放检查。arm 后允许插入 irq，随后必须有 sleep 或 blocked。每个 irq 各需一次 ack。睡眠期间的 irq 发起恢复，restore_failed 后保持保护，restored 后才允许消费唤醒并恢复业务。仅在无人使用、无占用且无待处理唤醒时允许 off。实际电压和时序另测。
@@ -145,3 +145,23 @@ MoteFrame 自行维护 18 个入口。四项新增指南和增强版 `embedded-n
 有匹配镜像时，在框架根设置 FR29_AB_TEST_IMAGES 指向对应的签名或预置摘要夹具，运行 `python3 -B scripts/guide_cases.py --ota signed` 或将组名换成 digest、manifest。manifest 使用预置摘要组的绝对目录，须保留裸机和 FreeRTOS 各自的 A、B 基础包。DP 使用 FR29DP_AB_TEST_IMAGES 和组名 dp。签名和预置摘要各验证一次布局，不跨夹具共用结果。回执名依次为 ota_signed、ota_digest、ota_manifest、ota_dp，分别归入 signed、digest、digest、psram 步骤。执行回执只表示该组主机回放通过。
 
 快速复查用 `python3 -B -m unittest scripts.tests.test_delivery scripts.tests.test_assurance`。独立消费者运行 `make external-product`。
+
+## 第二十八至第三十阶段
+
+| 阶段 | 入口 | 验收条件 |
+| --- | --- | --- |
+| 28 | [FR8029DP GATT 模拟](../../devices/firmware/fr8029dp-bringup/tools/check_gatt_client_stack.py) | CI 的 stack 步骤构建 FreeRTOS、PSRAM、GATT Client 和服务计时组合。必须有连接终态、读取和订阅、20 B 写入、分段回显、断开及请求清零。检查服务间隔和两种栈观测，成功才写 gatt_stack 回执。禁用断言时拒绝启动。 |
+| 28 | [Mac 探针](../../scripts/assurance.py) | 连接、兼容、OTA、OTA 故障、外设、认证、FINISH、FR26 八项各自要求成功退出和对应的唯一完整输出。编译两份探针和认证工具、两次类型检查只记构建结果。 |
+| 29 | [FR 内核输入](../../devices/runtimes/freertos/verify.rs) | FR8026D、FR8029D、FR8029DP 构建 FreeRTOS 时检查固定版本、工作区、实际输入字节和同名头文件。裸机不要求内核。产品独立回退按 [DS-04 与镜像证据](downstream.md#产品镜像证据)处理。 |
+| 30 | [无线预算](../../scripts/profile_budget.py)和[服务预算](../../devices/scripts/firmware_budget.py) | 同配置也要独立核对 A、B 槽的 ELF、装载地址和打包内容。表内增量按同槽比较，表后列出同运行时、同配置的 B 减 A。服务表逐行列 ELF SHA-256。 |
+
+GATT 的 512 B 下限只用于上述模拟负载。栈填充水位和运行期间采到的 PSP 最小余量均须达标，未采样不能算通过。服务间隔取自模拟计数器。实板时序、实际栈余量和无线互通另验。
+
+内核检出必须独立且干净，勿在其中放构建输出。校验覆盖 tasks.c、list.c、include 和 ARM_CM33_NTZ 的 non_secure 端口。为识别保留时间戳的修改，FreeRTOS 构建脚本每次重跑，会增加热构建时间。定位失败时先核对本地检出和 include 搜索路径，不自动清理文件。
+
+预算摘要记录检查环境中的 rustc、Cargo、Clang 和 Rust LLD 版本。复用历史 ELF 时，以原始构建记录确认生产工具链。比较代码增量前先对齐工具版本、目标、配置、槽位和链接布局。离线复查可从根目录运行下列命令。
+
+~~~sh
+python3 -B -m unittest scripts.tests.test_assurance.ProbeAndHistoryTests scripts.tests.test_acceptance
+make firmware-summary peripheral-summary
+~~~

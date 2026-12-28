@@ -104,21 +104,23 @@ class Delivery(unittest.TestCase):
 
     def test_real_graph_rejects_unexpected_central_and_signature(self):
         from scripts import profile_budget as budget
-        graph = {"fr8029d-bringup": set(), "trouble-host": set(), "fr802x-common": set(), "ble-host-trouble": set(),
+        graph = {"fr8029d-bringup": {"boot-slot-a"}, "trouble-host": set(), "fr802x-common": set(), "ble-host-trouble": set(),
                  "ble-controller": set(), "moteframe-ota": set(), "fr8029d-chip": set()}
         with patch.object(budget, "graph", return_value=graph):
-            budget.radio_graph("ota", False, False)
+            budget.radio_graph("ota", False, False, "a")
+            with self.assertRaisesRegex(ValueError, "boot-slot"):
+                budget.radio_graph("ota", False, False, "b")
             graph["ble-controller"].add("central")
             with self.assertRaises(ValueError):
-                budget.radio_graph("ota", False, False)
+                budget.radio_graph("ota", False, False, "a")
             graph["ble-controller"].clear()
             graph["fr802x-common"].add("radio-scan")
             with self.assertRaises(ValueError):
-                budget.radio_graph("ota", False, False)
+                budget.radio_graph("ota", False, False, "a")
             graph["fr802x-common"].clear()
             graph["p256"] = set()
             with self.assertRaises(ValueError):
-                budget.radio_graph("ota", False, False)
+                budget.radio_graph("ota", False, False, "a")
 
     def test_new_relative_and_absolute_budget_limits(self):
         from scripts.profile_budget import report
@@ -126,7 +128,7 @@ class Delivery(unittest.TestCase):
                                ((100, 229, 1, 0, 0), "static RAM: 229 B exceeds 228 B"),
                                ((221185, 1, 1, 0, 0), "load: 221185 B exceeds 221184 B")):
             with self.assertRaisesRegex(ValueError, reason):
-                report("digest", ("fr8029d", "bare", "ota"), ("boot-slot-a", "ble-gatt-ota-ab"),
+                report("digest", ("fr8029d", "bare", "ota", "a"), ("boot-slot-a", "ble-gatt-ota-ab"),
                        b"sample", sample,
                        (100, 100) if sample[0] < 2000 else (221184, 100), (100, 100))
 
@@ -148,9 +150,11 @@ class Delivery(unittest.TestCase):
         key = b"FR29 layout-v2 maintenance address" + bytes.fromhex("0123456789abcdef")
         address = bytearray(hashlib.sha256(key + pin + bytes(4)).digest()[:6])
         address[-1] |= 192
-        budget.check_identity(pin + address, other, "ota", False)
+        budget.check_identity(pin + address, other, "ota", False, "a")
         with self.assertRaises(ValueError):
-            budget.check_identity(pin + address, other, "peripheral", False)
+            budget.check_identity(pin + address, other, "ota", False, "b")
+        with self.assertRaises(ValueError):
+            budget.check_identity(pin + address, other, "peripheral", False, "a")
 
     def test_changed_reference_pins_and_omitted_path(self):
         from scripts import profile_budget as budget

@@ -276,6 +276,20 @@ def validate_record(record, today=None, rules=None):
             label(value)
 
 
+def product_history(folder, old, new):
+    """A pinned framework may stay put while a downstream application rolls back."""
+    if "artifact" not in old:
+        return
+    before = old["artifact"]["product_revision"]
+    after = new["artifact"]["product_revision"]
+    if before == after:
+        return
+    result = subprocess.run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", before, after],
+                            cwd=folder, stderr=subprocess.DEVNULL, timeout=30)
+    if result.returncode:
+        raise ValueError("product fast-forward unproven: recover history or supply --rollback with historical evidence")
+
+
 def upgrade(old, new):
     """Do not silently drop inherited coverage or carry decisions across a change."""
     validate_record(old)
@@ -454,6 +468,7 @@ def downstream(path, binary, previous=None, strict=False, rollback=None, framewo
         validate_record(old, rules=policies(old["revision"]))
         if not rollback:
             upgrade(old, record)
+            product_history(path.parent, old, record)
         if old["revision"] != revision and not rollback:
             result = subprocess.run(["git", "merge-base", "--is-ancestor", revision, old["revision"]],
                                     cwd=ROOT, stderr=subprocess.DEVNULL, timeout=30)

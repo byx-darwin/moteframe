@@ -243,7 +243,7 @@ jobs:
                   artifact="$lab/$runtime-$slot-$role"
                   if [ "$generation" = 1 ]; then artifact="$artifact-old"; fi
                   FR29_RELEASE_SEQUENCE="$generation" sh build-radio.sh --role "$role" --offline --features "$features,boot-slot-$slot$extra"
-                  if [ "$slot-$generation" = a-2 ]; then cp "$elf" "$artifact.elf"; fi
+                  if [ "$generation" = 2 ]; then cp "$elf" "$artifact.elf"; fi
                   python3 -B tools/pack_boot_v2.py ota-payload "$slot" "$elf" > "$artifact.bin"
                   python3 -B tools/pack_boot_v2.py release-manifest "$elf" "$FR29_RELEASE_CLASS" "$generation" > "$artifact.manifest"
                   openssl dgst -sha256 -sign "$lab/test.pem" -out "$artifact.der" "$artifact.manifest"
@@ -347,7 +347,7 @@ jobs:
                     --bin "$binary" --features "$profile"
                   dp_elf="$dp_target/thumbv8m.main-none-eabi/gatt/$binary"
                   dp_stem="$dp_images/$role-$runtime-$slot-$sequence"
-                  if [ "$slot-$sequence" = A-17 ]; then cp "$dp_elf" "$dp_stem.elf"; fi
+                  if [ "$sequence" = 17 ]; then cp "$dp_elf" "$dp_stem.elf"; fi
                   python3 tools/stack_watermark.py "$dp_elf" --nm nm > "$dp_stem.stack.json"
                   "$dp_target/debug/fr8029dp-ab-pack" ota-candidate "$slot" "$runtime_name" "${role#ble-gatt-}" \
                     "$sequence" "$dp_elf" "$FR29DP_RELEASE_PUBLIC_KEY" "$dp_stem"
@@ -390,14 +390,13 @@ jobs:
             done
           done
       - name: Check FR8029DP FreeRTOS GATT Client task stack
+        id: stack
         working-directory: devices/firmware/fr8029dp-bringup
         env:
           FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
         run: |
-          cargo build --locked --offline --profile gatt --target thumbv8m.main-none-eabi \
-            --bin fr8029dp-heartbeat --features freertos,psram,ble-gatt-client,ble-service-timing
-          "$RUNNER_TEMP/fr80-model/bin/python" tools/check_gatt_client_stack.py \
-            "${CARGO_TARGET_DIR:-target}/thumbv8m.main-none-eabi/gatt/fr8029dp-heartbeat"
+          cargo build --locked --offline --profile gatt --target thumbv8m.main-none-eabi --bin fr8029dp-heartbeat --features freertos,psram,ble-gatt-client,ble-service-timing
+          "$RUNNER_TEMP/fr80-model/bin/python" tools/check_gatt_client_stack.py "${CARGO_TARGET_DIR:-target}/thumbv8m.main-none-eabi/gatt/fr8029dp-heartbeat"
       - name: Check FR8026D bare-metal and FreeRTOS SRAM startup
         working-directory: devices/firmware/fr8026d-bringup
         env:
@@ -516,7 +515,7 @@ jobs:
               for role in peripheral dual; do
                 FR29_OTA_AB_ELF="$images/$runtime-$other.elf" \
                   sh build-radio.sh --role "$role" --offline --features "boot-slot-$slot$extra"
-                if [ "$slot" = a ]; then cp "$elf" "$images/$runtime-$slot-$role.elf"; fi
+                cp "$elf" "$images/$runtime-$slot-$role.elf"
                 python3 tools/pack_boot_v2.py ota-payload "$slot" "$elf" > "$images/$runtime-$slot-$role.bin"
                 python3 tools/pack_boot_v2.py release-manifest "$elf" 46523830323944204556422074657374 2 > "$images/$runtime-$slot-$role.manifest"
               done
@@ -620,6 +619,8 @@ jobs:
           MF_PSRAM: ${{ steps.psram.outcome }}
           MF_PSRAM_DP: ${{ steps.psram.outputs.dp }}
           MF_PSRAM_OTA_DP: ${{ steps.psram.outputs.ota_dp }}
+          MF_STACK: ${{ steps.stack.outcome }}
+          MF_STACK_GATT_STACK: ${{ steps.stack.outputs.gatt_stack }}
           MF_DIGEST: ${{ steps.digest.outcome }}
           MF_DIGEST_DIGEST: ${{ steps.digest.outputs.digest }}
           MF_DIGEST_OTA_DIGEST: ${{ steps.digest.outputs.ota_digest }}
@@ -640,19 +641,19 @@ jobs:
           persist-credentials: false
       - name: Offline Swift connect
         id: connect
-        run: swift -D BLE_CONNECT_TESTS devices/scripts/ble_connect.swift
+        run: output=$(swift -D BLE_CONNECT_TESTS devices/scripts/ble_connect.swift) && printf '%s\n' "$output" | python3 -B scripts/assurance.py swift connect
       - name: Offline Swift compat
         id: compat
-        run: swift -D BLE_SDK_COMPAT_TESTS devices/scripts/ble_sdk_compat.swift
+        run: output=$(swift -D BLE_SDK_COMPAT_TESTS devices/scripts/ble_sdk_compat.swift) && printf '%s\n' "$output" | python3 -B scripts/assurance.py swift compat
       - name: Offline Swift ota
         id: ota
-        run: swift -D BLE_OTA_TESTS devices/scripts/ble_ota.swift
+        run: output=$(swift -D BLE_OTA_TESTS devices/scripts/ble_ota.swift) && printf '%s\n' "$output" | python3 -B scripts/assurance.py swift ota
       - name: Offline Swift faults
         id: faults
-        run: swift -D BLE_OTA_TESTS -D BLE_OTA_FAULTS devices/scripts/ble_ota.swift
+        run: output=$(swift -D BLE_OTA_TESTS -D BLE_OTA_FAULTS devices/scripts/ble_ota.swift) && printf '%s\n' "$output" | python3 -B scripts/assurance.py swift faults
       - name: Offline Swift peripheral
         id: peripheral
-        run: swift -D BLE_PERIPHERAL_TESTS devices/scripts/ble_peripheral.swift
+        run: output=$(swift -D BLE_PERIPHERAL_TESTS devices/scripts/ble_peripheral.swift) && printf '%s\n' "$output" | python3 -B scripts/assurance.py swift peripheral
       - name: Offline Swift type peripheral
         id: type_peripheral
         run: swiftc -warnings-as-errors -typecheck devices/scripts/ble_peripheral.swift
@@ -664,13 +665,13 @@ jobs:
         run: swiftc -warnings-as-errors devices/scripts/ble_wearable_secure.swift -o "$RUNNER_TEMP/ble_wearable_secure"
       - name: Offline Swift secure
         id: secure
-        run: exec "$RUNNER_TEMP/ble_wearable_secure" --self-test
+        run: output=$(exec "$RUNNER_TEMP/ble_wearable_secure" --self-test) && printf '%s\n' "$output" | python3 -B scripts/assurance.py swift secure
       - name: Offline Swift finish
         id: finish
-        run: exec "$RUNNER_TEMP/ble_wearable_secure" --self-test-finish-retry
+        run: output=$(exec "$RUNNER_TEMP/ble_wearable_secure" --self-test-finish-retry) && printf '%s\n' "$output" | python3 -B scripts/assurance.py swift finish
       - name: Offline Swift fr26
         id: fr26
-        run: exec "$RUNNER_TEMP/ble_wearable_secure" --self-test-fr26
+        run: output=$(exec "$RUNNER_TEMP/ble_wearable_secure" --self-test-fr26) && printf '%s\n' "$output" | python3 -B scripts/assurance.py swift fr26
       - name: Offline Swift mic1
         id: mic1
         run: swiftc devices/scripts/ble_mic1.swift -o "$RUNNER_TEMP/ble_mic1"
@@ -681,16 +682,24 @@ jobs:
         if: always()
         env:
           MF_CONNECT: ${{ steps.connect.outcome }}
+          MF_CONNECT_TESTED: ${{ steps.connect.outputs.tested }}
           MF_COMPAT: ${{ steps.compat.outcome }}
+          MF_COMPAT_TESTED: ${{ steps.compat.outputs.tested }}
           MF_OTA: ${{ steps.ota.outcome }}
+          MF_OTA_TESTED: ${{ steps.ota.outputs.tested }}
           MF_FAULTS: ${{ steps.faults.outcome }}
+          MF_FAULTS_TESTED: ${{ steps.faults.outputs.tested }}
           MF_PERIPHERAL: ${{ steps.peripheral.outcome }}
+          MF_PERIPHERAL_TESTED: ${{ steps.peripheral.outputs.tested }}
           MF_TYPE_PERIPHERAL: ${{ steps.type_peripheral.outcome }}
           MF_TYPE_OTA: ${{ steps.type_ota.outcome }}
           MF_SECURE_BUILD: ${{ steps.secure_build.outcome }}
           MF_SECURE: ${{ steps.secure.outcome }}
+          MF_SECURE_TESTED: ${{ steps.secure.outputs.tested }}
           MF_FINISH: ${{ steps.finish.outcome }}
+          MF_FINISH_TESTED: ${{ steps.finish.outputs.tested }}
           MF_FR26: ${{ steps.fr26.outcome }}
+          MF_FR26_TESTED: ${{ steps.fr26.outputs.tested }}
           MF_MIC1: ${{ steps.mic1.outcome }}
           MF_M4: ${{ steps.m4.outcome }}
         run: python3 -B scripts/assurance.py receipts mac-probe-regression

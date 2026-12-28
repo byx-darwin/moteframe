@@ -11,6 +11,9 @@ from devices.scripts import firmware_budget as budget
 from scripts import check_skills, guide_cases, check_product
 
 
+TOOLS = {k: "1.2.3" for k in ("rustc", "cargo", "clang", "rust-lld")}
+
+
 class ImageTests(unittest.TestCase):
     def test_transitive_reenable_reports_path(self):
         graph = "0fw v1|\n1driver v1|\n2moteframe-services v1|logging"
@@ -32,11 +35,20 @@ class ImageTests(unittest.TestCase):
     def test_summary_lists_diagnostic_region(self):
         rows = [dict(chip="fr8029d", runtime=rt, services=opts, storage="Flash", load=1,
                      delta_load=0, static=1, delta_static=0, msp=1, task_stacks=0,
-                     reserved_diagnostics=256, ram=dict(free=32, largest_gap=16), payload_sha256="a"*64)
+                     reserved_diagnostics=256, ram=dict(free=32, largest_gap=16), sha256="b"*64, payload_sha256="a"*64)
                 for rt in ("bare", "freertos") for opts in budget.PROFILES]
-        self.assertEqual(budget.summary(rows, ["fr8029d"]).count("| 256 |"), 10)
+        report = budget.summary(rows, ["fr8029d"], TOOLS)
+        self.assertEqual(report.count("| 256 |"), 10)
+        self.assertEqual(report.count("b"*64), 10)
+        for key in TOOLS:
+            self.assertIn(key + " 1.2.3", report)
+            with self.assertRaises(ValueError):
+                budget.summary(rows, ["fr8029d"], {k:v for k,v in TOOLS.items() if k != key})
+        for digest in ("", "b"*63, "x"*64):
+            with self.assertRaisesRegex(ValueError, "digest"):
+                budget.summary([dict(rows[0], sha256=digest), *rows[1:]], ["fr8029d"], TOOLS)
         with self.assertRaises(ValueError):
-            budget.summary(rows[:-1] + [rows[0]], ["fr8029d"])
+            budget.summary(rows[:-1] + [rows[0]], ["fr8029d"], TOOLS)
 
     def test_missing_duplicate_and_extra_features(self):
         root = "0fw v1|resources\n"
@@ -57,7 +69,7 @@ class ImageTests(unittest.TestCase):
 
     def test_summary_cannot_omit_images(self):
         with self.assertRaises(ValueError):
-            budget.summary([], ["fr8026d"])
+            budget.summary([], ["fr8026d"], TOOLS)
 
 
 class GuideTests(unittest.TestCase):

@@ -13,7 +13,8 @@ mod ab_ranges;
 const SUPERVISOR: &str = "fr8029dp-ab-supervisor";
 const BIN: &str = "fr8029dp-heartbeat";
 const TARGET: &str = "thumbv8m.main-none-eabi";
-const KERNEL_REVISION: &str = "0adc196d4bd52a2d91102b525b0aafc1e14a2386";
+#[path = "../../runtimes/freertos/verify.rs"]
+mod verify;
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rustc-check-cfg=cfg(psram_debug_probe)");
@@ -285,14 +286,7 @@ fn build_freertos(
             .ok_or("set FREERTOS_KERNEL_DIR to a FreeRTOS-Kernel V11.2.0 Git checkout")?,
     )
     .canonicalize()?;
-    let rev = Command::new("git")
-        .arg("-C")
-        .arg(&kernel)
-        .args(["rev-parse", "HEAD"])
-        .output()?;
-    if !rev.status.success() || String::from_utf8_lossy(&rev.stdout).trim() != KERNEL_REVISION {
-        return Err(format!("FreeRTOS-Kernel V11.2.0 ({KERNEL_REVISION}) required").into());
-    }
+    verify::kernel(&kernel, root)?;
     let config = root.join("freertos");
     let runtime = root.join("../../runtimes/freertos");
     let includes = kernel.join("include");

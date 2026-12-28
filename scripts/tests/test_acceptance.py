@@ -35,10 +35,45 @@ class MatrixTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "matrix"):
                     profiles.radio("digest", None)
 
+    def test_candidate_generation_is_not_a_filename(self):
+        reference = b"DPAB" + bytes([2, 0, 1, 1, 2, 0, 0, 0, 17, 0, 0, 0]) + b"MoteFR8029DP-EV1"
+        payload = bytes(268) + reference
+        profiles.check_release({}, payload, True, False, False, "b")
+        for changed in (payload[:-1], payload.replace(bytes([17]), bytes([16]))):
+            with self.assertRaisesRegex(ValueError, "sequence"):
+                profiles.check_release({}, changed, True, False, False, "b")
+        with self.assertRaisesRegex(ValueError, "identity"):
+            profiles.check_release({}, payload, True, True, False, "b")
+        for values in ({}, {"__gatt_release_sequence": 1}):
+            with self.assertRaisesRegex(ValueError, "sequence"):
+                profiles.check_release(values, b"", False, False, False, "b")
+
+    def test_version_line_precedes_separate_budget_table(self):
+        import io
+        import sys
+        from contextlib import redirect_stdout
+        versions = {k: "1.2.3" for k in ("rustc", "cargo", "clang", "rust-lld")}
+        with patch.object(sys, "argv", ["profile_budget.py", "signed", "."]), \
+                patch.object(profiles, "toolchain", return_value=versions), \
+                patch.object(profiles, "radio"), patch("scripts.assurance.receipt"), \
+                redirect_stdout(io.StringIO()) as out:
+            profiles.main()
+        self.assertIn("rust-lld 1.2.3\n\n| Profile |", out.getvalue())
+
+    def test_slot_b_needs_its_own_budget_and_feature(self):
+        for table, key, group in ((profiles.D_B, "signed-dual", "signed"),
+                                  (profiles.D_B, "ota", "digest"), (profiles.DP_B, "dual", "dp")):
+            with patch.dict(table), self.assertRaisesRegex(ValueError, "matrix"):
+                del table[key]
+                profiles.radio(group, None)
+        with self.assertRaisesRegex(ValueError, "features"):
+            profiles.report("digest", ("fr8029d", "bare", "ota", "b"),
+                            ("boot-slot-a", "ble-gatt-ota-ab"), b"", (), (), ())
+
     def test_exact_profile_keys(self):
         from scripts.acceptance import MATRIX, verify_group
         self.assertEqual({k: len(v) for k, v in MATRIX.items()},
-                         {"services": 40, "signed": 4, "digest": 8, "dp": 4, "mh": 14})
+                         {"services": 40, "signed": 8, "digest": 16, "dp": 8, "mh": 14})
         for group, keys in MATRIX.items():
             rows = list(keys)
             verify_group(group, rows)

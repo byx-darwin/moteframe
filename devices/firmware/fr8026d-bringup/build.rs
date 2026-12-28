@@ -4,7 +4,8 @@ use std::{
     process::Command,
 };
 
-const KERNEL_REVISION: &str = "0adc196d4bd52a2d91102b525b0aafc1e14a2386";
+#[path = "../../runtimes/freertos/verify.rs"]
+mod verify;
 
 #[path = "build/product_map.rs"]
 mod product_map;
@@ -103,17 +104,7 @@ fn build_kernel(root: &Path) {
     )
     .canonicalize()
     .expect("FreeRTOS-Kernel checkout");
-    let rev = Command::new("git")
-        .arg("-C")
-        .arg(&kernel)
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .expect("git rev-parse");
-    assert!(
-        rev.status.success() && String::from_utf8_lossy(&rev.stdout).trim() == KERNEL_REVISION,
-        "FreeRTOS-Kernel V11.2.0 ({KERNEL_REVISION}) required"
-    );
-
+    verify::kernel(&kernel, root).expect("verify FreeRTOS kernel");
     let config = root.join("freertos");
     let runtime = root.join("../../runtimes/freertos");
     let includes = kernel.join("include");

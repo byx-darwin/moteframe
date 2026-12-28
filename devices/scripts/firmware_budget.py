@@ -94,7 +94,8 @@ def layout(elf, chip, origin, symbols, tasks):
     """Check load segments, run sections, then nested stacks as separate ledgers."""
     low, high, size = WINDOWS[chip]
     if origin != ORIGIN[chip]:
-        if (chip, origin) not in {("fr8029d", 0x10006000), ("fr8029dp", 0x10080000)}:
+        if (chip, origin) not in {("fr8029d", 0x10006000), ("fr8029d", 0x10042000),
+                                 ("fr8029dp", 0x10080000), ("fr8029dp", 0x10042000)}:
             raise ValueError("unreviewed image origin")
         size = 216 * 1024
         if chip == "fr8029dp":
@@ -377,20 +378,51 @@ def matrix(chips, directory):
                 yield dict(row, delta_load=pair[0]-off[0], delta_static=pair[1]-off[1])
 
 
-def summary(rows, chips):
+def version(*args):
+    return subprocess.check_output(args, cwd=ROOT, text=True, timeout=30).strip()
+
+
+def toolchain():
+    """Record the environment running the gate, not the producer of a reused ELF."""
+    rust = version("rustc", "-Vv")
+    host = re.search(r"^host: ([a-zA-Z0-9_.-]+)$", rust, re.M).group(1)
+    lld = Path(version("rustc", "--print", "sysroot")) / "lib/rustlib" / host / "bin/rust-lld"
+    # Only publish version numbers, never compiler paths or local build URLs.
+    outputs = {"rustc": rust, "cargo": version("cargo", "--version"),
+               "clang": version(os.environ.get("FREERTOS_CLANG", "clang"), "--version"),
+               "rust-lld": version(lld, "-flavor", "gnu", "--version")}
+    tools = {}
+    for key, output in outputs.items():
+        match = re.search(r"\b[0-9]+\.[0-9]+\.[0-9]+\b", output.splitlines()[0])
+        if not match:
+            raise ValueError(f"unknown {key} version")
+        tools[key] = match.group()
+    return tools
+
+
+def tool_summary(tools):
+    keys = ("rustc", "cargo", "clang", "rust-lld")
+    if set(tools) != set(keys) or not all(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", tools[k]) for k in keys):
+        raise ValueError("missing or invalid budget tool versions")
+    return "Check environment · " + " · ".join(f"{key} {tools[key]}" for key in keys)
+
+
+def summary(rows, chips, tools):
     expected = {(chip, runtime, opts) for chip in chips
                 for runtime in ("bare", "freertos") for opts in PROFILES}
     keys = [(r["chip"], r["runtime"], tuple(r["services"])) for r in rows]
     if len(keys) != len(expected) or set(keys) != expected:
         raise ValueError("incomplete or duplicate budget profiles")
-    lines = ["### Firmware budgets (bytes)", "",
-             "| Chip | Runtime | Services | Load (delta) | Static RAM (delta) | MSP | Task stacks | Diagnostics | Free RAM | Largest gap |",
-             "|---|---|---|---:|---:|---:|---:|---:|---:|---:|"]
+    lines = ["### Firmware budgets (bytes)", "", tool_summary(tools), "",
+             "| Chip | Runtime | Services | Load (delta) | Static RAM (delta) | MSP | Task stacks | Diagnostics | Free RAM | Largest gap | ELF SHA-256 |",
+             "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|"]
     for r in rows:
+        if not re.fullmatch(r"[a-f0-9]{64}", r.get("sha256", "")):
+            raise ValueError("missing or malformed service ELF digest")
         lines.append(f"| {r['chip']} | {r['runtime']} | {','.join(r['services']) or 'off'} | "
                      f"{r['storage']} {r['load']} ({r['delta_load']:+}) | "
                      f"{r['static']} ({r['delta_static']:+}) | {r['msp']} | {r['task_stacks']} | {r['reserved_diagnostics']} | "
-                     f"{r['ram']['free']} | {r['ram']['largest_gap']} |")
+                     f"{r['ram']['free']} | {r['ram']['largest_gap']} | {r['sha256']} |")
     return "\n".join(lines + ["", "Task stacks overlap static RAM except on FR8029D. Reservations only.", ""])
 
 
@@ -403,16 +435,15 @@ def main():
     target.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target, prefix="firmware-budget-") as directory:
         rows = list(matrix(args.chip or BASE, directory))
-    report = summary(rows, args.chip or BASE)
+    tools = toolchain()
+    report = summary(rows, args.chip or BASE, tools)
     if args.summary:
         print(report)
         return
 
-    def version(*args):
-        return subprocess.check_output(args, cwd=ROOT, text=True).strip()
     print(json.dumps(dict(revision=version("git", "rev-parse", "HEAD"),
                           dirty=bool(version("git", "status", "--porcelain")),
-                          rustc=version("rustc", "-Vv"), images=rows), indent=2))
+                          rustc=version("rustc", "-Vv"), tools=tools, images=rows), indent=2))
 
 
 if __name__ == "__main__":

@@ -298,7 +298,7 @@ DEVICE_TOP_LEVEL = {
     "devices/chips/freqchip/fr802x/fr8029dp/tests/board_resources.rs",
     "devices/chips/freqchip/fr802x/fr8029dp/tests/psram.rs",
     "devices/runtimes/cortex-m/compact_memory.s",
-    "devices/runtimes/freertos/moteframe_freertos.h",
+    "devices/runtimes/freertos/moteframe_freertos.h", "devices/runtimes/freertos/verify.rs",
     "devices/docs/superpowers/specs/2026-11-26-fr8029d-sdk-ble-parity.md",
     "devices/docs/superpowers/plans/2026-11-25-fr8029d-event-driven-runtime.md",
 }

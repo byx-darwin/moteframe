@@ -83,7 +83,8 @@ use std::{
     process::Command,
 };
 
-const FREERTOS_REVISION: &str = "0adc196d4bd52a2d91102b525b0aafc1e14a2386";
+#[path = "../../runtimes/freertos/verify.rs"]
+mod verify;
 
 #[cfg(feature = "wearable-secure-probe")]
 #[path = "build/wearable_fixture.rs"]
@@ -391,26 +392,9 @@ fn freertos_kernel(manifest_dir: &Path) -> Result<PathBuf, Box<dyn Error>> {
         || manifest_dir.join("../../target/fr8029d-freertos/kernel"),
         PathBuf::from,
     );
-    let revision = Command::new("git")
-        .arg("-C")
-        .arg(&kernel)
-        .args(["rev-parse", "HEAD"])
-        .output()?;
-    if !revision.status.success()
-        || String::from_utf8_lossy(&revision.stdout).trim() != FREERTOS_REVISION
-    {
-        return Err(format!(
-            concat!(
-                "FreeRTOS-Kernel V11.2.0 ({}) is required at {}. ",
-                "Clone https://github.com/FreeRTOS/FreeRTOS-Kernel.git with ",
-                "--depth 1 --branch V11.2.0 or set FREERTOS_KERNEL_DIR to the pinned checkout."
-            ),
-            FREERTOS_REVISION,
-            kernel.display(),
-        )
-        .into());
-    }
-    Ok(kernel.canonicalize()?)
+    let kernel = kernel.canonicalize()?;
+    verify::kernel(&kernel, manifest_dir)?;
+    Ok(kernel)
 }
 
 #[cfg(feature = "ble-gatt-ota-ab")]
