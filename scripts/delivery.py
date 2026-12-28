@@ -1,5 +1,6 @@
 """Offline dependency ordering, synthetic SDK switching and consumer policy checks."""
 import argparse
+from collections import deque
 from datetime import date
 import graphlib
 import hashlib
@@ -17,6 +18,22 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def required_paths(graph, active):
+    """Trace a missing dependency from the nearest selected root, including cyclic graphs."""
+    indirect = {v for name in active for v in graph[name].get("requires", [])}
+    remaining = set(active)
+    paths = deque((name,) for name in sorted(active - indirect))
+    while paths or remaining:
+        path = paths.popleft() if paths else (min(remaining),)
+        name = path[-1]
+        if name not in active:
+            raise ValueError("missing dependency: " + " -> ".join(path) +
+                             "; select the dependency or disable its consumer")
+        if name in remaining:
+            remaining.remove(name)
+            paths.extend((*path, item) for item in sorted(graph[name].get("requires", [])))
+
+
 def startup(graph, selected):
     """Audit a resolved selection. Never add Cargo features or implicitly order them."""
     active = set(selected)
@@ -25,6 +42,7 @@ def startup(graph, selected):
     owners = {}
     edges = {}
     for name in sorted(active):
+        label(name)
         spec = graph[name]
         for kind, values in spec.items():
             if (kind not in {"requires", "after", "needs", "provides", "excludes", "pins"}
@@ -33,24 +51,35 @@ def startup(graph, selected):
             for value in values:
                 label(value)
             if kind in {"requires", "after", "excludes"} and not set(values) <= graph.keys():
-                raise ValueError("unknown module")
-        if set(spec.get("requires", [])) - active or active.intersection(spec.get("excludes", [])):
-            raise ValueError(f"{name}: missing dependency or conflicting selection")
+                raise ValueError(f"{name}: unknown {kind} module {min(set(values) - graph.keys())}")
+        conflicts = active.intersection(spec.get("excludes", []))
+        if conflicts:
+            raise ValueError(f"{name} excludes {min(conflicts)}; select only one")
         for kind in ("provides", "pins"):
             for value in spec.get(kind, []):
                 if (kind, value) in owners:
-                    raise ValueError(f"{name}: duplicate owner of {value}")
+                    other = owners[kind, value]
+                    raise ValueError(f"{kind} {value}: duplicate owners {other} and {name}; select one owner")
                 owners[kind, value] = name
         edges[name] = sorted(active.intersection(spec.get("after", [])))
+    required_paths(graph, active)
     order = list(graphlib.TopologicalSorter(edges).static_order())
     ready = {}
     for name in order:
         ready[name] = set(edges[name])
         for dep in edges[name]:
             ready[name].update(ready[dep])
+    for name in order:
         for capability in graph[name].get("needs", []):
-            if owners.get(("provides", capability)) not in ready[name]:
-                raise ValueError(f"{name}: provider missing or not ordered before consumer")
+            provider = owners.get(("provides", capability))
+            if provider is None:
+                raise ValueError(f"{name} needs {capability}; select a provider")
+            if provider == name:
+                raise ValueError(f"{name} needs its own {capability}; split the provider or remove the self-dependency")
+            if name in ready[provider]:
+                raise ValueError(f"{name} needs {capability} from {provider}; remove the reverse ordering first")
+            if provider not in ready[name]:
+                raise ValueError(f"{name} needs {capability}; start {provider} before {name} using after")
     return order
 
 
@@ -144,7 +173,74 @@ def product_checkout(folder, artifact):
         raise ValueError("unmatched product checkout")
 
 
-def linked_bytes(blob, task_symbols):
+# Supported XIP conventions, independent of the downstream budget inventory.
+# AAPCS32 M profile + soft-float EABI5. Ambiguous attributes require manual review.
+PLATFORMS = {
+    "mh1902t": ("thumbv7m-none-eabi", 10),
+    **{chip: ("thumbv8m.main-none-eabi", 17) for chip in ("fr8026d", "fr8029d", "fr8029dp")},
+}
+
+
+def arm_contract(chip, target, arch, profile, flags, vfp):
+    if (PLATFORMS.get(chip) != (target, arch) or profile != ord("M")
+            or (flags & 0xffc00600) != 0x05000200 or vfp != 0):
+        raise ValueError("unverified chip, Cortex-M architecture or float ABI; manual review required")
+
+
+def runtime_contract(runtime, claimed, found, kernel):
+    idle = [n for n in found if ("_"+n).endswith(("_idle_stack", "_idle_task_stack"))]
+    if (runtime not in ("bare", "freertos") or (runtime == "freertos") != kernel
+            or bool(found) != kernel or sorted(found) != sorted(claimed)
+            or len(set(found)) != len(found)
+            or (kernel and len(idle) != 1)):
+        raise ValueError("unverified runtime or static task stacks; manual review required")
+
+
+def image_identity(elf, table, chip, target, runtime, tasks):
+    sections = [s for s in elf.iter_sections() if s.name == ".ARM.attributes"]
+    section, = sections
+    file_attrs, = [block for vendor in section.iter_subsections() if vendor.header.vendor_name == "aeabi"
+                   for block in vendor.iter_subsubsections() if block.header.tag == "TAG_FILE"]
+    attrs = unique([(a.tag, a.value) for a in file_attrs.iter_attributes()
+                    if a.tag in ("TAG_CPU_ARCH", "TAG_CPU_ARCH_PROFILE", "TAG_ABI_VFP_ARGS")])
+    arm_contract(chip, target, attrs.get("TAG_CPU_ARCH"), attrs.get("TAG_CPU_ARCH_PROFILE"),
+                 elf["e_flags"], attrs.get("TAG_ABI_VFP_ARGS", 0))
+    kernel = {"xTaskCreateStatic", "vTaskStartScheduler"}
+    functions = set()
+    found = []
+    stacks = ".freertos_stacks" if elf.get_section_by_name(".freertos_stacks") is not None else ".bss"
+    for symbol in table.iter_symbols():
+        name, index = symbol.name, symbol["st_shndx"]
+        if index == "SHN_UNDEF":
+            continue
+        is_function = name in kernel
+        if not is_function and symbol["st_info"]["type"] != "STT_OBJECT":
+            continue
+        if not is_function and not name.endswith("_stack"):
+            if "_stack." in name:
+                raise ValueError("ambiguous task stack suffix; manual review required")
+            continue
+        if not isinstance(index, int):
+            raise ValueError("expected a section-backed runtime symbol")
+        section = elf.get_section(index)
+        if is_function:
+            # Cortex-M function symbols carry a Thumb state bit.
+            start = symbol["st_value"] & ~1
+            if (name in functions or symbol["st_info"]["type"] != "STT_FUNC"
+                    or section["sh_flags"] & 6 != 6 or section["sh_type"] != "SHT_PROGBITS"
+                    or not section["sh_addr"] <= start < start + symbol["st_size"] <= section["sh_addr"] + section["sh_size"]):
+                raise ValueError("invalid FreeRTOS function section")
+            functions.add(name)
+        else:
+            if index != elf.get_section_index(stacks) or section["sh_flags"] & 3 != 3:
+                raise ValueError("invalid task stack section")
+            found.append(name)
+    if functions and functions != kernel:
+        raise ValueError("incomplete FreeRTOS markers; manual review required")
+    runtime_contract(runtime, tasks, found, functions == kernel)
+
+
+def linked_bytes(blob, task_symbols, *, chip, target, runtime):
     """Optional private Cortex-M XIP convention. No product code is executed."""
     from io import BytesIO
     from elftools.elf.elffile import ELFFile
@@ -158,6 +254,7 @@ def linked_bytes(blob, task_symbols):
     if not loads or any(a+n != b for (a, n), (b, _) in zip(loads, loads[1:])):
         raise ValueError("expected one contiguous load image")
     table = elf.get_section_by_name(".symtab")
+    image_identity(elf, table, chip, target, runtime, task_symbols)
 
     import sys
     if not __package__:
@@ -231,9 +328,10 @@ def check_artifact(record, elf, budget):
     if digest(blob) != item["elf_sha256"]:
         raise ValueError("wrong product ELF")
     try:
-        measured = linked_bytes(blob, item.get("task_symbols", []))
+        measured = linked_bytes(blob, item.get("task_symbols", []), chip=item["chip"],
+                                target=record["profile"]["target"], runtime=item["runtime"])
     except Exception:
-        raise ValueError("unsupported product layout or missing ELF reader") from None
+        raise ValueError("unverified product ELF, ABI or task inventory; manual review required") from None
     if any(item[key] != value for key, value in measured.items()):
         raise ValueError("product metrics disagree with ELF")
     policy = load(budget, expected_sha256=item["budget_sha256"])
@@ -274,6 +372,16 @@ def validate_record(record, today=None, rules=None):
             raise ValueError("missing or unsupported policy fields")
         for value in row.values():
             label(value)
+
+
+def framework_history(folder, before, after):
+    """Prove forward movement. A negative reverse check cannot distinguish forks."""
+    if before == after:
+        return
+    result = subprocess.run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", before, after],
+                            cwd=folder, stderr=subprocess.DEVNULL, timeout=30)
+    if result.returncode:
+        raise ValueError("framework fast-forward unproven: check history or supply a reviewed rollback")
 
 
 def product_history(folder, old, new):
@@ -469,11 +577,7 @@ def downstream(path, binary, previous=None, strict=False, rollback=None, framewo
         if not rollback:
             upgrade(old, record)
             product_history(path.parent, old, record)
-        if old["revision"] != revision and not rollback:
-            result = subprocess.run(["git", "merge-base", "--is-ancestor", revision, old["revision"]],
-                                    cwd=ROOT, stderr=subprocess.DEVNULL, timeout=30)
-            if result.returncode != 1:
-                raise ValueError("rollback needs a historical index")
+            framework_history(ROOT, old["revision"], revision)
     if rollback:
         if not previous:
             raise ValueError("missing pre-rollback record")
@@ -499,7 +603,7 @@ def downstream(path, binary, previous=None, strict=False, rollback=None, framewo
                 manifest != tomllib.loads(read(path.with_name("Cargo.toml")).decode())):
             raise ValueError("inputs changed during resolution")
         if elf:
-            print("Product revision, selected bin, ELF digest and linked budgets matched")
+            print("Product revision, selected bin, ELF, ABI, runtime and linked budgets matched")
         else:
             print("Frozen product dependency graph matches selection (not build evidence)")
     else:
@@ -527,6 +631,6 @@ if __name__ == "__main__":
         try:
             downstream(args.index, args.bin, args.previous, args.resolved, args.rollback, args.framework, args.elf, args.budget)
         except (ValueError, KeyError, AttributeError, TypeError, OSError, RecursionError, subprocess.SubprocessError):
-            raise SystemExit("invalid downstream declarations or unreadable product inputs") from None
+            raise SystemExit("downstream evidence unverified; manual review required") from None
     else:
         parser.error("provide both --index and --bin")

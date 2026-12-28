@@ -93,4 +93,10 @@ fn main() {
         Err(RangeError::OutOfBounds)
     ));
     assert_eq!(out, [99]);
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    println!("{profile} consumer passed");
 }

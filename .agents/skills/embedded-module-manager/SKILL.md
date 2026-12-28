@@ -67,3 +67,8 @@ try removing another subscriber, releasing as a non-owner after everyone
 leaves, and replaying an old session after reacquiring the same route.
 Require one owner release per generation and unchanged live subscriptions
 on rejection. The dispatcher supplies identity in this model.
+
+Trace a missing selection back to its consumer. For duplicate pins or
+providers, name both owners. Change `after` only for a selected provider
+that starts too late. Run `python3 -B -m unittest scripts.tests.test_profiles.BehaviorTests`
+from the framework root.

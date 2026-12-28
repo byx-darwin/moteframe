@@ -344,6 +344,8 @@ RESOURCES = (
     "devices/runtimes/freertos/verify.rs", "devices/scripts/ble_ota.swift",
     "devices/firmware/fr8026d-bringup/build.rs", "devices/firmware/fr8029d-bringup/build.rs",
     "devices/firmware/fr8029dp-bringup/build.rs", "devices/firmware/fr8029dp-bringup/tools/check_gatt_client_stack.py",
+    "devices/firmware/fr8026d-bringup/check_profiles.sh", "devices/firmware/fr8026d-bringup/check_maintenance.sh",
+    "scripts/device_profiles.py", "scripts/tests/test_profiles.py",
     "scripts/assurance.py", "scripts/device_evidence.py", "scripts/probes/flash-evidence.tcl", "scripts/tests/test_assurance.py",
     "scripts/probes/joint-example.json", "scripts/probes/consumer.rs",
     "scripts/acceptance.py", "scripts/sdk_probe.py", "scripts/tests/test_acceptance.py",

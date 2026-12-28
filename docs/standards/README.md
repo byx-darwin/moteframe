@@ -165,3 +165,24 @@ GATT 的 512 B 下限只用于上述模拟负载。栈填充水位和运行期�
 python3 -B -m unittest scripts.tests.test_assurance.ProbeAndHistoryTests scripts.tests.test_acceptance
 make firmware-summary peripheral-summary
 ~~~
+
+## 第三十一至第三十三阶段
+
+| 阶段 | 入口 | 验收条件 |
+| --- | --- | --- |
+| 31 | [产品镜像证据](downstream.md#产品镜像证据) | 同一 ELF 改报芯片架构、ABI、运行时或少报静态栈须被拒绝。用 `make peripheral-summary` 在 MH1902T 参考镜像上复核。 |
+| 32 | [下游升级](downstream.md#版本与边界) | 前后框架版本须相同或可证快进。另核产品提交，回退需历史目标及新验收。 |
+| 32 | [设备检查](../../scripts/device_profiles.py) | 六组独立执行。CI 逐组检查步骤成功和 checked 回执，漏跑、重复、跳过或诊断不符均不能代替已验结果。 |
+| 33 | [公共接口](rust-coding.md)和[模块诊断](module-design.md) | 八个可移植包用 Debug 与 Release 跑同一组断言。定位缺失依赖、冲突双方和启动次序。联合回放区分停机与队列溢出。 |
+
+在框架根运行 `python3 -B -m unittest scripts.tests.test_profiles` 和 `make assurance power-replay`。按需运行 `python3 -B scripts/assurance.py profile central`，末项可换成下表的组名。每组使用独立临时构建目录。先准备上文所列离线依赖和干净的 FreeRTOS 检出。六组共 76 个检查项，每个组内必须逐项通过且只出现一次。Rust 回归按套件核对通过数及用例名。增删测试时先审阅差异，再更新独立清单。摘要按 Cargo 套件顺序计算，每套件内名称排序，用制表符连接，套件间用换行连接。
+
+| 组名 | 对应证据 |
+| --- | --- |
+| central | FR8029D 短包与长包主机回归和 Clippy、双运行时 ARM Clippy。主从版实际链接另查 signed 和 digest 的 A/B ELF。 |
+| fr26 | FR8026D 和共用层共 25 次单功能检查、四种无线链接、四组启动模拟、引导镜像及四组维护回放。复用 check_maintenance.sh 的合成分区表，逐次核对 ELF 路径、功能和回放前后摘要。本地解释器另需 Unicorn 2.1.4。 |
+| mic1 | 调度和会话回归，裸机及 FreeRTOS 的 Flash 链接。 |
+| secure_gatt | 两种运行时分别链接短包、长包。按 [CI](../../.github/workflows/check.yml) 的 OTA 步骤在 RUNNER_TEMP 中准备对应的 bare-next.bin 和 freertos-next.bin。只使用临时生成的测试凭据。 |
+| touch、m4 | 主机回归、两种运行时的 SRAM 打包与 Flash 链接，核对不支持组合的拒绝原因。 |
+
+这些组只覆盖离线行为。主机回归、目标静态检查、链接、模拟和实机记录分开报告。

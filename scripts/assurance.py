@@ -8,9 +8,9 @@ import sys
 import tempfile
 
 if __package__:
-    from . import device_evidence
+    from . import device_evidence, device_profiles
 else:
-    import device_evidence
+    import device_evidence, device_profiles
 
 ROOT = Path(__file__).resolve().parents[1]
 PORTABLE = {"moteframe-" + name for name in ("assets", "ble", "core", "display", "i2c", "input", "storage", "ui")}
@@ -183,24 +183,51 @@ def contracts():
     membership({p["name"]: Path(p["manifest_path"]).resolve().parent.relative_to(ROOT/"devices").as_posix()
                 for p in packages})
     resolved_trees()
-    artifacts = cargo("build", "--lib", "--workspace", "--message-format=json")
     if count != len(MEMBERS) or count != len(packages):
         raise ValueError("review device workspace membership")
+    consumers()
+    print(f"Checked {count} device members and {len(PORTABLE)} portable crates in debug and release")
+
+
+def consumers():
+    for profile in ("debug", "release"):
+        if run_consumer(profile) != f"{profile} consumer passed\n":
+            raise ValueError(f"incomplete {profile} consumer checks")
+
+
+def run_consumer(profile):
     if __package__:
         from .cargo_artifacts import library_flags, target_libraries
     else:
         from cargo_artifacts import library_flags, target_libraries
-    libs = target_libraries(artifacts, "debug")
+    release = profile == "release"
+    artifacts = cargo("build", "--lib", "--workspace", "--message-format=json",
+                      *(["--release"] if release else []))
+    libs = target_libraries(artifacts, profile)
     flags = library_flags(libs)
-    names = PORTABLE.intersection(name.replace("_", "-") for name in libs)
-    if len(names) != len(PORTABLE):
+    expected = {name.replace("-", "_") for name in PORTABLE}
+    seen = set()
+    for line in artifacts.splitlines():
+        record = json.loads(line)
+        if record.get("reason") != "compiler-artifact":
+            continue
+        name = record["target"]["name"]
+        if name not in expected:
+            continue
+        settings = record["profile"]
+        if (name in seen or libs.get(name) not in record["filenames"]
+                or settings["test"] or settings["debug_assertions"] != (not release)
+                or settings["opt_level"] != ("s" if release else "0")):
+            raise ValueError(f"unexpected {profile} library configuration for {name}")
+        seen.add(name)
+    if seen != expected:
         raise ValueError("missing portable API")
     with tempfile.TemporaryDirectory(prefix="mf-api-") as directory:
         exe = Path(directory) / "consumer"
-        subprocess.run(["rustc", "--edition=2024", "-Dwarnings", "scripts/probes/consumer.rs",
+        options = ["-Copt-level=s", "-Cpanic=abort", "-Cdebug-assertions=no", "-Clto", "-Ccodegen-units=1"] if release else []
+        subprocess.run(["rustc", "--edition=2024", "-Dwarnings", *options, "scripts/probes/consumer.rs",
                         *flags, "-o", exe], cwd=ROOT, check=True, timeout=90)
-        subprocess.run([exe], check=True, timeout=10)
-    print(f"Checked {count} device members and {len(names)} portable crates with an external consumer")
+        return subprocess.check_output([exe], text=True, timeout=10)
 
 
 # Ordered, independent expectations. Each key names a step and the receipts it must emit.
@@ -291,6 +318,15 @@ def device_group(name):
     receipt("checked")
 
 
+def profile(name):
+    if not __debug__ or os.environ.get("PYTHONOPTIMIZE"):
+        raise ValueError("profile checks require Python assertions")
+    rows = device_profiles.execute(name)
+    device_profiles.verify(name, rows)
+    print(name, "verified", *rows)
+    receipt("checked")
+
+
 SWIFT_PASS = {
     "connect": "BLE probe advertisement, exchange, FR8029DP sequence and clock checks passed",
     "compat": "SDK probe target and advertisement checks passed",
@@ -331,15 +367,21 @@ JOBS = {
         "roles": ("python3 -B scripts/assurance.py device roles", ("checked",)),
         "handoff": ("python3 -B scripts/assurance.py device handoff", ("checked",)),
         "mh1902t": ("python3 -B scripts/assurance.py device mh1902t", ("checked",)),
+        "central": ("python3 -B scripts/assurance.py profile central", ("checked",)),
         "signed": ("scripts/profile_budget.py signed ", ("signed", "ota_signed")),
         "summaries": ("make peripheral-summary ", ("product", "mh", "services")),
         "psram": ("scripts/profile_budget.py dp ", ("dp", "ota_dp")),
         "stack": ('cargo build --locked --offline --profile gatt --target thumbv8m.main-none-eabi --bin fr8029dp-heartbeat --features freertos,psram,ble-gatt-client,ble-service-timing', ("gatt_stack",)),
+        "fr26": ("python3 -B scripts/assurance.py profile fr26", ("checked",)),
+        "mic1": ("python3 -B scripts/assurance.py profile mic1", ("checked",)),
+        "secure_gatt": ("python3 -B scripts/assurance.py profile secure_gatt", ("checked",)),
         "digest": ("scripts/profile_budget.py digest ", ("digest", "ota_digest", "ota_manifest")),
+        "touch": ("python3 -B scripts/assurance.py profile touch", ("checked",)),
+        "m4": ("python3 -B scripts/assurance.py profile m4", ("checked",)),
         "recovery": ("python3 -B scripts/assurance.py device recovery", ("checked",)),
         "python_tests": ("python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates"
                          " scripts.tests.test_contract_review scripts.tests.test_delivery"
-                         " scripts.tests.test_acceptance scripts.tests.test_assurance", ()),
+                         " scripts.tests.test_acceptance scripts.tests.test_assurance scripts.tests.test_profiles", ()),
         "guides": ("make guide-tests", ("guides",)),
     },
     "mac-probe-regression": {
@@ -446,7 +488,7 @@ def workflow(source):
                     for line in jobs.splitlines()]
     for group in JOBS.values():
         for key, (primary, _) in group.items():
-            if key in JOBS["mac-probe-regression"] or key in DEVICE_GROUPS or key in {"secrets", "python_tests"}:
+            if key in JOBS["mac-probe-regression"] or key in DEVICE_GROUPS or key in device_profiles.EXPECTED or key in {"secrets", "python_tests"}:
                 if all_commands.count(primary) != 1:
                     raise ValueError("missing or duplicate independent gate")
     chunks = re.split(r"(?m)^  ([a-z-]+):\n", jobs)
@@ -468,7 +510,7 @@ def workflow(source):
                 command = JOBS[job][key][0]
                 lines = [line.removeprefix("        run: ").removeprefix("          ")
                          for line in step.splitlines() if line.startswith(("        run: ", "          "))]
-                if job == "mac-probe-regression" or key in DEVICE_GROUPS or key in {"python_tests", "secrets"}:
+                if job == "mac-probe-regression" or key in DEVICE_GROUPS or key in device_profiles.EXPECTED or key in {"python_tests", "secrets"}:
                     if lines != [command] or step.splitlines()[-1] != "        run: " + command:
                         raise ValueError("expected a single standalone command")
                 last = -1
@@ -501,6 +543,8 @@ if __name__ == "__main__":
         receipt("contracts")
     elif len(sys.argv) == 3 and sys.argv[1] == "device" and sys.argv[2] in DEVICE_GROUPS:
         device_group(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == "profile" and sys.argv[2] in device_profiles.EXPECTED:
+        profile(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == "swift" and sys.argv[2] in SWIFT_PASS:
         swift_result(sys.argv[2], sys.stdin.read())
     elif sys.argv[1:] == ["audit-passed"]:

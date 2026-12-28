@@ -170,7 +170,8 @@ class Assurance(unittest.TestCase):
         joint = contract_review.joint
         trace = json.loads((ROOT / "scripts/probes/joint-example.json").read_text())
         self.assertEqual(joint(trace), dict(blocked=1, rejected=3, dispatched=2, ignored=1,
-                                            overflow=1, recovered=1, released=2, stopped=2))
+                                            overflow=1, recovered=1, released=2, stopped=2,
+                                            reasons=dict(not_ready=1, full=1, stopping=1, sleeping=0)))
         for event, change in [
             ("ready", ["ready", "start"]), ("rejected:init", ["post:i"]),
             ("rejected:z", ["rejected:x"]), ("rejected:z", ["rejected:z", "rejected:z"]),

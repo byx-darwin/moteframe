@@ -46,4 +46,8 @@ Inspect load and run intervals separately. Reject overlapping task stacks. Requi
 For [DS-05](../../../docs/standards/downstream.md#产品镜像证据), compare Rust
 target properties with the supported little-endian ARM32 bare-metal ELF
 layout. Matching labels in the index and budget cannot establish this.
-Verify the exact CPU, ABI and board separately.
+Match the declared chip family to the ELF architecture, soft-float ABI,
+kernel markers and static stack inventory. Try dropping a task from both
+inputs. Check the exact part, board, dynamic tasks and watermarks separately.
+Use the [profile checks](../../../docs/standards/README.md#第三十一至第三十三阶段)
+to distinguish target lint, links and model runs.

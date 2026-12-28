@@ -200,7 +200,8 @@ def joint(events):
     running = owner = None
     ready = armed = sleeping = terminal = False
     stopping = False
-    rejected = overflow = dispatched = 0
+    reasons = dict(not_ready=0, stopping=0, sleeping=0, full=0)
+    dispatched = 0
     for i, event in enumerate(events[1:-1], 2):
         action, sep, token = label_event(event)
         if armed and action not in ("irq", "blocked", "sleep"):
@@ -211,8 +212,9 @@ def joint(events):
             posted.add(token)
             full = len(queue) == 2
             if action == "rejected" and (not ready or stopping or full or sleeping):
-                rejected += 1
-                overflow += int(full)
+                reason = ("not_ready" if not ready else "stopping" if stopping else
+                          "sleeping" if sleeping else "full")
+                reasons[reason] += 1
             elif action == "post" and ready and not stopping and not full and not sleeping:
                 queue.append(token)
             else:
@@ -285,7 +287,7 @@ def joint(events):
     if buffers["ignored"] != report["ignored"]:
         raise ValueError("inconsistent late callbacks")
     return dict(report, released=buffers["released"], dispatched=dispatched,
-                rejected=rejected, overflow=overflow)
+                rejected=sum(reasons.values()), overflow=reasons["full"], reasons=reasons)
 
 
 def main():

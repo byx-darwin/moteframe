@@ -235,6 +235,34 @@ RADIO_FLAGS = {
 }
 
 
+def reject_false_symbols(blob, stacks, identity):
+    """Change copies of real ARM metadata while preserving the application bytes."""
+    from elftools.elf.elffile import ELFFile
+    elf = ELFFile(io.BytesIO(blob))
+    table = elf.get_section_by_name(".symtab")
+
+    def reject(data, claimed, expected):
+        try:
+            linked_bytes(data, claimed, **identity)
+        except ValueError as error:
+            if not str(error).startswith(expected):
+                raise
+        else:
+            raise ValueError("invalid product symbol accepted")
+
+    # Exercise an otherwise invisible local stack alias in .bss.
+    if b"heartbeat_stack\0" not in blob:
+        raise ValueError("expected reference task stack")
+    reject(blob.replace(b"heartbeat_stack\0", b"heartb_stack.0\0\0"), ["idle_stack"], "ambiguous task")
+    for name, expected in (("heartbeat_stack", "invalid task stack"), ("vTaskStartScheduler", "invalid FreeRTOS")):
+        index, = [i for i, symbol in enumerate(table.iter_symbols()) if symbol.name == name]
+        copy = bytearray(blob)
+        offset = table["sh_offset"] + index * table["sh_entsize"]
+        # ELF32 st_shndx sits at byte 14, separate from the value and size.
+        struct.pack_into("<H", copy, offset + 14, elf.get_section_index(".ARM.attributes"))
+        reject(bytes(copy), stacks, expected)
+
+
 def report(group, identity, flags, blob, sizes, reference, baseline):
     chip, runtime, profile = identity[:3]
     mh = group == "mh"
@@ -348,17 +376,35 @@ def peripherals(work):
             image = measure(blob, "mh1902t", rtos)
             # Exercise the downstream reader against real linked reference artifacts.
             stacks = ["idle_stack", "heartbeat_stack"] if rtos else []
-            evidence = linked_bytes(blob, stacks)
+            identity = dict(chip="mh1902t", target=target, runtime=runtime)
+            evidence = linked_bytes(blob, stacks, **identity)
             if key == "off":
                 # Change only e_machine to EM_RISCV in memory. No artifact is rewritten.
                 foreign = blob[:18] + struct.pack("<H", 243) + blob[20:]
                 try:
-                    linked_bytes(foreign, stacks)
+                    linked_bytes(foreign, stacks, **identity)
                 except ValueError as error:
                     if str(error) != "expected a linked ARM image":
                         raise
                 else:
                     raise ValueError("foreign product ELF accepted")
+                # Also exercise the original, correctly hashed file with false claims.
+                cases = [
+                    (stacks, dict(chip="fr8029d", target="thumbv8m.main-none-eabi"), "unverified chip"),
+                    (stacks, dict(target="thumbv7m-none-eabihf"), "unverified chip"),
+                    ([], dict(runtime="bare" if rtos else "freertos"), "unverified runtime"),
+                ]
+                if rtos:
+                    cases.append((["idle_stack"], {}, "unverified runtime"))
+                    reject_false_symbols(blob, stacks, identity)
+                for claims, changes, diagnostic in cases:
+                    try:
+                        linked_bytes(blob, claims, **(identity | changes))
+                    except ValueError as error:
+                        if not str(error).startswith(diagnostic):
+                            raise
+                    else:
+                        raise ValueError("false product identity accepted")
             if evidence != dict(flash=image["load"], static_ram=image["static"], msp=image["msp"],
                                 tasks=image["task_stacks"], elf_sha256=image["sha256"]):
                 raise ValueError("product reader disagrees with reference ELF")

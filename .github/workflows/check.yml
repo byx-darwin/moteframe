@@ -183,19 +183,8 @@ jobs:
         id: mh1902t
         run: python3 -B scripts/assurance.py device mh1902t
       - name: Check FR8029D HCI Central radio in both runtimes
-        working-directory: devices/firmware/fr8029d-bringup
-        env:
-          FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
-        run: |
-          tests="ble-central-board,ble-gatt-event-driven"
-          cargo test --locked --offline --features "$tests" --test board_radio
-          cargo clippy --locked --offline --features "$tests" --test board_radio -- -D warnings
-          cargo test --locked --offline --features "$tests,ble-gatt-dle" --test board_radio -- --test-threads=1
-          cargo clippy --locked --offline --features "$tests,ble-gatt-dle" --test board_radio -- -D warnings
-          for features in "$tests,ble-gatt-xip" "$tests,ble-gatt-xip,ble-gatt-freertos"; do
-            cargo clippy --locked --offline --release --target thumbv8m.main-none-eabi \
-              --bin fr8029d-ble-adv --features "$features" -- -D warnings
-          done
+        id: central
+        run: python3 -B scripts/assurance.py profile central
       - name: Prepare Cortex-M33 model tools
         run: |
           python3 -m venv "$RUNNER_TEMP/fr80-model"
@@ -398,28 +387,8 @@ jobs:
           cargo build --locked --offline --profile gatt --target thumbv8m.main-none-eabi --bin fr8029dp-heartbeat --features freertos,psram,ble-gatt-client,ble-service-timing
           "$RUNNER_TEMP/fr80-model/bin/python" tools/check_gatt_client_stack.py "${CARGO_TARGET_DIR:-target}/thumbv8m.main-none-eabi/gatt/fr8029dp-heartbeat"
       - name: Check FR8026D bare-metal and FreeRTOS SRAM startup
-        working-directory: devices/firmware/fr8026d-bringup
-        env:
-          FREERTOS_KERNEL_DIR: ${{ github.workspace }}/devices/target/fr8029d-freertos/kernel
-        run: |
-          cargo test --locked --lib
-          cargo build --locked --release --target thumbv8m.main-none-eabi --manifest-path ../../Cargo.toml -p fr8026d-chip --all-features
-          cargo test --locked --features ble-gatt-ota --lib
-          cargo test --locked --manifest-path ../../Cargo.toml -p fr8026d-chip -p fr802x-common --all-features
-          for feature in gpio pwm timer0 touchkey saradc battery radio qspi boot-watchdog ota; do
-            cargo check --locked --target thumbv8m.main-none-eabi --manifest-path ../../Cargo.toml -p fr8026d-chip --no-default-features --features "$feature"
-          done
-          for feature in factory-trim gpio i2c pmu pwm timer0 touchkey trng saradc battery qspi boot-watchdog radio-records radio-registers spi-master; do
-            cargo check --locked --target thumbv8m.main-none-eabi --manifest-path ../../Cargo.toml -p fr802x-common --no-default-features --features "$feature"
-          done
-          cargo test --locked --manifest-path ../fr8029d-bringup/Cargo.toml --features fr8026d-backend,ble-gatt-probe --test board_radio
-          # Synthetic timing only to keep the full hardware path linked for offline checks.
-          export FR26_BLE_EVENT_TIMING=01020304
-          for runtime in fr8026d-radio fr8026d-radio,ble-gatt-freertos fr8026d-radio,ble-gatt-dle fr8026d-radio,ble-gatt-dle,ble-gatt-freertos; do
-            sh ../fr8029d-bringup/build-radio.sh --bin fr8026d-ble --features "$runtime"
-          done
-          PYTHON="$RUNNER_TEMP/fr80-model/bin/python" sh check_profiles.sh
-          PYTHON="$RUNNER_TEMP/fr80-model/bin/python" sh check_maintenance.sh
+        id: fr26
+        run: python3 -B scripts/assurance.py profile fr26
       - name: Build FR8029D I2C0 probe for both runtimes
         working-directory: devices/firmware/fr8029d-bringup
         run: |
@@ -427,14 +396,8 @@ jobs:
             sh build-radio.sh --features "$features"
           done
       - name: Test MIC1 scheduling and build both Flash images
-        working-directory: devices/firmware/fr8029d-bringup
-        run: |
-          # Model the Flash task on the host without linking the ARM kernel.
-          RUSTFLAGS='--cfg feature="ble-gatt-freertos" --cfg feature="ble-gatt-xip"' \
-            cargo test --locked --features mic1-acquisition --test board_radio --test mic-session
-          for features in mic1-config-layout-v1 mic1-config-layout-v1,ble-gatt-freertos; do
-            sh build-radio.sh --features "$features"
-          done
+        id: mic1
+        run: python3 -B scripts/assurance.py profile mic1
       - name: Test OTA and build both receivers with a matching target image
         working-directory: devices/firmware/fr8029d-bringup
         run: |
@@ -460,27 +423,8 @@ jobs:
             sh build-radio.sh --features "ble-gatt-ota,ble-gatt-dle$extra"
           done
       - name: Link FR8029D secure GATT images for both runtimes and packet lengths
-        working-directory: devices/firmware/fr8029d-bringup
-        run: |
-          umask 077
-          lab=$(mktemp -d "$RUNNER_TEMP/fr29-secure.XXXXXXXX")
-          export CARGO_TARGET_DIR="$lab/target"
-          export FR29_WEARABLE_CREDENTIAL="$lab/credentials/board.bin"
-          cargo run --offline --locked --manifest-path ../../Cargo.toml -p moteframe-wearable-protocol \
-            --example bench_credentials -- provision "$lab/credentials"
-          elf="$CARGO_TARGET_DIR/thumbv8m.main-none-eabi/release/fr8029d-ble-adv"
-          for runtime in bare freertos; do
-            export FR29_OTA_IMAGE="$RUNNER_TEMP/$runtime-next.bin"
-            base=wearable-secure-probe
-            if [ "$runtime" = freertos ]; then base="$base,ble-gatt-freertos"; fi
-            for packet in short long; do
-              features="$base"
-              if [ "$packet" = long ]; then features="$base,ble-gatt-dle"; fi
-              sh build-radio.sh --offline --features "$features"
-              install -m 400 "$elf" "$lab/$runtime-$packet.elf"
-              (cd "$lab" && sha256sum "$runtime-$packet.elf")
-            done
-          done
+        id: secure_gatt
+        run: python3 -B scripts/assurance.py profile secure_gatt
       - name: Verify BLE OTA into both layout-v2 slots
         id: digest
         working-directory: devices/firmware/fr8029d-bringup
@@ -541,49 +485,11 @@ jobs:
           ble-gatt-freertos,ble-gatt-dle FR29-RTOS
           IMAGES
       - name: Test TouchKey and validate its firmware profiles
-        working-directory: devices/firmware/fr8029d-bringup
-        run: |
-          cargo test --locked --lib --features touchkey-feedback touch_feedback
-          touch_image() {
-            sh build-radio.sh --features "touchkey-feedback,$1"
-          }
-          for features in ble-gatt-board,ble-gatt-mac-probe ble-gatt-freertos,ble-gatt-mac-probe; do
-            touch_image "$features"
-            python3 tools/gatt_notify_memory.py pack target/thumbv8m.main-none-eabi/release/fr8029d-ble-adv "$RUNNER_TEMP/touch-$features.tcl"
-          done
-          for features in ble-gatt-xip-compact ble-gatt-xip-compact,ble-gatt-freertos; do
-            touch_image "$features"
-          done
-          reject_touch_image() {
-            local log="$RUNNER_TEMP/touch-rejected.log"
-            if touch_image "$1" >"$log" 2>&1; then
-              echo "Unexpected success for touchkey-feedback,$1" >&2
-              return 1
-            fi
-            grep -F "$2" "$log" || { cat "$log"; return 1; }
-          }
-          reject_touch_image ble-adv-probe 'requires the ble-gatt-board firmware entry'
-          reject_touch_image ble-gatt-ota 'require separate firmware images'
-          reject_touch_image ble-gatt-board,mic1-acquisition 'requires FreeRTOS Flash with short BLE packets'
-          reject_touch_image mic1-config-layout-v1 'requires FreeRTOS Flash with short BLE packets'
-          reject_touch_image ble-gatt-freertos,ble-gatt-dle 'requires a Flash image'
+        id: touch
+        run: python3 -B scripts/assurance.py profile touch
       - name: Test M4 peripherals and build both runtime profiles
-        working-directory: devices/firmware/fr8029d-bringup
-        run: |
-          cargo test --locked --features m4-peripherals,mic1-acquisition
-          for features in ble-gatt-board,ble-gatt-mac-probe ble-gatt-freertos,ble-gatt-mac-probe; do
-            sh build-radio.sh --features "m4-peripherals,$features"
-            python3 tools/gatt_notify_memory.py pack target/thumbv8m.main-none-eabi/release/fr8029d-ble-adv "$RUNNER_TEMP/m4-$features.tcl"
-          done
-          for features in ble-gatt-xip-compact ble-gatt-xip-compact,ble-gatt-freertos; do
-            sh build-radio.sh --features "m4-peripherals,$features"
-          done
-          if sh build-radio.sh \
-              --features m4-peripherals,ble-gatt-board,ble-gatt-dle > "$RUNNER_TEMP/m4-rejected.log" 2>&1; then
-            echo 'Unexpected M4 SRAM long-packet success' >&2
-            exit 1
-          fi
-          grep -F 'm4-peripherals with long BLE packets requires a Flash image' "$RUNNER_TEMP/m4-rejected.log"
+        id: m4
+        run: python3 -B scripts/assurance.py profile m4
       - name: Test Flash recovery and SRAM acceptance tools offline
         id: recovery
         run: python3 -B scripts/assurance.py device recovery
@@ -592,7 +498,7 @@ jobs:
           python-version: '3.14'
       - name: Verify guides and execute reviewed host cases on Python 3.14
         id: python_tests
-        run: python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates scripts.tests.test_contract_review scripts.tests.test_delivery scripts.tests.test_acceptance scripts.tests.test_assurance
+        run: python3 -B -m unittest scripts.tests.test_skills scripts.tests.test_agent_gates scripts.tests.test_contract_review scripts.tests.test_delivery scripts.tests.test_acceptance scripts.tests.test_assurance scripts.tests.test_profiles
       - name: Run reviewed host cases
         id: guides
         run: |
@@ -609,6 +515,8 @@ jobs:
           MF_HANDOFF_CHECKED: ${{ steps.handoff.outputs.checked }}
           MF_MH1902T: ${{ steps.mh1902t.outcome }}
           MF_MH1902T_CHECKED: ${{ steps.mh1902t.outputs.checked }}
+          MF_CENTRAL: ${{ steps.central.outcome }}
+          MF_CENTRAL_CHECKED: ${{ steps.central.outputs.checked }}
           MF_SIGNED: ${{ steps.signed.outcome }}
           MF_SIGNED_SIGNED: ${{ steps.signed.outputs.signed }}
           MF_SIGNED_OTA_SIGNED: ${{ steps.signed.outputs.ota_signed }}
@@ -621,10 +529,20 @@ jobs:
           MF_PSRAM_OTA_DP: ${{ steps.psram.outputs.ota_dp }}
           MF_STACK: ${{ steps.stack.outcome }}
           MF_STACK_GATT_STACK: ${{ steps.stack.outputs.gatt_stack }}
+          MF_FR26: ${{ steps.fr26.outcome }}
+          MF_FR26_CHECKED: ${{ steps.fr26.outputs.checked }}
+          MF_MIC1: ${{ steps.mic1.outcome }}
+          MF_MIC1_CHECKED: ${{ steps.mic1.outputs.checked }}
+          MF_SECURE_GATT: ${{ steps.secure_gatt.outcome }}
+          MF_SECURE_GATT_CHECKED: ${{ steps.secure_gatt.outputs.checked }}
           MF_DIGEST: ${{ steps.digest.outcome }}
           MF_DIGEST_DIGEST: ${{ steps.digest.outputs.digest }}
           MF_DIGEST_OTA_DIGEST: ${{ steps.digest.outputs.ota_digest }}
           MF_DIGEST_OTA_MANIFEST: ${{ steps.digest.outputs.ota_manifest }}
+          MF_TOUCH: ${{ steps.touch.outcome }}
+          MF_TOUCH_CHECKED: ${{ steps.touch.outputs.checked }}
+          MF_M4: ${{ steps.m4.outcome }}
+          MF_M4_CHECKED: ${{ steps.m4.outputs.checked }}
           MF_RECOVERY: ${{ steps.recovery.outcome }}
           MF_RECOVERY_CHECKED: ${{ steps.recovery.outputs.checked }}
           MF_PYTHON_TESTS: ${{ steps.python_tests.outcome }}

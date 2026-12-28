@@ -17,7 +17,7 @@
 
 ## 本地产品索引
 
-用 Python 3.11 及以上在框架根运行 `python3 -B scripts/delivery.py --index "$INDEX" --bin demo`。索引与产品 Cargo.toml、Cargo.lock 同目录，支持显式声明的 bin。框架升级时追加 `--previous "$OLD_INDEX"` 比较上一版，禁止丢失覆盖或静默撤销加强项。框架或锁文件变动时更新 DS-02 证据，并为沿用的例外更新审批及证据。即使版本不变，例外的期限、原因、保护、范围、来源或退出条件改变也须同时更换审批和证据标识。仅在提供旧索引时可检查差异。索引仅存产品侧。工具从本地 Git 的对应提交读取条款，两版提交都必须可用。旧索引也必须完整，历史例外可以已经到期，新版必须在有效期内。变更既有范围或撤换加强约束须转为有新证据的已复审例外。
+用 Python 3.11 及以上在框架根运行 `python3 -B scripts/delivery.py --index "$INDEX" --bin demo`。索引与产品 Cargo.toml、Cargo.lock 同目录，支持显式声明的 bin。框架升级时追加 `--previous "$OLD_INDEX"` 比较上一版，禁止丢失覆盖或静默撤销加强项。框架或锁文件变动时更新 DS-02 证据，并为沿用的例外更新审批及证据。即使版本不变，例外的期限、原因、保护、范围、来源或退出条件改变也须同时更换审批和证据标识。仅在提供旧索引时可检查差异。索引仅存产品侧。工具从检查器所在的框架仓库读取两版条款。传入 --previous 后，框架提交须相同，或在本地能证明旧提交是新提交的祖先。分叉、历史截断导致无法证明时，先补齐历史并复核。实际回退按 DS-04 另交已验目标与本次复验。旧索引也必须完整，历史例外可以已经到期，新版必须在有效期内。变更既有范围或撤换加强约束须转为有新证据的已复审例外。
 
 JSON 顶层填写 revision（框架 HEAD 完整提交号）、bin、lock_sha256（产品锁文件摘要）和 rules。rules 至少包括 DS-01、DS-02，以及产品实际采用的条款。以下为单项格式。
 
@@ -136,12 +136,12 @@ python3 -B scripts/delivery.py --index "$INDEX" --bin "$BIN" --resolved --elf "$
 | --- | --- |
 | product_revision、source | 干净产品 Git 的完整提交号及相对 Cargo.toml 的实际 bin 源文件路径 |
 | runtime、task_symbols | bare 不填符号，freertos 列出全部静态任务栈符号，排序去重 |
-| chip、board | 产品定义的芯片和板型标识，硬件修订影响资源时按修订分别命名 |
+| chip、board | 使用下列芯片标识，板型由产品定义，硬件修订影响资源时按修订分别命名 |
 | budget_sha256 | 已审预算文件全文件 SHA-256 小写十六进制，包含 inventory |
 | elf_sha256 | 最终 ELF 全文件 SHA-256 小写十六进制 |
 | flash、static_ram、msp、tasks | 同一文件的连续 Flash 载荷、静态跨度、主栈和任务栈预留字节 |
 
-提供 artifact 时，由框架根的 rustc 按 profile.target 查询目标配置，要求 ARM、32 位、小端、目标系统 none。FreeRTOS 也使用无操作系统的 Rust 交叉编译目标。查询失败或信息不全时拒绝验收。ELF 另查机器类型、字长、字节序和可执行类型。此检查不区分同架构的具体内核、浮点 ABI 或板型，仍须复核构建参数与芯片能力。不提供 artifact 的产品声明不受此布局限制。
+提供 artifact 时，由框架根的 rustc 按 profile.target 查询目标配置，要求 ARM、32 位、小端、目标系统 none。FreeRTOS 也使用无操作系统的 Rust 交叉编译目标。查询失败或信息不全时拒绝验收。ELF 另查机器类型、字长、字节序和可执行类型。再读取 .ARM.attributes 的 CPU 架构和 M 配置，核对 EABI5 软浮点调用约定。mh1902t 对应 thumbv7m-none-eabi，fr8026d、fr8029d、fr8029dp 对应 thumbv8m.main-none-eabi。同架构芯片之间的区别、具体板型和构建来源需另核。缺少架构属性、未知目标或其他 ABI 转人工复核。不提供 artifact 的产品声明不受此布局限制。
 
 仅适用于带符号的 32 位小端 ARM 连续 Flash 镜像，使用 .data、.bss、__stack_bottom、__stack_top 和可选的 .freertos_stacks。产品须核实任务清单完整、加载区间、映射与板级保留区。其他布局继续用产品自己的提取工具及声明预算。匹配结果不能单独证明构建来源、实际运行时或栈水位。
 
@@ -156,12 +156,12 @@ python3 -B scripts/delivery.py --index "$INDEX" --bin "$BIN" --resolved --elf "$
 使用 DS-05 的产品需在独立评审的预算文件中，为每个本次受验 bin 的预算对象增加 inventory，与 limit、baseline、growth、minimum 同级。示例为该字段片段。
 
 ```json
-{"inventory":{"chip":"demo-m3","board":"evb-r1","target":"thumbv7m-none-eabi",
+{"inventory":{"chip":"mh1902t","board":"evb-r1","target":"thumbv7m-none-eabi",
 "features":["full"],"framework":{"moteframe-services":["diagnostics","logging","resources"]},
 "source":"src/main.rs","runtime":"freertos","task_symbols":["heartbeat_stack","idle_stack"]}}
 ```
 
-裸机用 bare 与空数组，索引的裸机 artifact 仍省略 task_symbols。FreeRTOS 从产品任务定义与链接映射独立枚举完整静态栈，按名称排序去重。工具按 bin 查找唯一预算。target、features 和 framework 必须逐项匹配 profile，芯片、板型、入口、运行时与栈清单必须匹配 artifact。单独比较资源声明的预算格式不变。两份输入同时漏列 .bss 内同一任务时仍需产品复核，动态任务及实测水位另验。
+裸机用 bare 与空数组，索引的裸机 artifact 仍省略 task_symbols。FreeRTOS 从产品任务定义与链接映射独立枚举完整静态栈，按名称排序去重。工具按 bin 查找唯一预算。target、features 和 framework 必须逐项匹配 profile，芯片、板型、入口、运行时与栈清单必须匹配 artifact。单独比较资源声明的预算格式不变。工具从 ELF 的已定义对象独立枚举所有以 _stack 结尾的静态任务栈，核对两份输入同时漏列的情况。FreeRTOS 要求恰有一个 idle_stack 或 idle_task_stack（可带下划线分隔的前缀），且保留 xTaskCreateStatic 和 vTaskStartScheduler 函数符号。内核标记须位于可执行节，任务栈须位于相应可写节。发现带点后缀的歧义栈符号时停止核验。裸机须没有上述标记和任务栈。采用其他命名、内核裁剪或动态任务须人工复核，实测栈水位另验。
 
 ### 预算变更与历史记录迁移
 
