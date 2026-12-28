@@ -1,4 +1,5 @@
 """Check reviewed Cargo boundaries, external API consumers and CI execution evidence."""
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -353,6 +354,25 @@ def swift_test(key, command):
             f"python3 -B scripts/assurance.py swift {key}"), ("tested",)
 
 
+# Multi-command device steps retain their reviewed directory, shell, loops and
+# final success marker. Pin the complete block independently of the guide lock.
+DEVICE_STEPS = {
+    "portable_arm": "2fcee70aff0bec45f5f3651b1c28d152a9ffb7f7e155105d4bb00d0abc72f638",
+    "i2c_drivers": "c71c40e09515be65875ebd93a49e765d6b0d12e97637ebbea5500b21badcb770",
+    "controller": "eaa7c66cce7ad0ef5a09bba71a461254c4827093efbd660ab88ddb5c5750a7b2",
+    "scan": "58ed78b7252fb69d611159c17142c98b46f38451fdeec6802ccbf59175dfd0e3",
+    "initiator": "ef6917239b759e1605b07fbd48772979e1ba7e9cfbd5cc474d224df4b0112509",
+    "central_probe": "342d4803b58cbafd223911a2dfc6194914fd2b34bed5bf64464a45aae3502a46",
+    "dp_io": "53668138fb0b029e92ee7a8c8aa8271e49f7e4a52b432b97d6f71e7d2bc0fcd4",
+    "bare_host": "0d592921f2e984a8d99ce4cdd16f7afa34cbee098929e53d401a5dfb04977e69",
+    "gatt_dle": "868dc65ff542a1f5119389e8e5696f3f53c93bef6f8e848164a56b864db44cc7",
+    "rtos": "cb479c82c5eef8be94428caf44321d26a73ecac01f540fb731d1a4c2887ac9c6",
+    "i2c_probe": "342e3d982abee895c615bd95c87b19a83048c5943e8dcf1086f31922deed8db7",
+    "receivers": "fe9eed2d2bfa2ff716a8d4e72d71dda52c7e971780d347dc8f0c64a2c3b94f49",
+    "vectors": "6b1cdb617fb6011988a19051fef3ccc7a920a015d4deb6b4ad4ad06f6a5e3f47",
+}
+
+
 JOBS = {
     "offline-regression": {
         "secrets": ("make secrets", ()),
@@ -363,9 +383,19 @@ JOBS = {
         "policy": ("make supply-chain", ("audit",)),
     },
     "device-regression": {
+        "portable_arm": ("Cross-compile the shared protocol and OTA engine", ("checked",)),
+        "i2c_drivers": ("Check shared I2C peripheral drivers on host and Cortex-M33", ("checked",)),
+        "controller": ("Lint the shared BLE controller", ("checked",)),
         "admission": ("python3 -B scripts/assurance.py device admission", ("checked",)),
         "roles": ("python3 -B scripts/assurance.py device roles", ("checked",)),
         "handoff": ("python3 -B scripts/assurance.py device handoff", ("checked",)),
+        "scan": ("Check FR8029D passive scan SRAM probe", ("checked",)),
+        "initiator": ("Check FR802x legacy initiator records", ("checked",)),
+        "central_probe": ("Build FR8029D Central SRAM probe", ("checked",)),
+        "dp_io": ("Check FR8029DP PSRAM, SPI, I2C0 and startup power", ("checked",)),
+        "bare_host": ("Check FR8029D host and bare-metal build", ("checked",)),
+        "gatt_dle": ("Check optional data length and the SDK GATT profile", ("checked",)),
+        "rtos": ("Check FR8029D FreeRTOS build", ("checked",)),
         "mh1902t": ("python3 -B scripts/assurance.py device mh1902t", ("checked",)),
         "central": ("python3 -B scripts/assurance.py profile central", ("checked",)),
         "signed": ("scripts/profile_budget.py signed ", ("signed", "ota_signed")),
@@ -373,9 +403,12 @@ JOBS = {
         "psram": ("scripts/profile_budget.py dp ", ("dp", "ota_dp")),
         "stack": ('cargo build --locked --offline --profile gatt --target thumbv8m.main-none-eabi --bin fr8029dp-heartbeat --features freertos,psram,ble-gatt-client,ble-service-timing', ("gatt_stack",)),
         "fr26": ("python3 -B scripts/assurance.py profile fr26", ("checked",)),
+        "i2c_probe": ("Build FR8029D I2C0 probe for both runtimes", ("checked",)),
         "mic1": ("python3 -B scripts/assurance.py profile mic1", ("checked",)),
+        "receivers": ("Test OTA and build both receivers with a matching target image", ("checked",)),
         "secure_gatt": ("python3 -B scripts/assurance.py profile secure_gatt", ("checked",)),
         "digest": ("scripts/profile_budget.py digest ", ("digest", "ota_digest", "ota_manifest")),
+        "vectors": ("Validate event-driven SRAM images and interrupt vectors", ("checked",)),
         "touch": ("python3 -B scripts/assurance.py profile touch", ("checked",)),
         "m4": ("python3 -B scripts/assurance.py profile m4", ("checked",)),
         "recovery": ("python3 -B scripts/assurance.py device recovery", ("checked",)),
@@ -472,9 +505,14 @@ def receipts(job, args):
             if job == "mac-probe-regression":
                 print("Self-tests require a .tested receipt. Compile/typecheck only: " +
                       ", ".join(k for k in JOBS[job] if k not in SWIFT_PASS), file=stream)
+            count = sum(args.count(item) == 1 for item in expected)
+            print(f"{count}/{len(expected)} expected outcomes and receipts matched.", file=stream)
             for item in expected:
-                print("- " + item.split("=")[0], "passed" if args.count(item) == 1 else "missing or failed",
-                      file=stream)
+                field = item.split("=")[0]
+                state = ("skipped" if field + "=skipped" in args else
+                         "passed" if args.count(item) == 1 else "missing or failed")
+                print(f"- {field} {state}", file=stream)
+            print("Offline checks only. Hardware and the separate MH1902T P1 remain unverified.", file=stream)
     if expected != args:
         raise ValueError("missing, skipped or failed CI evidence")
 
@@ -508,6 +546,18 @@ def workflow(source):
                 if key not in JOBS[job]:
                     raise ValueError("unknown gate")
                 command = JOBS[job][key][0]
+                if job == "device-regression" and key in DEVICE_STEPS:
+                    if (not step.startswith("name: " + command + "\n")
+                            or all_commands.count("- name: " + command) != 1
+                            or sha256(step.rstrip().encode()).hexdigest() != DEVICE_STEPS[key]):
+                        raise ValueError(f"changed or duplicate device step: {key}")
+                    for line in step.splitlines():
+                        command_line = line.strip()
+                        if (command_line.startswith(("cargo ", "sh ", "python3 ", "PYTHONPATH="))
+                                and all_commands.count(command_line) != 1):
+                            raise ValueError(f"duplicate device command: {key}")
+                    seen.append(key)
+                    continue
                 lines = [line.removeprefix("        run: ").removeprefix("          ")
                          for line in step.splitlines() if line.startswith(("        run: ", "          "))]
                 if job == "mac-probe-regression" or key in DEVICE_GROUPS or key in device_profiles.EXPECTED or key in {"python_tests", "secrets"}:

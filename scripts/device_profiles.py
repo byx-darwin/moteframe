@@ -10,6 +10,11 @@ import subprocess
 import sys
 import tempfile
 
+if __package__:
+    from . import profile_checks
+else:
+    import profile_checks
+
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "thumbv8m.main-none-eabi"
 BOTH = ("bare", "freertos")
@@ -31,6 +36,7 @@ CASES = {
     "product-tests": "5339b97e1c0d459a5f782792e73674f245b36ee72297754927573eabe7f75762",
     "pack-tests": "942f78a1f420a77f3ffb33c4e59e83962286ed5d48dddd99c69b2ea7e2af76d3",
 }
+CASE_NAMES = json.loads((ROOT / "scripts/probes/profile-tests.json").read_text())
 SINGLES = {
     "fr8026d-chip": "gpio pwm timer0 touchkey saradc battery radio qspi boot-watchdog ota".split(),
     "fr802x-common": ("factory-trim gpio i2c pmu pwm timer0 touchkey trng saradc battery qspi "
@@ -63,26 +69,39 @@ def verify(name, rows):
         raise ValueError(f"incomplete or duplicate {name} profile evidence")
 
 
+def case_digest(suites):
+    return sha256("\n".join("\t".join(sorted(row)) for row in suites).encode()).hexdigest()
+
+
 def tests(output, counts, key):
-    summaries = []
-    suites = []
-    passed = []
+    if CASE_NAMES.keys() != CASES.keys() or key not in CASES or case_digest(CASE_NAMES[key]) != CASES[key]:
+        raise ValueError(f"review {key} case inventory and checksum")
+    expected = CASE_NAMES[key]
+    suites, passed, differences = [], [], []
     for line in output.splitlines():
         match = re.fullmatch(r"test (.+) \.\.\. ok", line)
         if match:
             passed.append(match[1])
         elif line.startswith("test result:"):
             m = re.fullmatch(r"test result: ok\. (\d+) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;.*", line)
-            if not m or len(passed) != int(m[1]) or len(set(passed)) != len(passed):
-                raise ValueError("failed or partial Rust test run")
-            summaries.append(len(passed))
-            suites.append("\t".join(sorted(passed)))
+            if not m or len(passed) != int(m[1]):
+                differences.append(f"suite {len(suites)+1} partial summary")
+            suites.append(passed)
             passed = []
-    if passed or not sum(counts) or tuple(summaries) != counts:
-        raise ValueError(f"unexpected suite counts {summaries}, expected {counts}")
-    digest = sha256("\n".join(suites).encode()).hexdigest()
-    if digest != CASES[key]:
-        raise ValueError(f"review {key} Rust cases, observed SHA-256 {digest}")
+    for i in range(max(len(suites), len(expected))):
+        if i >= len(suites) or i >= len(expected):
+            differences.append(f"suite {i+1} {'missing' if i >= len(suites) else 'unexpected'} suite")
+        actual = Counter(suites[i]) if i < len(suites) else Counter()
+        wanted = Counter(expected[i]) if i < len(expected) else Counter()
+        duplicates = sorted(k for k, n in actual.items() if n > 1)
+        if actual != wanted or duplicates:
+            differences.append(f"suite {i+1} missing {sorted(wanted-actual)} unexpected {sorted(actual-wanted)} "
+                               f"duplicate {duplicates}")
+    digest = case_digest(suites)
+    if passed or not sum(counts) or tuple(map(len, suites)) != counts:
+        differences.append(f"counts {list(map(len, suites))}, expected {counts}, trailing cases {passed}")
+    if differences or digest != CASES[key]:
+        raise ValueError(f"partial or changed {key} Rust cases: {differences}, observed SHA-256 {digest}")
 
 
 def run(cwd, env, args, *, reject=None):
@@ -109,31 +128,23 @@ def artifact(output, path, features, group, key, kind="bin"):
             or messages[-1] != {"reason": "build-finished", "success": True}):
         raise ValueError("wrong Cargo target, features or result")
     active = set(bins[0]["features"])
-    required = {"fr26": "fr8026d-radio", "mic1": "mic1-config-layout-v1",
-                "central": "ble-central-board", "secure_gatt": "wearable-secure-probe",
-                "m4": "m4-peripherals", "touch": "touchkey-feedback"}
-    if (("fr8026d-maintenance" in active) != key.startswith("stig-")
-            or required[group] not in active or key not in EXPECTED[group]
-            or ("ble-gatt-freertos" in active) != key.removeprefix("stig-").startswith("freertos")
-            or ("ble-gatt-dle" in active) != (key.endswith("-long") or key == "long-lint")
-            or ("ble-gatt-xip" in active) != (group != "fr26" and not key.endswith(("-sram", "-lint")))
-            or ("m4-peripherals" in active) != (group == "m4")):
-        raise ValueError("resolved firmware profile differs from receipt")
+    expected = profile_checks.firmware_features(group, key)
+    if key not in EXPECTED[group] or active != expected:
+        raise ValueError(f"{group}/{key}: missing {sorted(expected-active)}, unexpected {sorted(active-expected)}")
     return bins[0]
 
 
 def image(output, path, features, group, key):
     record = artifact(output, path, features, group, key)
-    return linked(record, path)
+    return linked(record, path, group, key)
 
 
-def linked(record, path):
+def linked(record, path, group, key):
     if (record["executable"] != str(path) or record.get("fresh") is not False
             or record["profile"]["test"] or record["profile"]["debug_assertions"]):
         raise ValueError("expected a newly linked image at the requested path")
     blob = path.read_bytes()
-    if not blob.startswith(b"\x7fELF\x01\x01") or blob[16:20] != b"\x02\x00\x28\x00":
-        raise ValueError("expected linked ARM ELF")
+    profile_checks.inspect(blob, group, key)
     return sha256(blob).hexdigest()
 
 
@@ -180,9 +191,9 @@ def maintenance(cwd, env, lab, work, rows):
     boot = work/TARGET/"release/fr8026d-boot"
     result = command(*build, "--no-default-features", "--features", "product-ota", "--bin", boot.name)
     unit = cargo_unit(result, boot.name, "bin", boot.parent)
-    if "product-ota" not in unit["features"]:
+    if set(unit["features"]) != profile_checks.firmware_features("fr26", "boot"):
         raise ValueError("missing product boot feature")
-    print("boot", linked(unit, boot))
+    print("boot", linked(unit, boot, "fr26", "boot"))
     rows.append("boot")
     path = boot.with_name("fr8026d-ble")
     for key in FOUR:
@@ -273,9 +284,8 @@ def execute(name):
                 for feature in features:
                     compiled = command(["cargo", "check", "--locked", "--target", TARGET, *manifest, "-p", package,
                                         "--no-default-features", "--features", feature, FORMAT])
-                    unit = cargo_unit(compiled, package.replace("-", "_"), "lib", work/TARGET/"debug")
-                    if feature not in unit["features"] or "default" in unit["features"]:
-                        raise ValueError("missing selected single feature or implicit defaults")
+                    cargo_unit(compiled, package.replace("-", "_"), "lib", work/TARGET/"debug")
+                    profile_checks.single(map(json.loads, compiled.splitlines()), package, feature)
                     rows.append(package+"/"+feature)
             host("backend-tests", ["--manifest-path", "../fr8029d-bringup/Cargo.toml", "--features",
                   "fr8026d-backend,ble-gatt-probe", "--test", "board_radio"], (8,))

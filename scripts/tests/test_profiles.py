@@ -182,7 +182,7 @@ class ProfileTests(unittest.TestCase):
     def test_no_empty_or_partial_rust_runs(self):
         from scripts import device_profiles as dp
         first = "test a ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;\n"
-        with patch.dict(dp.CASES, {"sample": sha256(b"a").hexdigest()}):
+        with patch.dict(dp.CASES, {"sample": sha256(b"a").hexdigest()}), patch.dict(dp.CASE_NAMES, {"sample": [["a"]]}):
             dp.tests(first, (1,), "sample")
             for output in ("", first+first, first.replace("test a", "test b"), first.splitlines()[1],
                            first.replace("0 ignored", "1 ignored")):
@@ -192,19 +192,26 @@ class ProfileTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "partial"):
                 dp.tests(duplicate, (2,), "sample")
 
-    def test_resolved_cargo_flags_bind_runtime_and_packet_length(self):
+    @patch("scripts.profile_checks.inspect")
+    def test_resolved_cargo_flags_bind_runtime_and_packet_length(self, inspect):
         from scripts import device_profiles as dp
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "probe"
-            path.write_bytes(b"\x7fELF\x01\x01"+bytes(10)+b"\x02\x00\x28\x00")
+            path.write_bytes(b"isolated Cargo metadata test")
             record = dict(reason="compiler-artifact", target=dict(kind=["bin"], name="probe"),
-                          features=["wearable-secure-probe", "ble-gatt-xip"], executable=str(path), fresh=False,
+                          features=sorted(dp.profile_checks.firmware_features("secure_gatt", "bare-short")), executable=str(path), fresh=False,
                           profile=dict(test=False, debug_assertions=False))
             def output():
                 return json.dumps(record)+"\n"+json.dumps(dict(reason="build-finished", success=True))
             def check(key):
                 return dp.image(output(), path, "wearable-secure-probe", "secure_gatt", key)
             check("bare-short")
+            inspect.assert_called_once()
+            for extra in ("logging", "diagnostics", "resources", "ble-central-board"):
+                record["features"].append(extra)
+                with self.assertRaises(ValueError):
+                    check("bare-short")
+                record["features"].pop()
             for wrong in ("freertos-short", "bare-long", "freertos-long"):
                 with self.assertRaises(ValueError):
                     check(wrong)
@@ -235,13 +242,14 @@ class ProfileTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 dp.verify("fr26", other+changed)
 
-    def test_stig_requires_own_binary_and_matching_features(self):
+    @patch("scripts.profile_checks.inspect")
+    def test_stig_requires_own_binary_and_matching_features(self, inspect):
         from scripts import device_profiles as dp
         with tempfile.TemporaryDirectory(prefix="has space ") as tmp:
             path = Path(tmp) / "fr8026d-ble"
-            path.write_bytes(b"\x7fELF\x01\x01"+bytes(10)+b"\x02\x00\x28\x00")
+            path.write_bytes(b"isolated Cargo metadata test")
             artifact = dict(reason="compiler-artifact", target=dict(kind=["bin"], name=path.name),
-                            features=["fr8026d-radio", "fr8026d-maintenance"], executable=str(path),
+                            features=sorted(dp.profile_checks.firmware_features("fr26", "stig-bare-short")), executable=str(path),
                             profile=dict(test=False, debug_assertions=False), fresh=False)
             def check(**overrides):
                 log = json.dumps(artifact | overrides)+"\n"+json.dumps(dict(reason="build-finished", success=True))
@@ -262,3 +270,225 @@ class ProfileTests(unittest.TestCase):
                 with patch.dict("os.environ", {"PYTHONOPTIMIZE": "1"}), self.assertRaises(ValueError):
                     assurance.profile(group)
                 emit.assert_not_called()
+
+
+class AuditTests(unittest.TestCase):
+    def test_thirteen_workflow_steps_are_required(self):
+        import re
+        source = (assurance.ROOT / ".github/workflows/check.yml").read_text()
+        assurance.workflow(source)
+        for key in ("portable_arm", "i2c_drivers", "controller", "scan", "initiator", "central_probe",
+                    "dp_io", "bare_host", "gatt_dle", "rtos", "i2c_probe", "receivers", "vectors"):
+            self.assertIn((key+".checked", f"steps.{key}.outputs.checked", "passed"),
+                          list(assurance.fields("device-regression")))
+            step, = [s for s in re.split(r"(?m)(?=^      - )", source) if f"        id: {key}\n" in s]
+            copy = "      - name: Extra run\n" + step.split(f"        id: {key}\n", 1)[1]
+            for replacement in ("", step+step, step+copy, step.replace("        run:", "        if: false\n        run:"),
+                                step.replace("        run:", "        continue-on-error: true\n        run:"),
+                                step.replace("        run: |\n", "        run: |\n          true\n"),
+                                step.replace("checked=passed", "missing=passed")):
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    assurance.workflow(source.replace(step, replacement))
+
+    def test_case_diff_and_duplicates(self):
+        from scripts import device_profiles as dp
+        expected = dp.CASE_NAMES["map-tests"][0][0]
+        with self.assertRaisesRegex(ValueError, "missing .*"+expected+".*unexpected .*renamed"):
+            dp.tests("test renamed ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;",
+                     (1,), "map-tests")
+        with self.assertRaisesRegex(ValueError, "duplicate .*repeat"):
+            dp.tests("test repeat ... ok\ntest repeat ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;",
+                     (2,), "map-tests")
+
+    def test_missing_inventory_and_hidden_suite_changes(self):
+        from scripts import device_profiles as dp
+        summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+        key = "map-tests"
+        name = dp.CASE_NAMES[key][0][0]
+        with patch.dict(dp.CASE_NAMES):
+            del dp.CASE_NAMES[key]
+            with self.assertRaisesRegex(ValueError, "inventory"):
+                dp.tests(f"test {name} ... ok\n{summary}", (1,), key)
+        for reason in ("ignored", "filtered out"):
+            with self.assertRaisesRegex(ValueError, "suite 1 missing .*"+name):
+                dp.tests(summary.replace("0 "+reason, "1 "+reason), (1,), key)
+        with self.assertRaisesRegex(ValueError, "suite 2 missing suite"):
+            with patch.dict(dp.CASE_NAMES, {key:[[name], []]}), patch.dict(dp.CASES, {key:dp.case_digest([[name], []])}):
+                dp.tests(f"test {name} ... ok\n{summary}", (1,0), key)
+
+    def test_truncated_image(self):
+        from scripts import device_profiles as dp
+        path = Path("fr8029d-ble-adv")
+        with patch.object(Path, "read_bytes", return_value=b"\x7fELF\x01\x01"+bytes(10)+b"\x02\x00\x28\x00"), \
+                self.assertRaises(ValueError):
+            dp.linked(dict(executable=str(path), fresh=False, profile=dict(test=False, debug_assertions=False)), path, "secure_gatt", "bare-short")
+
+    def test_clause_changes_without_renumbering(self):
+        def clauses(text):
+            return [(Path("demo.md"), text)]
+        old = clauses("**RT-01 建议** A\n\n| RT-02 必须 | A | B |\n**RT-03 必须** removed")
+        new = clauses("**RT-01 必须** A\n\n| RT-02 必须 | new | B |\n**RT-04 必须** added")
+        self.assertEqual(delivery.policy_changes(old, new),
+                         {"added": ["RT-04"], "removed": ["RT-03"], "level": ["RT-01"],
+                          "text": ["RT-02"], "moved": []})
+
+    def test_hal_and_prose_boundaries(self):
+        def diff(a, b):
+            return delivery.policy_changes([(Path("old.md"), a)], [(Path("new.md"), b)])
+        old = "## HAL-01\n\n**必须** Go `foo`\n<!-- old -->\n~~~\n**RT-99 必须**\n~~~"
+        new = "## HAL-01\n\n**建议** Go `bar`\n<!-- new -->"
+        self.assertEqual(diff(old, new), dict(moved=["HAL-01"], level=["HAL-01"], text=["HAL-01"],
+                                             added=[], removed=[]))
+        self.assertEqual(diff(old, old.replace("old", "new"))["text"], [])
+
+        inserted = old.replace("**必须**", "<!-- context -->\n**必须**")
+        self.assertEqual(diff(old, inserted)["text"], [])
+        self.assertEqual(diff(old, inserted.replace("必须", "建议"))["level"], ["HAL-01"])
+        self.assertEqual(diff(old, old+"\n#tag\nMore")["text"], ["HAL-01"])
+        self.assertEqual(diff(old, old+"\n### More\nNext")["text"], [])
+        tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=delivery.ROOT, text=True).strip()
+        with self.assertRaisesRegex(ValueError, "commit"):
+            delivery.policy_documents(tree)
+
+    def test_single_dependency_closure(self):
+        from scripts import profile_checks as pc
+        family = assurance.ROOT / "devices/chips/freqchip/fr802x"
+        ids = dict(fr8026d_chip="path+"+(family/"fr8026d").as_uri()+"#fr8026d-chip@0.1.0",
+                   fr802x_common="path+"+(family/"common").as_uri()+"#fr802x-common@0.1.0")
+
+        def check(graph, kind="lib"):
+            pc.single([dict(reason="compiler-artifact", target=dict(name=name, kind=[kind]), features=flags,
+                            package_id=ids.get(name,"")) for name, flags in graph.items()], "fr8026d-chip", "pwm")
+        graph = dict(fr8026d_chip=["gpio", "pwm", "fr802x-common"], fr802x_common=["gpio", "pwm"])
+        check(graph)
+        with self.assertRaises(ValueError):
+            check(graph, "proc-macro")
+        with patch.dict(ids, fr802x_common=ids["fr8026d_chip"]), self.assertRaises(ValueError):
+            check(graph)
+        for bad in [dict(fr8026d_chip=["pwm"]), graph | dict(fr802x_common=["gpio", "pwm", "saradc"]),
+                    graph | dict(moteframe_services=["logging"]), graph | dict(fr8026d_chip=["pwm"])]:
+            with self.assertRaises(ValueError):
+                check(bad)
+        self.assertEqual(pc.single_graph("fr802x-common", "touchkey"),
+                         dict(fr802x_common={"touchkey", "gpio", "pmu"}, critical_section=set()))
+
+    def test_radio_and_scheduler_vectors(self):
+        import struct
+        from scripts import profile_checks as pc
+        slots = {11: "SVC_Handler", 14: "PendSV_Handler", 15: "SysTick_Handler",
+                 16: "fr29_baseband_irq", 32: "fr29_timer_irq"}
+        blob = bytearray(336)
+        handlers = {name: 0x10020141+slot*4 for slot, name in slots.items()}
+        for slot, name in slots.items():
+            struct.pack_into("<I", blob, 16+slot*4, handlers[name])
+        pc.check_vectors(blob, 16, handlers.get, True)
+        for slot, name in slots.items():
+            bad = blob.copy()
+            struct.pack_into("<I", bad, 16+slot*4, 0)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                pc.check_vectors(bad, 16, handlers.get, True)
+            if slot < 16:
+                pc.check_vectors(bad, 16, handlers.get, False)
+
+    def test_synthetic_supervisor(self):
+        import struct
+        from scripts import profile_checks as pc
+        tool = pc.reader()
+        origin, reset, top, ram = 0x20002000, 0x20002111, 0x20008000, 0x20007000
+        blob = bytearray(1536)
+        tool.ELF_HEADER.pack_into(blob, 0, bytes.fromhex("7f454c46010101"), 2, 40, 1, reset, 52, 1024,
+                                  0x05000200, 52, 32, 2, 40, 8, 1)
+        tool.PROGRAM.pack_into(blob, 52, 1, 128, origin, origin, 296, 296, 5, 4)
+        tool.PROGRAM.pack_into(blob, 84, 1, 424, ram, origin+296, 4, 4, 6, 4)
+        struct.pack_into("<II", blob, 128, top, reset)
+        symbols = [(b"Reset_Handler", reset), (b"__stack_bottom", ram+512), (b"__stack_top", top),
+                   (b"__vectors", origin), (b"__sdata", ram), (b"__edata", ram+4),
+                   (b"__sbss", ram+8), (b"__ebss", ram+8), (b"__sidata", origin+296)]
+        strings = b"\0.strtab\0.symtab\0.vectors\0.text\0.data\0.bss\0.ARM.exidx\0" + b"".join(n+b"\0" for n,_ in symbols)
+        blob[432:432+len(strings)] = strings
+        tool.SECTION.pack_into(blob, 1064, 1, 3, 0, 0, 432, len(strings), 0, 0, 1, 0)
+        tool.SECTION.pack_into(blob, 1104, 9, 2, 0, 0, 640, 160, 1, 1, 4, 16)
+        tool.SECTION.pack_into(blob, 1144, strings.index(b".vectors"), 1, 2, origin, 128, 268, 0, 0, 4, 0)
+        tool.SECTION.pack_into(blob, 1184, strings.index(b".text"), 1, 6, origin+272, 400, 8, 0, 0, 4, 0)
+        tool.SECTION.pack_into(blob, 1224, strings.index(b".data"), 1, 3, ram, 424, 4, 0, 0, 4, 0)
+        tool.SECTION.pack_into(blob, 1264, strings.index(b".bss"), 8, 3, ram+8, 428, 0, 0, 0, 8, 0)
+        tool.SECTION.pack_into(blob, 1304, strings.index(b".ARM.exidx"), 0x70000001, 0x82,
+                               origin+280, 408, 16, 4, 0, 4, 0)
+        for i, (name, value) in enumerate(symbols, 1):
+            tool.SYMBOL.pack_into(blob, 640+i*16, strings.index(name), value, 8 if i==1 else 0,
+                                  0x12 if i==1 else 0x10, 0, 4 if i==1 else 0xfff1)
+        pc.inspect(bytes(blob), "fr26", "boot")
+        for offset in [4, 18, 24, 36, 52, 56, 68, 76, 128, 132, 660, 668, 670, 1164, 1240, 1276, 1316, 1320, 1324]:
+            bad = blob.copy()
+            bad[offset] ^= 1
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                pc.inspect(bytes(bad), "fr26", "boot")
+        for offset, value in [(92, top-8), (92, origin), (88, 0), (100, 0), (72, 0xffffffff),
+                              (676, top-1), (1164, 0)]:
+            bad = blob.copy()
+            struct.pack_into("<I", bad, offset, value)
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                pc.inspect(bytes(bad), "fr26", "boot")
+        with self.assertRaises(ValueError):
+            pc.inspect(bytes(blob[:900]), "fr26", "boot")
+        with self.assertRaises(ValueError):
+            pc.inspect(bytes(blob), "fr26", "freertos-short")
+
+
+class ReportTests(unittest.TestCase):
+    def test_make_environment(self):
+        from scripts import acceptance_report as ar
+        flags = dict(MAKEFLAGS="n", MFLAGS="-n", GNUMAKEFLAGS="-n", MAKEFILES="other.mk")
+        with patch.dict(ar.os.environ, flags), patch.object(ar, "fingerprint", return_value=("a","b")), \
+                patch.object(ar.subprocess, "run") as runner, patch("builtins.print"):
+            runner.return_value.returncode = 0
+            self.assertTrue(ar.local())
+            self.assertEqual([c.args[0][-1] for c in runner.call_args_list], list(ar.LOCAL))
+            for c in runner.call_args_list:
+                self.assertFalse(flags.keys() & c.kwargs["env"].keys())
+                self.assertIn("TARGET=thumbv8m.main-none-eabi", c.args[0])
+                self.assertIn("PYTHON=python3", c.args[0])
+            runner.return_value.returncode = 1
+            self.assertFalse(ar.local())
+
+    def test_pinned_execution_summary(self):
+        from scripts import acceptance_report as ar
+        revision, source = "a"*40, "f"*64
+        run = dict(id=10, event="push", name="portable-check", run_attempt=2, path=".github/workflows/check.yml",
+                   head_sha=revision, html_url=ar.ACTIONS+"10", status="completed", conclusion="success")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder/"run.json").write_text(json.dumps(run))
+            local = dict(base="c"*40, source=source, checks=dict.fromkeys(ar.LOCAL, "passed"))
+            (folder/"local.json").write_text(json.dumps(local))
+            self.assertFalse(ar.report(folder, revision, source)[1])
+            for i, name in enumerate(ar.JOBS, 1):
+                steps = [dict(name=s, status="completed", conclusion="success") for s in ar.step_names(name)]
+                job = dict(id=i, name=name, workflow_name=run["name"], head_sha=revision, run_id=10, run_attempt=2,
+                           steps=steps, status="completed", conclusion="success", html_url=run["html_url"]+f"/job/{i}")
+                path = folder/(name+".json")
+                path.write_text(json.dumps(job))
+            self.assertTrue(ar.report(folder, revision, source)[1])
+            (folder/"run.json").write_text(json.dumps(run | dict(event="pull_request")))
+            with self.assertRaisesRegex(ValueError, "push"):
+                ar.report(folder, revision, source)
+            (folder/"run.json").write_text(json.dumps(run | dict(conclusion="failure")))
+            text, ok = ar.report(folder, revision, source)
+            self.assertFalse(ok)
+            self.assertIn("completed/failure", text)
+            self.assertIn("Overall · incomplete", text)
+            (folder/"run.json").write_text(json.dumps(run))
+            path.write_text(json.dumps(job | dict(conclusion="skipped", steps=[])))
+            text, ok = ar.report(folder, revision, source)
+            self.assertFalse(ok)
+            self.assertIn("completed/skipped", text)
+            self.assertIn("missing · "+steps[0]["name"], text)
+            for changes in [dict(run_attempt=1), dict(head_sha="d"*40), dict(run_id=11), dict(id=1)]:
+                path.write_text(json.dumps(job | changes))
+                with self.assertRaises(ValueError):
+                    ar.report(folder, revision, source)
+            for subset in (steps[:-1], steps[1:], steps+steps[:1], [steps[0] | dict(conclusion="skipped")]+steps[1:]):
+                path.write_text(json.dumps(job | dict(steps=subset)))
+                self.assertFalse(ar.report(folder, revision, source)[1])
+            with self.assertRaises(ValueError):
+                ar.report(folder, revision, "a"*64)

@@ -83,34 +83,78 @@ def startup(graph, selected):
     return order
 
 
-def policies(revision="HEAD"):
+def policy_documents(revision):
     if revision != "HEAD" and not re.fullmatch("[0-9a-f]{40}", revision):
         raise ValueError("invalid framework revision")
 
     def git(*args):
-        return subprocess.check_output(["git", *args], cwd=ROOT, text=True,
+        return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=ROOT, text=True,
                                        stderr=subprocess.DEVNULL, timeout=30)
 
-    return policy_map((Path(entry), git("show", revision + ":" + entry))
+    if git("cat-file", "-t", revision).strip() != "commit":
+        raise ValueError("expected a framework commit")
+    return [(Path(entry), git("show", revision + ":" + entry))
                       for entry in git("ls-tree", "-r", "--name-only", revision, "--", "docs/standards").splitlines()
-                      if Path(entry).parent == Path("docs/standards") and entry.endswith(".md"))
+                      if Path(entry).parent == Path("docs/standards") and entry.endswith(".md")]
+
+
+def policies(revision="HEAD"):
+    return policy_map(policy_documents(revision))
 
 
 def policy_map(documents):
+    return {key: parts[0] for key, parts in clause_details(documents).items()}
+
+
+def clause_details(documents):
+    """Numbered prose through the next clause or heading, excluding fenced examples."""
     if __package__:
-        from .check_skills import markdown
+        from .check_skills import MASK, markdown
     else:
-        from check_skills import markdown
+        from check_skills import MASK, markdown
     result = {}
     for path, text in documents:
-        text = "\n".join(line for kind, line in markdown(text) if kind is None)
-        if "`" in text:
-            raise ValueError("use single-line inline code in standards")
-        for key in re.findall(r"^(?:## |\| |(?:- )?\*\*)([A-Z]+-\d\d)\b", text, re.M):
-            if key in result:
-                raise ValueError("ambiguous policy")
-            result[key] = path.name
+        current = None
+        for kind, line in markdown(text, keep_code=True):
+            if kind is not None:
+                continue
+            line = line.replace(MASK, "").rstrip()
+            if "`" in re.sub(r"`[^`]*`", "", line):
+                raise ValueError("use single-line inline code in standards")
+            match = re.match(r"^(?:## |\| |(?:- )?\*\*)([A-Z]+-\d\d)\b", line)
+            if match:
+                current = match[1]
+                if current in result:
+                    raise ValueError("ambiguous policy")
+                result[current] = [path.name, "", []]
+                line = line[match.end():].lstrip()
+            elif re.match(r"^ {0,3}#{1,6}(?:\s|$)", line):
+                current = None
+            if not current or not line.strip():
+                continue
+            parts = result[current]
+            if not parts[2] and not parts[1]:
+                level = re.match(r"(?:\*\*)?(必须|建议|可选|MUST|SHOULD|MAY)(?=\*\*|\s|$)", line)
+                if level:
+                    parts[1] = level[1]
+                    line = line[level.end():].removeprefix("**").strip()
+            if line:
+                parts[2].append(line.strip())
     return result
+
+
+def policy_changes(before, after):
+    old, new = clause_details(before), clause_details(after)
+    shared = sorted(old.keys() & new.keys())
+    report = dict(added=sorted(new.keys()-old.keys()), removed=sorted(old.keys()-new.keys()))
+    for i, field in enumerate(("moved", "level", "text")):
+        report[field] = [key for key in shared if old[key][i] != new[key][i]]
+    return report
+
+
+def compare_policies(before, after):
+    changes = policy_changes(policy_documents(before), policy_documents(after))
+    print(json.dumps(dict(before=before, after=after, changes=changes), sort_keys=True))
 
 
 def digest(data):
@@ -574,6 +618,7 @@ def downstream(path, binary, previous=None, strict=False, rollback=None, framewo
     if previous:
         old = json.loads(read(previous), object_pairs_hook=unique)
         validate_record(old, rules=policies(old["revision"]))
+        compare_policies(old["revision"], revision)
         if not rollback:
             upgrade(old, record)
             product_history(path.parent, old, record)
@@ -612,6 +657,7 @@ def downstream(path, binary, previous=None, strict=False, rollback=None, framewo
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--policy-diff", nargs=2, metavar=("OLD", "NEW"))
     parser.add_argument("--index", type=Path)
     parser.add_argument("--bin")
     parser.add_argument("--elf", type=Path)
@@ -621,7 +667,12 @@ if __name__ == "__main__":
     parser.add_argument("--rollback", type=Path)
     parser.add_argument("--framework", type=Path, default=ROOT)
     args = parser.parse_args()
-    if not any((args.index, args.bin, args.previous, args.resolved, args.rollback, args.elf, args.budget, args.framework != ROOT)):
+    inputs = (args.index, args.bin, args.previous, args.resolved, args.rollback, args.elf, args.budget, args.framework != ROOT)
+    if args.policy_diff:
+        if any(inputs) or not all(re.fullmatch("[0-9a-f]{40}", rev) for rev in args.policy_diff):
+            parser.error("compare two full commit IDs separately from product admission")
+        compare_policies(*args.policy_diff)
+    elif not any(inputs):
         if __package__:
             from .sdk_probe import sdk_switch
         else:

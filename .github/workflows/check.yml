@@ -96,25 +96,35 @@ jobs:
           for manifest in Cargo.toml devices/Cargo.toml devices/firmware/*/Cargo.toml; do
             cargo fetch --locked --manifest-path "$manifest"
           done
+      - name: Prepare RISC-V compiler target
+        run: rustup target add riscv32imac-unknown-none-elf
       - name: Cross-compile the shared protocol and OTA engine
+        id: portable_arm
         run: |
-          rustup target add riscv32imac-unknown-none-elf
+          set -eo pipefail
           for target in thumbv8m.main-none-eabi riscv32imac-unknown-none-elf; do
             cargo build --locked --release --manifest-path devices/Cargo.toml --target "$target" -p moteframe-wearable-protocol -p moteframe-ota --features moteframe-ota/sha256
           done
+          printf 'checked=passed\n' >> "$GITHUB_OUTPUT"
       - name: Check shared I2C peripheral drivers on host and Cortex-M33
+        id: i2c_drivers
         working-directory: devices
         run: |
+          set -eo pipefail
           packages=(-p moteframe-bd1866 -p moteframe-gh3026 -p moteframe-gx112 -p moteframe-sc7a20 -p moteframe-sgm41562)
           cargo fmt "${packages[@]}" -- --check
           cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings
           cargo build --locked "${packages[@]}" --release --target thumbv8m.main-none-eabi
+          printf 'checked=passed\n' >> "$GITHUB_OUTPUT"
       - name: Lint the shared BLE controller
+        id: controller
         working-directory: devices
         run: |
+          set -eo pipefail
           cargo clippy --locked --offline -p ble-controller --all-targets -- -D warnings
           cargo clippy --locked --offline -p ble-controller --all-targets --all-features -- -D warnings
           cargo clippy --locked --offline -p ble-controller --lib --all-features --target thumbv8m.main-none-eabi -- -D warnings
+          printf 'checked=passed\n' >> "$GITHUB_OUTPUT"
       - name: Check signed release admission
         id: admission
         run: python3 -B scripts/assurance.py device admission
@@ -125,23 +135,34 @@ jobs:
         id: handoff
         run: python3 -B scripts/assurance.py device handoff
       - name: Check FR8029D passive scan SRAM probe
+        id: scan
         run: |
+          set -eo pipefail
           cargo test --locked --offline --manifest-path devices/Cargo.toml -p fr802x-common --features radio-scan --test passive_scan
           cargo clippy --locked --offline --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-scan --features ble-passive-scan-probe -- -D warnings
           cargo build --locked --offline --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-scan --features ble-passive-scan-probe
+          printf 'checked=passed\n' >> "$GITHUB_OUTPUT"
       - name: Check FR802x legacy initiator records
+        id: initiator
         run: |
+          set -eo pipefail
           cargo test --locked --offline --manifest-path devices/Cargo.toml -p fr802x-common --features radio-initiator --lib --test direct_initiation
           cargo test --locked --offline --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features ble-central-radio-records --test connection
           cargo clippy --locked --offline --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --lib --target thumbv8m.main-none-eabi --features ble-central-radio-records -- -D warnings
+          printf 'checked=passed\n' >> "$GITHUB_OUTPUT"
       - name: Build FR8029D Central SRAM probe
+        id: central_probe
         working-directory: devices/firmware/fr8029d-bringup
         run: |
+          set -eo pipefail
           cargo clippy --locked --offline --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-central --features ble-central-sram-probe -- -D warnings
           cargo build --locked --offline --release --target thumbv8m.main-none-eabi --bin fr8029d-ble-central --features ble-central-sram-probe
+          printf 'checked=passed\n' >> "$GITHUB_OUTPUT"
       - name: Check FR8029DP PSRAM, SPI, I2C0 and startup power
+        id: dp_io
         working-directory: devices
         run: |
+          set -eo pipefail
           cargo test --locked --offline -p fr802x-common --features spi-master --lib spi::tests
           cargo test --locked --offline -p fr802x-common --features pwm --lib pwm::tests
           cargo test --locked --offline -p fr802x-common --features i2c --lib i2c::
@@ -150,8 +171,11 @@ jobs:
           cargo clippy --locked --offline -p fr8029dp-chip --features psram,spi-master,i2c0,pwm-backlight,gpio-output --all-targets -- -D warnings
           cargo clippy --locked --offline -p fr8029dp-chip --features psram,spi-master,i2c0,pwm-backlight,gpio-output --target thumbv8m.main-none-eabi -- -D warnings
           cargo build --locked --offline -p fr8029dp-chip --release --no-default-features --target thumbv8m.main-none-eabi
+          printf 'checked=passed\n' >> "$GITHUB_OUTPUT"
       - name: Check FR8029D host and bare-metal build
+        id: bare_host
         run: |
+          set -eo pipefail
           cargo clippy --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --all-targets -- -D warnings
           cargo clippy --locked --release --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features probe --target thumbv8m.main-none-eabi -- -D warnings
           cargo test --locked --manifest-path devices/Cargo.toml --workspace
@@ -161,19 +185,27 @@ jobs:
           cargo test --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features ble-gatt-probe
           cargo test --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features ble-gatt-probe,ble-gatt-event-driven
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-board
+          printf 'checked=passed\n' >> "$GITHUB_OUTPUT"
       - name: Check optional data length and the SDK GATT profile
+        id: gatt_dle
         run: |
+          set -eo pipefail
           cargo test --locked --manifest-path devices/Cargo.toml --workspace --all-features
           cargo test --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features ble-gatt-dle
           cargo test --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml --features ble-gatt-dle,ble-gatt-event-driven
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-xip,ble-gatt-event-driven,ble-gatt-dle
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-xip,ble-gatt-dle
+          printf 'checked=passed\n' >> "$GITHUB_OUTPUT"
+      - name: Prepare FreeRTOS kernel checkout
+        run: git clone --depth 1 --branch V11.2.0 https://github.com/FreeRTOS/FreeRTOS-Kernel.git devices/target/fr8029d-freertos/kernel
       - name: Check FR8029D FreeRTOS build
+        id: rtos
         run: |
-          git clone --depth 1 --branch V11.2.0 https://github.com/FreeRTOS/FreeRTOS-Kernel.git devices/target/fr8029d-freertos/kernel
+          set -eo pipefail
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-freertos,ble-gatt-xip
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-freertos,ble-gatt-xip,ble-gatt-event-driven,ble-gatt-dle
           sh devices/firmware/fr8029d-bringup/build-radio.sh --features ble-gatt-freertos,ble-gatt-xip,ble-gatt-dle
+          printf 'checked=passed\n' >> "$GITHUB_OUTPUT"
       - name: Prepare offline MH1902T emulator
         run: |
           rustup target add thumbv7m-none-eabi
@@ -390,17 +422,22 @@ jobs:
         id: fr26
         run: python3 -B scripts/assurance.py profile fr26
       - name: Build FR8029D I2C0 probe for both runtimes
+        id: i2c_probe
         working-directory: devices/firmware/fr8029d-bringup
         run: |
+          set -eo pipefail
           for features in i2c0-probe i2c0-probe,ble-gatt-freertos; do
             sh build-radio.sh --features "$features"
           done
+          printf 'checked=passed\n' >> "$GITHUB_OUTPUT"
       - name: Test MIC1 scheduling and build both Flash images
         id: mic1
         run: python3 -B scripts/assurance.py profile mic1
       - name: Test OTA and build both receivers with a matching target image
+        id: receivers
         working-directory: devices/firmware/fr8029d-bringup
         run: |
+          set -eo pipefail
           cargo test --locked --features ota-ab,qspi-config,ble-gatt-event-driven
           # Exercise the RTOS interval policy with the scripted radio on the host.
           RUSTFLAGS='--cfg feature="ble-gatt-freertos"' \
@@ -422,6 +459,7 @@ jobs:
             sh build-radio.sh --features "ble-gatt-ota$extra"
             sh build-radio.sh --features "ble-gatt-ota,ble-gatt-dle$extra"
           done
+          printf 'checked=passed\n' >> "$GITHUB_OUTPUT"
       - name: Link FR8029D secure GATT images for both runtimes and packet lengths
         id: secure_gatt
         run: python3 -B scripts/assurance.py profile secure_gatt
@@ -469,11 +507,13 @@ jobs:
           "$RUNNER_TEMP/fr80-model/bin/python" -B ../../../scripts/profile_budget.py digest "$images" >> "$GITHUB_STEP_SUMMARY"
           FR29_AB_TEST_IMAGES="$images" python3 -B ../../../scripts/guide_cases.py --ota manifest
       - name: Validate event-driven SRAM images and interrupt vectors
+        id: vectors
         working-directory: devices/firmware/fr8029d-bringup
         run: |
+          set -eo pipefail
           while read -r runtime identity; do
             sh build-radio.sh --features "$runtime,ble-gatt-event-driven"
-            python3 tools/gatt_notify_memory.py pack target/thumbv8m.main-none-eabi/release/fr8029d-ble-adv "$RUNNER_TEMP/$runtime.tcl"
+            python3 tools/gatt_notify_memory.py pack "${CARGO_TARGET_DIR:-target}/thumbv8m.main-none-eabi/release/fr8029d-ble-adv" "$RUNNER_TEMP/$runtime.tcl"
             grep -Fxq 'set notify_event_driven 1' "$RUNNER_TEMP/$runtime.tcl"
             grep -Fxq "set notify_identity $identity" "$RUNNER_TEMP/$runtime.tcl" || {
               echo "Expected $identity in the $runtime image" >&2
@@ -484,6 +524,7 @@ jobs:
           ble-gatt-freertos FR29-RTOS
           ble-gatt-freertos,ble-gatt-dle FR29-RTOS
           IMAGES
+          printf 'checked=passed\n' >> "$GITHUB_OUTPUT"
       - name: Test TouchKey and validate its firmware profiles
         id: touch
         run: python3 -B scripts/assurance.py profile touch
@@ -507,12 +548,32 @@ jobs:
       - name: Require execution receipts
         if: always()
         env:
+          MF_PORTABLE_ARM: ${{ steps.portable_arm.outcome }}
+          MF_PORTABLE_ARM_CHECKED: ${{ steps.portable_arm.outputs.checked }}
+          MF_I2C_DRIVERS: ${{ steps.i2c_drivers.outcome }}
+          MF_I2C_DRIVERS_CHECKED: ${{ steps.i2c_drivers.outputs.checked }}
+          MF_CONTROLLER: ${{ steps.controller.outcome }}
+          MF_CONTROLLER_CHECKED: ${{ steps.controller.outputs.checked }}
           MF_ADMISSION: ${{ steps.admission.outcome }}
           MF_ADMISSION_CHECKED: ${{ steps.admission.outputs.checked }}
           MF_ROLES: ${{ steps.roles.outcome }}
           MF_ROLES_CHECKED: ${{ steps.roles.outputs.checked }}
           MF_HANDOFF: ${{ steps.handoff.outcome }}
           MF_HANDOFF_CHECKED: ${{ steps.handoff.outputs.checked }}
+          MF_SCAN: ${{ steps.scan.outcome }}
+          MF_SCAN_CHECKED: ${{ steps.scan.outputs.checked }}
+          MF_INITIATOR: ${{ steps.initiator.outcome }}
+          MF_INITIATOR_CHECKED: ${{ steps.initiator.outputs.checked }}
+          MF_CENTRAL_PROBE: ${{ steps.central_probe.outcome }}
+          MF_CENTRAL_PROBE_CHECKED: ${{ steps.central_probe.outputs.checked }}
+          MF_DP_IO: ${{ steps.dp_io.outcome }}
+          MF_DP_IO_CHECKED: ${{ steps.dp_io.outputs.checked }}
+          MF_BARE_HOST: ${{ steps.bare_host.outcome }}
+          MF_BARE_HOST_CHECKED: ${{ steps.bare_host.outputs.checked }}
+          MF_GATT_DLE: ${{ steps.gatt_dle.outcome }}
+          MF_GATT_DLE_CHECKED: ${{ steps.gatt_dle.outputs.checked }}
+          MF_RTOS: ${{ steps.rtos.outcome }}
+          MF_RTOS_CHECKED: ${{ steps.rtos.outputs.checked }}
           MF_MH1902T: ${{ steps.mh1902t.outcome }}
           MF_MH1902T_CHECKED: ${{ steps.mh1902t.outputs.checked }}
           MF_CENTRAL: ${{ steps.central.outcome }}
@@ -531,14 +592,20 @@ jobs:
           MF_STACK_GATT_STACK: ${{ steps.stack.outputs.gatt_stack }}
           MF_FR26: ${{ steps.fr26.outcome }}
           MF_FR26_CHECKED: ${{ steps.fr26.outputs.checked }}
+          MF_I2C_PROBE: ${{ steps.i2c_probe.outcome }}
+          MF_I2C_PROBE_CHECKED: ${{ steps.i2c_probe.outputs.checked }}
           MF_MIC1: ${{ steps.mic1.outcome }}
           MF_MIC1_CHECKED: ${{ steps.mic1.outputs.checked }}
+          MF_RECEIVERS: ${{ steps.receivers.outcome }}
+          MF_RECEIVERS_CHECKED: ${{ steps.receivers.outputs.checked }}
           MF_SECURE_GATT: ${{ steps.secure_gatt.outcome }}
           MF_SECURE_GATT_CHECKED: ${{ steps.secure_gatt.outputs.checked }}
           MF_DIGEST: ${{ steps.digest.outcome }}
           MF_DIGEST_DIGEST: ${{ steps.digest.outputs.digest }}
           MF_DIGEST_OTA_DIGEST: ${{ steps.digest.outputs.ota_digest }}
           MF_DIGEST_OTA_MANIFEST: ${{ steps.digest.outputs.ota_manifest }}
+          MF_VECTORS: ${{ steps.vectors.outcome }}
+          MF_VECTORS_CHECKED: ${{ steps.vectors.outputs.checked }}
           MF_TOUCH: ${{ steps.touch.outcome }}
           MF_TOUCH_CHECKED: ${{ steps.touch.outputs.checked }}
           MF_M4: ${{ steps.m4.outcome }}

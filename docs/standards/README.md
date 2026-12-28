@@ -186,3 +186,36 @@ make firmware-summary peripheral-summary
 | touch、m4 | 主机回归、两种运行时的 SRAM 打包与 Flash 链接，核对不支持组合的拒绝原因。 |
 
 这些组只覆盖离线行为。主机回归、目标静态检查、链接、模拟和实机记录分开报告。
+
+## 第三十四至第三十六阶段
+
+| 阶段 | 入口 | 必查结果 |
+| --- | --- | --- |
+| 34 | [工作流](../../.github/workflows/check.yml)与[回执](../../scripts/assurance.py) | 设备作业新增 13 个独立步骤。每步核对命令块、执行结果和最后的 checked 回执。 |
+| 34 | [用例清单](../../scripts/probes/profile-tests.json) | 逐套件核对名称、数量和摘要，失败时列出缺失、新增或重复名称。 |
+| 35 | [配置和 ELF](../../scripts/profile_checks.py) | 25 个单功能构建核对库及其功能集合。无线配置核对 Cargo 根特性、运行时、装载地址、入口和链接标记。 |
+| 36 | [下游变更](downstream.md#版本与边界)与[验收汇总](../../scripts/acceptance_report.py) | 列出条款变化。按源码摘要、提交、运行编号和尝试次数合并离线与 CI 结果。 |
+
+从框架根运行 `python3 -B -m unittest scripts.tests.test_profiles` 复查反例。第 34 阶段的 13 步与原有六组 76 项分别计数。13 步包含跨架构构建、I²C 驱动、BLE 控制器、被动扫描、发起连接、Central 探针、DP 外设、裸机、长包、FreeRTOS、I²C0 探针、OTA 接收器及 SRAM 向量。安装目标与准备内核独立执行。多行命令按退出码验收，步骤通过不证明每个筛选条件都命中了测试。
+
+更新多行步骤时先核对工作目录、命令、循环输入、出错退出和末行回执。DEVICE_STEPS 记录去掉首行列表前缀及块末空白后整个步骤的 UTF-8 SHA-256。受检命令在工作流中只能出现一次，复制步骤后去掉编号仍要拒绝。分别检查改动前后的命令，复跑该步及缺失、重复、跳过和替换反例，再按维护流程更新指南锁。用例变动时逐套核对名称与数量，单独复核摘要，禁止用本轮输出自动批准新的基准。
+
+第 35 阶段保留 FR8026D 引导、无线 SRAM 和维护 XIP 三种布局。FR8029D 复用原有 GATT 镜像读取器。ELF 核对只适用于这组未剥离的参考产物。变更链接布局时对照链接脚本和独立板图，复核装载范围、异常索引、初始化数据、MSP、任务栈、内核函数、调度和唤醒向量。FR8026D 维护地址仅限离线合成板图，不能用作产品配置。Central 静态检查不签发链接回执。具体板型和实机执行仍需独立取证。
+
+### 合并本地与远端验收
+
+先准备好离线工具、依赖和公告库。在框架根执行下列命令，保存本地检查结果和日志。目录放在忽略区，不能加入公开索引。
+
+~~~sh
+mkdir -p target
+out=$(mktemp -d target/acceptance.XXXXXXXX)
+python3 -B scripts/acceptance_report.py local > "$out/local.json" 2> "$out/local.log"
+~~~
+
+本地任务固定为 check、build、external-product、sdk-switch、sdk-sanitize、power-replay、guide-tests、supply-chain、secrets。忽略继承的 Make 预览与覆盖选项，固定目标和 Python 入口。汇总只统计各命令退出码，内部用例是否跳过另查日志。核对检查前后的提交及非忽略源码摘要。提交前结果只能用于文件集合与内容均未改变的候选。三项 CI 各自生成带链接的执行摘要。推送后在匹配的干净检出中，仅合并 push 触发的运行。PR 的合并检出需另验。将同一次 GitHub Actions 尝试的运行元数据和三个独立作业的 GitHub REST JSON 放到同一私有目录，分别命名为 run.json、offline-regression.json、device-regression.json、mac-probe-regression.json。使用已有的可信导出，工具不联网、不获取凭据。
+
+~~~sh
+python3 -B scripts/acceptance_report.py report "$out" > "$out/report.md"
+~~~
+
+检查命令退出码。作业缺失、跳过、失败或缺本地结果时标记未验并返回非零。提交不同、混用重跑批次或源码摘要不同则拒绝合并。部分重跑不能借用旧尝试补齐。摘要不认证导出来源，保留对应 CI 链接及日志。Miri 和 QEMU 的实际执行细节另查匹配的日志。硬件验收和 MH1902T 独立 P1 不在报告通过范围内。
