@@ -17,6 +17,14 @@ use std::task::Poll;
 mod medium;
 use medium::{Nor, descriptor, image, journal_span};
 
+#[cfg(feature = "ble-ota-role-switch")]
+#[path = "common/reset_replay.rs"]
+mod reset_replay;
+
+#[cfg(all(feature = "ble-ota-role-switch", feature = "qspi-config"))]
+#[path = "common/config_handoff.rs"]
+mod config_handoff;
+
 fn frame(op: u8, manifest: &[u8; 40], offset: Option<usize>) -> Vec<u8> {
     let mut bytes = vec![op];
     bytes.extend(&manifest[..8]);

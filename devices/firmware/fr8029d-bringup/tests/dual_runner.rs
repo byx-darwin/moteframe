@@ -472,6 +472,19 @@ fn actual_slot_receiver_resumes_and_blocks_central_until_reboot() {
     peer.send(LinkEvent::Acknowledged(denied));
 
     policy.authorized.set(true);
+    // Model a concurrent writer retaining the same NOR lease. Exercise the
+    // actual GATT/SharedMedium path, with authorization and timing allowed.
+    {
+        let busy = storage.borrow_mut();
+        let counts = (busy.erases.len(), busy.writes);
+        peer.write(handle, &begin);
+        let (blocked, reply) = peer.reply(&mut pump);
+        assert_eq!(reply, [0x01, 0x12, lo, hi, 0x13]);
+        peer.send(LinkEvent::Acknowledged(blocked));
+        pump();
+        assert_eq!((busy.erases.len(), busy.writes), counts);
+        assert_eq!(busy.bytes, before);
+    }
     policy.window.set(Poll::Pending);
     peer.write(handle, &begin);
     for _ in 0..16 {
@@ -967,3 +980,6 @@ fn signed_ota_drains_the_offer_reply_and_replays_the_proof_after_reconnect() {
         if trial == descriptor(target, &candidate))
     );
 }
+
+#[path = "common/pool_pressure.rs"]
+mod pool_pressure;

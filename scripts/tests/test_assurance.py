@@ -739,7 +739,7 @@ class Assurance(unittest.TestCase):
                                       "ota-release-auth --lib --target", "ota-release-auth --test ota_ab"]),
             "roles": ("devices", ["compact-peripheral", "ble-host-trouble/central", "central --target",
                                   "ble-host-trouble/dual-role", "dual-role --target"]),
-            "handoff": (fw, ["--test ota_roles --test ota_ab", "ble-ota-role-switch --lib --target",
+            "handoff": (fw, ["ble-ota-role-switch,qspi-config --test ota_roles --test ota_ab --test mic-session", "ble-ota-role-switch --lib --target",
                              "ble-dual-role-runner --lib --test dual_runner", "ota-release-auth --test dual_runner",
                              "ble-gatt-dle --test dual_runner", "ota-admission-trace --lib --test dual_runner",
                              "ble-gatt-probe,ota-release-auth --lib --test ota_ab", "--test board_radio -- --test-threads=8",
@@ -803,6 +803,8 @@ class Assurance(unittest.TestCase):
                 self.assertEqual(output.getvalue().count("MoteFrame evidence "), 1)
                 self.assertIn("https://github.com/byx-darwin/moteframe/actions/runs/123/attempts/2", path.read_text())
                 self.assertIn("a"*40, path.read_text())
+                self.assertIn("Hardware and production SDK qualification", path.read_text())
+                self.assertNotIn("separate MH1902T P1", path.read_text())
                 for key, value in (("GITHUB_SHA", "b"*40), ("GITHUB_RUN_ID", "x"),
                                    ("GITHUB_RUN_ATTEMPT", "0"), ("GITHUB_REPOSITORY", "bad/path)"), ("GITHUB_STEP_SUMMARY", "")):
                     with patch.dict(os.environ, {key: value}), self.assertRaises(ValueError):
@@ -810,6 +812,54 @@ class Assurance(unittest.TestCase):
                 del os.environ["GITHUB_STEP_SUMMARY"]
                 with self.assertRaises(ValueError):
                     assurance.receipts(job, args)
+
+    def test_fault_replay_requires_both_directions_and_each_cut(self):
+        from scripts import assurance
+        lines = ["MF_RESET_SEED=42"]
+        for direction, offset, cuts in (
+                ("A -> B", 6134, ((2227, 0, 4), (488, 22, 5), (577, 18, 6))),
+                ("B -> A", 6508, ((2148, 6, 6), (1226, 44, 2), (1084, 45, 5)))):
+            lines.append(f"{direction} download offset={offset}")
+            for stage, triple in zip(("Publish", "Attempt", "Confirm"), cuts, strict=True):
+                for op, prefix in zip((0, 1, 2, 2), (*triple, 8), strict=True):
+                    lines.append(f"{direction} {stage} operation={op} persisted={prefix}")
+        text = "\n".join(lines)
+        assurance.reset_trace(text, 42)
+        with self.assertRaises(ValueError):
+            assurance.reset_trace(text.replace("SEED=42", "SEED=43"), 43)
+        for bad in (text.replace("42", "43"), text.replace("B -> A", "A -> B"),
+                    text.replace("=2227", "=2228"), text.replace("=6134", "=4095"),
+                    text.replace("persisted=8\n", "persisted=1\n"), text + "\n" + lines[1],
+                    text.replace(lines[4], ""), text.replace("Confirm", "Attempt")):
+            with self.assertRaises(ValueError):
+                assurance.reset_trace(bad, 42)
+
+    def test_fault_replay_uses_host_only_and_fails_closed(self):
+        import os
+        from unittest.mock import patch
+        from scripts import assurance
+        with patch.object(assurance, "run_device_command") as run, patch("builtins.print"):
+            for seed, rounds in ((-1, 1), (1 << 32, 1), (0, 0), (0, 33)):
+                with self.assertRaises(ValueError):
+                    assurance.fault_replay(seed, rounds, 8)
+            run.assert_not_called()
+            run.return_value = ""
+            with self.assertRaises(ValueError):
+                assurance.fault_replay(1, 1, 8)
+            run.reset_mock()
+            with patch.dict(os.environ, {"GITHUB_OUTPUT": "forbidden"}), patch.object(assurance, "reset_trace"):
+                assurance.fault_replay(0xffffffff, 2, 1)
+            self.assertEqual(run.call_count, 4)
+            for call in run.call_args_list:
+                cmd, cwd, env, check = call.args
+                self.assertTrue(cmd.startswith("cargo test --locked --offline "))
+                self.assertNotIn("--target", cmd)
+                self.assertIn("--test-threads=1", cmd)
+                self.assertEqual(cwd, "devices/firmware/fr8029d-bringup")
+                self.assertNotIn("GITHUB_OUTPUT", env)
+                self.assertIs(check[0], evidence.rust)
+            self.assertEqual([c.args[2]["MF_RESET_SEED"] for c in run.call_args_list[:2]], ["4294967295", "0"])
+            self.assertEqual(run.call_args_list[-1].args[2]["TROUBLE_HOST_L2CAP_RX_QUEUE_SIZE"], "8")
 
     def test_device_outcomes_cannot_be_substituted(self):
         from scripts import assurance

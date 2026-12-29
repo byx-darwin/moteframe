@@ -15,6 +15,9 @@ pub(super) struct Nor {
     pub(super) erases: Vec<u32>,
     pub(super) writes: usize,
     pub(super) fail_journal_marker: bool,
+    // Skip N journal mutations, persist a prefix of the next, then lose the reply.
+    pub(super) journal_cut: Option<(usize, usize)>,
+    pub(super) interrupted: bool,
     pub(super) fail_slot_read: Option<u32>,
     #[cfg(feature = "ble-dual-role-runner")]
     pub(super) idle_protected: bool,
@@ -37,6 +40,8 @@ impl Nor {
             erases: Vec::new(),
             writes: 0,
             fail_journal_marker: false,
+            journal_cut: None,
+            interrupted: false,
             fail_slot_read: None,
             #[cfg(feature = "ble-dual-role-runner")]
             idle_protected: true,
@@ -50,18 +55,30 @@ impl Nor {
         nor
     }
 
+    fn cut_prefix(&mut self, len: usize) -> Option<usize> {
+        let (skip, keep) = self.journal_cut.take()?;
+        if skip > 0 {
+            self.journal_cut = Some((skip - 1, keep));
+            return None;
+        }
+        assert!(keep <= len);
+        Some(keep)
+    }
+
     fn read(&self, offset: u32, out: &mut [u8]) {
         let start = offset as usize;
         out.copy_from_slice(&self.bytes[start..start + out.len()]);
     }
 
-    fn erase(&mut self, offset: u32) {
+    pub(super) fn erase(&mut self, offset: u32) {
+        assert!(!self.interrupted, "erase after cut");
         let start = offset as usize;
         self.bytes[start..start + SECTOR].fill(0xff);
         self.erases.push(offset);
     }
 
-    fn program(&mut self, offset: u32, bytes: &[u8]) {
+    pub(super) fn program(&mut self, offset: u32, bytes: &[u8]) {
+        assert!(!self.interrupted, "program after cut");
         assert!((offset as usize % 256) + bytes.len() <= 256);
         self.writes += 1;
         let start = offset as usize;
@@ -111,12 +128,23 @@ impl boot_journal::Medium for &mut Nor {
 
     fn erase(&mut self, offset: u32) -> Result<(), Error> {
         assert!(journal_span(offset, SECTOR));
+        if let Some(prefix) = self.cut_prefix(SECTOR) {
+            self.erases.push(offset);
+            self.bytes[offset as usize..][..prefix].fill(0xff);
+            self.interrupted = true;
+            return Err(Error::Media);
+        }
         Nor::erase(self, offset);
         Ok(())
     }
 
     fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Error> {
         assert!(journal_span(offset, bytes.len()));
+        if let Some(prefix) = self.cut_prefix(bytes.len()) {
+            Nor::program(self, offset, &bytes[..prefix]);
+            self.interrupted = true;
+            return Err(Error::Media);
+        }
         if self.fail_journal_marker && offset % 4096 == 256 {
             return Err(Error::Media);
         }

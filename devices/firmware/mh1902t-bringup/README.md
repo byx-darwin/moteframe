@@ -164,7 +164,9 @@ M4 增加 17 项[主机回归](../../chips/megahunt/mh1902t/tests/optional.rs)�
 
 </details>
 
-本地芯片默认 13 项，全特性 debug 和 release 各 30 项。7 组构建与输入故障直接运行。其余 10 组使用临时 Unicorn 2.1.4 环境执行相同 ARM 镜像和用例断言，模拟异常进出、NVIC 和定时器，保留 FreeRTOS 调度器、SVC、PendSV 和 SysTick。上述检查均通过。此结果只覆盖模拟执行，本机缺少 `qemu-system-arm`，标准 QEMU 流程、真实时序、电平、断电与看门狗复位仍待验证。
+本地芯片默认 13 项，全特性 debug 和 release 各 30 项。7 组构建与输入故障直接运行。其余 10 组使用临时 Unicorn 2.1.4 环境执行相同 ARM 镜像和用例断言，模拟异常进出、NVIC 和定时器，保留 FreeRTOS 调度器、SVC、PendSV 和 SysTick。上述检查均通过。当时本机缺少 `qemu-system-arm`，结果只覆盖上述模拟执行。
+
+**后续 CI 核对。** `2adb39b` 已修复初始化失败时的回滚、清理诊断与资源隔离。[`3ca3c39` 的设备回归](https://github.com/byx-darwin/moteframe/actions/runs/52424845167/attempts/1)通过标准 QEMU 流程。裸机与 FreeRTOS 各通过通用启动及 9 种参考回放配置。17 组故障回归全部通过，包含上面单列的 10 组。真实时序、电平、断电、看门狗复位及量产 SDK 适配仍待实机验证。
 
 ## 历史 M4 离线结果
 

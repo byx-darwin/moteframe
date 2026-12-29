@@ -490,7 +490,10 @@ class ReportTests(unittest.TestCase):
                            steps=steps, status="completed", conclusion="success", html_url=run["html_url"]+f"/job/{i}")
                 path = folder/(name+".json")
                 path.write_text(json.dumps(job))
-            self.assertTrue(ar.report(folder, revision, source)[1])
+            text, passed = ar.report(folder, revision, source)
+            self.assertTrue(passed)
+            self.assertIn("Hardware and production SDK qualification", text)
+            self.assertNotIn("separate MH1902T P1", text)
             details.return_value = False, "incomplete"
             self.assertFalse(ar.report(folder, revision, source)[1])
             details.return_value = True, "matched"

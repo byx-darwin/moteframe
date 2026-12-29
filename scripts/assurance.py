@@ -16,6 +16,7 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 PORTABLE = {"moteframe-" + name for name in ("assets", "ble", "core", "display", "i2c", "input", "storage", "ui")}
+LIMITS = "Offline checks only. Hardware and production SDK qualification require separate evidence."
 RANK = {"crates": 0, "chips": 1, "boards": 2}
 
 
@@ -248,7 +249,7 @@ DEVICE_GROUPS = {
         "cargo check --locked --offline -p ble-host-trouble --no-default-features --features dual-role --target thumbv8m.main-none-eabi",
     )),
     "handoff": ("devices/firmware/fr8029d-bringup", (
-        "cargo test --locked --offline --features ble-ota-role-switch --test ota_roles --test ota_ab",
+        "cargo test --locked --offline --features ble-ota-role-switch,qspi-config --test ota_roles --test ota_ab --test mic-session",
         "cargo check --locked --offline --features ble-ota-role-switch --lib --target thumbv8m.main-none-eabi",
         "cargo test --locked --offline --features ble-dual-role-runner --lib --test dual_runner",
         "cargo test --locked --offline --features ble-dual-role-runner,ota-release-auth --test dual_runner",
@@ -300,6 +301,19 @@ def run_device_command(command, directory, env, check):
         print(output, end="", file=getattr(sys, channel))
         verify, *args = check
         verify(output, *args)
+        return output
+
+
+def device_environment(name, command):
+    env = os.environ.copy()
+    env["NO_COLOR"] = "1"
+    env.pop("GITHUB_OUTPUT", None)
+    env.pop("MF_RESET_SEED", None)
+    if name == "mh1902t":
+        env.setdefault("FREERTOS_KERNEL_DIR", str(ROOT / "devices/target/fr8029d-freertos/kernel"))
+    if name == "handoff" and "ble-dual-role-runner,ota-release-auth,ble-gatt-dle" in command:
+        env["TROUBLE_HOST_L2CAP_RX_QUEUE_SIZE"] = "8"
+    return env
 
 
 def device_group(name):
@@ -308,16 +322,73 @@ def device_group(name):
     if not commands:
         raise ValueError("empty device group")
     for command, check in zip(commands, device_evidence.CHECKS[name], strict=True):
-        env = os.environ.copy()
-        env["NO_COLOR"] = "1"
-        env.pop("GITHUB_OUTPUT", None)
-        if name == "mh1902t":
-            env.setdefault("FREERTOS_KERNEL_DIR", str(ROOT / "devices/target/fr8029d-freertos/kernel"))
-        if name == "handoff" and "ble-dual-role-runner,ota-release-auth,ble-gatt-dle" in command:
-            env["TROUBLE_HOST_L2CAP_RX_QUEUE_SIZE"] = "8"
+        env = device_environment(name, command)
         print(command, flush=True)
         run_device_command(command, directory, env, check)
     receipt("checked")
+
+
+def reset_trace(output, seed):
+    """Require one complete, unambiguous trace in addition to the Rust assertions."""
+    lines = [line for line in output.splitlines()
+             if line.startswith("MF_RESET_SEED=") or " -> " in line]
+    expected = [f"MF_RESET_SEED={seed}"]
+
+    # Independently replay the fixture's u32 generator. A plausible prefix
+    # from another run must never stand in for the requested seed.
+    def draw(limit):
+        nonlocal seed
+        seed = (seed * 1_664_525 + 1_013_904_223) & 0xffffffff
+        return (seed >> 8) % limit
+
+    for direction in ("A -> B", "B -> A"):
+        size = 8192 + draw(2048)
+        expected.append(f"{direction} download offset={4096 + draw(size - 4096)}")
+        for stage in ("Publish", "Attempt", "Confirm"):
+            cuts = (draw(4096), draw(88), draw(8), 8)
+            for op, prefix in zip((0, 1, 2, 2), cuts, strict=True):
+                expected.append(f"{direction} {stage} operation={op} persisted={prefix}")
+    if lines != expected:
+        raise ValueError("missing, reordered or mismatched seeded reset points")
+
+
+def fault_replay(seed, rounds, threads):
+    """Host-only reproducer. Reuse the exact handoff inventories without issuing CI receipts."""
+    if not 0 <= seed < 2**32 or not 1 <= rounds <= 32 or threads not in (1, 8):
+        raise ValueError("expected u32 seed, 1..32 rounds and 1 or 8 threads")
+    directory, commands = DEVICE_GROUPS["handoff"]
+    inventory = tuple(zip(commands, device_evidence.CHECKS["handoff"], strict=True))
+
+    def run(features, current=None):
+        prefix = f"cargo test --locked --offline --features {features} "
+        (command, check), = [(cmd, case) for cmd, case in inventory if cmd.startswith(prefix)]
+        env = device_environment("handoff", command)
+        if current is not None:
+            env["MF_RESET_SEED"] = str(current)
+        command += f" -- --test-threads={threads} --show-output"
+        print(command, flush=True)
+        return run_device_command(command, directory, env, check)
+
+    for i in range(rounds):
+        current = (seed + i) % 2**32
+        print(f"reset round={i+1} seed={current}", flush=True)
+        reset_trace(run("ble-ota-role-switch,qspi-config", current), current)
+    run("ble-dual-role-runner")
+    run("ble-dual-role-runner,ota-release-auth,ble-gatt-dle")
+    print(f"PASS host replay: {rounds * 26} reset points, MIC/config handoff, short and DLE pool recovery")
+
+
+def replay_cli(argv):
+    import argparse
+    parser = argparse.ArgumentParser(description=fault_replay.__doc__)
+    parser.add_argument("--seed", type=lambda s: int(s, 0), default=0x8029d001)
+    parser.add_argument("--rounds", type=int, default=1)
+    parser.add_argument("--threads", type=int, choices=(1, 8), default=8)
+    args = parser.parse_args(argv)
+    try:
+        fault_replay(args.seed, args.rounds, args.threads)
+    except ValueError as exc:
+        parser.error(str(exc))
 
 
 def profile(name):
@@ -551,7 +622,7 @@ def receipts(job, args):
                 state = ("skipped" if field + "=skipped" in args else
                          "passed" if args.count(item) == 1 else "missing or failed")
                 print(f"- {field} {state}", file=stream)
-            print("Offline checks only. Hardware and the separate MH1902T P1 remain unverified.", file=stream)
+            print(LIMITS, file=stream)
     if expected != args:
         raise ValueError("missing, skipped or failed CI evidence")
 
@@ -693,6 +764,8 @@ if __name__ == "__main__":
         workflow((ROOT / ".github/workflows/check.yml").read_text())
         contracts()
         receipt("contracts")
+    elif sys.argv[1] == "fault-replay":
+        replay_cli(sys.argv[2:])
     elif len(sys.argv) == 3 and sys.argv[1] == "device" and sys.argv[2] in DEVICE_GROUPS:
         device_group(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == "profile" and sys.argv[2] in device_profiles.EXPECTED:

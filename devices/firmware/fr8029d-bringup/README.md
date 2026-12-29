@@ -8,6 +8,17 @@
 
 [整机测试矩阵](test-matrix.md)按镜像列出离线用例、已有板测和待补场景。
 
+## 组合故障离线回放
+
+`3ca3c39` 加本轮测试修改，Rust 1.100.1，主机 `aarch64-apple-darwin`。从仓库根目录执行以下命令。默认每个种子覆盖 A→B、B→A 各 13 个复位点。每次调用另跑一次普通包和一次启用 DLE 的缓冲耗尽测试。失败时用日志中的种子和相同线程数指定 `--rounds 1` 复现。
+
+```sh
+python3 -B scripts/assurance.py fault-replay --seed 0x8029d001 --rounds 8 --threads 8
+python3 -B scripts/assurance.py fault-replay --seed 0xffffffff --rounds 2 --threads 1
+```
+
+两次回放共 260 个复位点通过。MIC1 分段采集、配置交接和旧 ACK 跨连接回放的判据见[框架矩阵](../../../docs/plans/2026-12-16-moteframe-test-matrix.md#16-组合故障离线回放)。`profile mic1` 另通过裸机与 FreeRTOS 链接。组合只在主机测试夹具内运行，未新增实机结论。
+
 ## 构建与检查
 
 在本目录运行。
@@ -1560,10 +1571,14 @@ FR29_OTA_AB_ELF="$LAB/b.full.elf" sh build-radio.sh --role dual --offline --feat
 
 - [ ] 裸机 · 启动确认记录的 4 KiB 扇区擦除期间断电
 - [ ] 裸机 · 启动确认记录的 88 B 页编程期间断电
+- [ ] 裸机 · 独立的 8 B 提交标记编程期间断电
+- [ ] 裸机 · 提交标记和正文回读校验成功后断电
 - [ ] FreeRTOS · 启动确认记录的 4 KiB 扇区擦除期间断电
 - [ ] FreeRTOS · 启动确认记录的 88 B 页编程期间断电
+- [ ] FreeRTOS · 独立的 8 B 提交标记编程期间断电
+- [ ] FreeRTOS · 提交标记和正文回读校验成功后断电
 
-每轮用可触发的电源开关切断板卡供电，同步记录 `WIP=1` 和 NOR 电源引脚的电压下降。复电后核对启动记录和实际运行槽，验证设备回到上一已确认版本，并逐字节比较 FlashEnv 和配置 A/B。四轮结束后恢复 SDK v0.3.6 和写保护，重新回读并比较 1 MiB 全片。
+按[框架矩阵 L4-07](../../../docs/plans/2026-12-16-moteframe-test-matrix.md#l4-07)同步记录目标操作、WIP 和 NOR 供电轨。前三个阶段命中 `WIP=1`，第四阶段确认 `WIP=0` 且回读成功。擦除、正文中断应启动旧槽。标记中断按最新有效记录选槽，提交成功后应启动新槽。逐轮核对实际运行槽、镜像摘要、FlashEnv 和配置 A/B。共 8 个点，结束后恢复 SDK v0.3.6 和写保护，独立回读并比较 1 MiB 全片。
 
 #### OTA 后自动恢复写保护实测（2026-11-27）
 

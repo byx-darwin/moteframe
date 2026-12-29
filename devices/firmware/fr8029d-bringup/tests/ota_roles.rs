@@ -1,10 +1,7 @@
 //! Role transitions must yield to BLE teardown and pending OTA work.
 #![cfg(feature = "ble-ota-role-switch")]
 #![allow(clippy::unwrap_used, reason = "fixture and HCI setup must fail loudly")]
-use ble_controller::{
-    Advertisement, Controller, HciController, LinkBackend, LinkEvent, LinkFrame, TxAdmission,
-    Version,
-};
+use ble_controller::HciController;
 use fr8029d_bringup::ota_roles::{
     ExitCheck, ExitError, HandoffError, InstallState, Phase, RoleSwitch,
 };
@@ -16,37 +13,9 @@ const SAFE: ExitCheck = ExitCheck {
     att_reply_pending: false,
 };
 
-#[derive(Debug)]
-struct BenchRadio;
-
-impl LinkBackend for BenchRadio {
-    type Error = ();
-    fn reset(&mut self) -> Result<(), ()> {
-        Ok(())
-    }
-    fn advertise(&mut self, _: &Advertisement) -> Result<(), ()> {
-        Ok(())
-    }
-    fn stop(&mut self) -> Result<(), ()> {
-        Ok(())
-    }
-    fn poll(&mut self) -> Result<Option<LinkEvent>, ()> {
-        Ok(None)
-    }
-    fn transmit(&mut self, _: u32, _: LinkFrame) -> Result<TxAdmission, ()> {
-        Ok(TxAdmission::Busy)
-    }
-    fn connection_update(&mut self, _: &[u8]) -> Result<(), ()> {
-        Ok(())
-    }
-    fn channel_map(&mut self, _: &[u8]) -> Result<(), ()> {
-        Ok(())
-    }
-}
-
-fn controller() -> HciController<BenchRadio> {
-    HciController::new(Controller::new(BenchRadio, Version::new(8, 0xffff, 1)))
-}
+#[path = "common/quiet_radio.rs"]
+mod quiet_radio;
+use quiet_radio::{BenchRadio, controller};
 
 fn advertise(hci: &HciController<BenchRadio>) {
     hci.command(0x2005, &[1, 2, 3, 4, 5, 0xc0]).unwrap();

@@ -10,19 +10,18 @@ import tempfile
 
 if __package__:
     from . import ci_details, doctor, python_cases
-    from .assurance import JOBS, SWIFT_PASS
+    from .assurance import JOBS, LIMITS, SWIFT_PASS
     from .check_product import ROOT, fingerprint
     from .contract_review import unique
 else:
     import ci_details, doctor, python_cases
-    from assurance import JOBS, SWIFT_PASS
+    from assurance import JOBS, LIMITS, SWIFT_PASS
     from check_product import ROOT, fingerprint
     from contract_review import unique
 
 LOCAL = ("check", "build", "external-product", "sdk-switch", "sdk-sanitize", "power-replay", "guide-tests",
          "supply-chain", "secrets")
 ACTIONS = "https://github.com/byx-darwin/moteframe/actions/runs/"
-LIMITS = "Hardware, production SDK qualification and the separate MH1902T P1 remain unverified."
 
 
 def local():

@@ -54,7 +54,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args.first().is_some_and(|a| a == "verify-boot") {
         if args.len() != 3 {
-            return Err("usage: fr8026d-pack-manifests verify-boot PRIVATE_NOR_READBACK VTOR_READBACK".into());
+            return Err(
+                "usage: fr8026d-pack-manifests verify-boot PRIVATE_NOR_READBACK VTOR_READBACK"
+                    .into(),
+            );
         }
         return verify_boot::report(&args[1], &args[2]);
     }

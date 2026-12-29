@@ -102,6 +102,11 @@ DUAL = (
 )
 
 SWITCH = (
+    "capture_buffer::batch_spans_sequence_wrap_and_preserves_the_next_head",
+    "ring_wrap_decimation_and_deferred_save_across_stop",
+    "capture_cancels_maintenance_and_resumes_with_the_latest_stride",
+    "config_handoff::sequential_config_and_ota_handoff_preserves_both_partitions",
+    "reset_replay::seeded_resets_reopen_the_last_durable_generation",
     "incomplete_download_and_unconfirmed_finish_hold_maintenance",
     "publication_after_exit_request_cannot_start_a_central_session",
     "role_exit_reconciles_a_suspended_download_and_the_durable_install_record",
@@ -137,6 +142,7 @@ BOOT = (
 )
 
 RUNNER = (
+    "pool_pressure::exhaustion_and_stale_acks_do_not_cross_sessions",
     "a_fresh_receiver_requires_idle_nor_and_the_durable_boot_record",
     "actual_slot_receiver_resumes_and_blocks_central_until_reboot",
     "echo_client_rediscovers_handles_after_an_ota_role_handoff",
