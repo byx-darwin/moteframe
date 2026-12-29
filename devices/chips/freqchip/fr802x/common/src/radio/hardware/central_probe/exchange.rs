@@ -209,11 +209,10 @@ fn exchange_mtu<D: Diagnostics>(
                 && (!version_pending || version_sent)
                 && !param_reject_pending
                 && !features_pending
+                && let Some(mtu) = mtu
             {
-                if let Some(mtu) = mtu {
-                    diag.store(PEER_ATT_MTU, u32::from(mtu));
-                    return Ok(MtuOutcome::Received);
-                }
+                diag.store(PEER_ATT_MTU, u32::from(mtu));
+                return Ok(MtuOutcome::Received);
             }
         }
     }

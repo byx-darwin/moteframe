@@ -4,6 +4,10 @@ mod capture_buffer;
 #[path = "../src/mic_session.rs"]
 mod mic_session;
 
+#[cfg(all(feature = "ble-ota-role-switch", feature = "qspi-config"))]
+#[path = "common/mic_ota.rs"]
+mod mic_ota;
+
 const MIC1: () = ();
 
 mod mic1 {
@@ -64,7 +68,20 @@ mod mic_config {
         DIRTY.get()
     }
 
+    #[cfg(all(feature = "ble-ota-role-switch", feature = "qspi-config"))]
+    pub fn discard_ram() {
+        ACTIVE.set(0);
+        DIRTY.set(false);
+        SAVED.set(2);
+        SAVES.set(0);
+    }
+
     pub fn restore() {
+        #[cfg(all(feature = "ble-ota-role-switch", feature = "qspi-config"))]
+        if let Some(stride) = super::mic_ota::restore() {
+            ACTIVE.set(stride);
+            return;
+        }
         ACTIVE.set(SAVED.get());
     }
 
@@ -75,9 +92,12 @@ mod mic_config {
 
     pub fn maintenance() {
         assert!(!super::mic1::running(), "ADC must stop before maintenance");
-        if DIRTY.replace(false) {
+        if DIRTY.get() {
+            #[cfg(all(feature = "ble-ota-role-switch", feature = "qspi-config"))]
+            super::mic_ota::commit(ACTIVE.get());
             SAVED.set(ACTIVE.get());
             SAVES.set(SAVES.get() + 1);
+            DIRTY.set(false);
         }
     }
 

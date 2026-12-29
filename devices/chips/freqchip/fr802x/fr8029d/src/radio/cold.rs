@@ -102,6 +102,10 @@ fn read_trim<const WAIT_FOR_IDLE: bool, const MASK_IRQ: bool>() -> Result<RadioT
     }
 
     let mut record = [0; TRIM_BYTES];
+    #[expect(
+        clippy::chunks_exact_to_as_chunks,
+        reason = "preserve the QSPI loop on ARM; array chunks change the image on Rust 1.100.1"
+    )]
     for (index, pair) in record.chunks_exact_mut(8).enumerate() {
         write32(
             QSPI + 0x94,

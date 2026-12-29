@@ -10,14 +10,16 @@
 
 ## 组合故障离线回放
 
-`3ca3c39` 加本轮测试修改，Rust 1.100.1，主机 `aarch64-apple-darwin`。从仓库根目录执行以下命令。默认每个种子覆盖 A→B、B→A 各 13 个复位点。每次调用另跑一次普通包和一次启用 DLE 的缓冲耗尽测试。失败时用日志中的种子和相同线程数指定 `--rounds 1` 复现。
+`670040e` 加本轮测试修改，Rust 1.100.1，主机 `aarch64-apple-darwin`。在 Python 3.11 环境从仓库根目录运行 `make fr29-combo`。若系统默认 Python 较旧，使用 `make fr29-combo PYTHON=python3.11`。该入口依次执行以下两条命令，任一失败即停止。每个种子覆盖 A→B、B→A 各 13 个复位点。每次调用另跑一次普通包和一次启用 DLE 的缓冲耗尽测试。失败时用日志中的种子和相同线程数指定 `--rounds 1` 复现。
 
 ```sh
 python3 -B scripts/assurance.py fault-replay --seed 0x8029d001 --rounds 8 --threads 8
 python3 -B scripts/assurance.py fault-replay --seed 0xffffffff --rounds 2 --threads 1
 ```
 
-两次回放共 260 个复位点通过。MIC1 分段采集、配置交接和旧 ACK 跨连接回放的判据见[框架矩阵](../../../docs/plans/2026-12-16-moteframe-test-matrix.md#16-组合故障离线回放)。`profile mic1` 另通过裸机与 FreeRTOS 链接。组合只在主机测试夹具内运行，未新增实机结论。
+两次回放共 260 个复位点通过。MIC1 分段采集、配置交接和旧 ACK 跨连接回放的判据见[框架矩阵](../../../docs/plans/2026-12-16-moteframe-test-matrix.md#16-组合故障离线回放)。`profile mic1` 另通过裸机与 FreeRTOS 链接。[共享 NOR 用例](tests/common/mic_ota.rs)使用 `ble-ota-role-switch,qspi-config` 的主机测试入口，真实的采集会话逻辑连接模拟 ADC 和配置后端。停采后只写一次 2 B 末值。向非活动槽提交 4,500 B 时，下载和挂起状态均拒绝退出。取消后拒绝旧 RESUME(4096)，全片比对 17 个完整页和擦除尾区，确认只增加 2 擦、17 写。立即复采，再丢弃模拟 RAM、从同一片 NOR 恢复并复采，核对两批样本和擦写计数。
+
+固件仍禁止同时启用 MIC1 采集和 OTA。这里按顺序调用各模块，未验证中断抢占、实际采样速率、真实无线链路或物理掉电。依赖 ARM 镜像的升级回放单列，不计入 260 个复位点。
 
 ## 构建与检查
 

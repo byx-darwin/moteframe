@@ -400,12 +400,14 @@ fn freertos_kernel(manifest_dir: &Path) -> Result<PathBuf, Box<dyn Error>> {
 #[cfg(feature = "ble-gatt-ota-ab")]
 #[path = "build/ota_identity.rs"]
 mod ota_identity;
-#[cfg(any(
-    feature = "ble-gatt-ota",
-    all(feature = "ble-gatt-ota-ab", not(feature = "ble-signed-release"))
-))]
+#[cfg(any(feature = "ota-v1", feature = "boot-supervisor"))]
 #[path = "src/ota_policy.rs"]
 mod ota_policy;
+
+// The build and receiver share the 40-byte BEGIN manifest contract, even
+// when the image is supplied at run time instead of pinned during the build.
+#[cfg(feature = "ota-v1")]
+const _: fn(&[u8]) -> Option<[u8; 40]> = ota_policy::manifest;
 
 #[cfg(feature = "ble-gatt-ota")]
 fn pin_ota_image() -> Result<(), Box<dyn Error>> {

@@ -24,6 +24,73 @@ LOCAL = ("check", "build", "external-product", "sdk-switch", "sdk-sanitize", "po
 ACTIONS = "https://github.com/byx-darwin/moteframe/actions/runs/"
 
 
+MATRIX = ROOT / "docs/plans/2026-12-16-moteframe-test-matrix.md"
+
+
+def matrix_table(text):
+    """Count complete framework rows, never cells, historical evidence or product examples."""
+    chips = ("FR8029D", "FR8026D", "FR8029DP", "MH1902T")
+    runtimes = ("裸机", "FreeRTOS")
+    # Section, layer, inclusive IDs and evidence columns of the V1.0 tables.
+    tables = (("2", "L1", 1, 14, ("证据与缺口",)),
+              ("3", "L2", 1, 17, chips),
+              ("4.1", "L3", 1, 14, runtimes),
+              ("4.2", "L3", 15, 30, runtimes),
+              ("4.3", "L3", 31, 39, ("证据与缺口",)),
+              ("5", "L4", 1, 16, ("当前证据",)))
+    remaining = {f"{layer}-{i:02}": (section, columns)
+                 for section, layer, first, last, columns in tables for i in range(first, last + 1)}
+    excluded = {"L2-04": {"MH1902T"}, "L2-13": {"MH1902T"}, "L2-10": {"FR8029D", "FR8026D"}}
+    known = {"已验", "部分", "离线", "构建", "待验", "待条件", "待核", "待核板型", "待核角色", "失败", "阻塞"}
+    rows = {layer: [0, 0, 0] for _, layer, *_ in tables}
+    section, columns, separator = None, (), False
+    framework, end, _ = text.partition("## 6. L5 ")
+    if not end or "<!--" in framework or re.search(r"^\s*(?:```|~~~)", framework, re.M):
+        raise ValueError("expected visible framework tables before L5")
+    for raw in framework.splitlines():
+        line = raw.strip()
+        if heading := re.match(r"^#{2,3} (\d+(?:\.\d+)?)\.? ", line):
+            section = heading[1]
+        if not line.startswith("|"):
+            if separator:
+                raise ValueError("missing table separator")
+            columns = ()
+            continue
+        cols = [v.strip() for v in line.split("|")[1:-1]]
+        if separator:
+            if (len(cols) != 4 + len(columns) or not line.endswith("|")
+                    or not all(re.fullmatch(":?-{3,}:?", c) for c in cols)):
+                raise ValueError("invalid table separator")
+            separator = False
+            continue
+        if cols[:3] == ["编号", "维度", "优先级"]:
+            columns, separator = tuple(cols[4:]), True
+            continue
+        if not columns and not re.match(r"^\|\s*L[1-4]-", line):
+            continue
+        if len(cols) < 5 or not line.endswith("|") or not all(cols):
+            raise ValueError("incomplete framework row")
+        key, dimensions, priority, _, *cells = cols
+        layer = key[:2]
+        if (remaining.pop(key, None) != (section, columns) or len(cells) != len(columns)
+                or priority not in ("P1", "P2") or not re.fullmatch(r"D[1-6](?:/D[1-6])*", dimensions)):
+            raise ValueError(f"unexpected, duplicate or malformed scenario {key}")
+        status = {col: cell.partition(" · ")[0] for col, cell in zip(columns, cells, strict=True)}
+        if {col for col, value in status.items() if value == "不适用"} != excluded.get(key, set()):
+            raise ValueError(f"unreviewed applicability change for {key}")
+        states = set(status.values()) - {"不适用"}
+        if not states or not states <= known:
+            raise ValueError(f"missing or invalid evidence state for {key}")
+        rows[layer][0 if states == {"已验"} else int(priority[1])] += 1
+    if remaining:
+        raise ValueError(f"missing framework rows {sorted(remaining)}")
+    rows["合计"] = [sum(column) for column in zip(*rows.values())]
+    table = ["| 层级 | 场景组 | 已验 | P1 待补 | P2 待补 |", "|---|---:|---:|---:|---:|"]
+    for layer, (done, p1, p2) in rows.items():
+        table.append(f"| {layer} | {done + p1 + p2} | {done} | {p1} | {p2} |")
+    return "\n".join(table)
+
+
 def local():
     """Collect results at one source fingerprint. Keep stdout suitable for a private JSON file."""
     deferred = []
@@ -243,13 +310,16 @@ def report(folder, revision, source, branch="main", *, budgets=None, history=())
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["local", "report"])
+    parser.add_argument("mode", choices=["local", "report", "matrix"])
     parser.add_argument("folder", type=Path, nargs="?")
     parser.add_argument("--branch", default="main", help="required push branch for report (default main)")
     parser.add_argument("--budgets", action="store_true", help="report only: emit verified ELF budget JSON")
     parser.add_argument("--history", type=Path, action="append", default=[],
                         help="report only: folder of an earlier run.json for this run (repeatable)")
     args = parser.parse_args()
+    if args.mode == "matrix" and not args.folder and not args.budgets and not args.history:
+        print(matrix_table(MATRIX.read_text(encoding="utf-8")))
+        return True
     if args.mode == "local" and not args.folder and not args.budgets and not args.history:
         return local()
     if args.mode == "report" and args.folder:
@@ -267,7 +337,7 @@ def main():
         else:
             print(text)
         return passed
-    parser.error("use local or report DIRECTORY")
+    parser.error("use local, matrix or report DIRECTORY")
 
 
 if __name__ == "__main__":

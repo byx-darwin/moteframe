@@ -7,12 +7,15 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
-[dependencies]
+# The bus engines run on ARM and in host unit tests only.
+[target.'cfg(target_arch = "arm")'.dependencies]
 moteframe-core = { path = "../../../../../crates/moteframe-core", version = "=0.2.0", default-features = false, optional = true }
 critical-section = { workspace = true, optional = true }
 moteframe-i2c = { path = "../../../../../crates/moteframe-i2c", version = "=0.2.0", optional = true, features = ["controller"] }
 
 [dev-dependencies]
+moteframe-core = { path = "../../../../../crates/moteframe-core", version = "=0.2.0", default-features = false }
+moteframe-i2c = { path = "../../../../../crates/moteframe-i2c", version = "=0.2.0", features = ["controller"] }
 moteframe-display = { path = "../../../../../crates/moteframe-display", version = "=0.2.0", default-features = false }
 
 [features]
@@ -35,3 +38,12 @@ pwm = ["gpio"]
 timer0 = []
 touchkey = ["gpio", "pmu"]
 trng = ["dep:critical-section"]
+
+# Chip MMIO needs audited unsafe blocks. The portable workspace forbids them.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+todo = "deny"
+dbg_macro = "deny"

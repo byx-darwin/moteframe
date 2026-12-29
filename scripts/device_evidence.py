@@ -105,6 +105,7 @@ SWITCH = (
     "capture_buffer::batch_spans_sequence_wrap_and_preserves_the_next_head",
     "ring_wrap_decimation_and_deferred_save_across_stop",
     "capture_cancels_maintenance_and_resumes_with_the_latest_stride",
+    "mic_ota::capture_save_cancel_and_restart_on_shared_nor",
     "config_handoff::sequential_config_and_ota_handoff_preserves_both_partitions",
     "reset_replay::seeded_resets_reopen_the_last_durable_generation",
     "incomplete_download_and_unconfirmed_finish_hold_maintenance",

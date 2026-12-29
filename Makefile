@@ -54,6 +54,11 @@ doctor:
 doctor-strict:
 	"$(PYTHON)" -B scripts/doctor.py --strict
 
+.PHONY: fr29-combo
+fr29-combo:
+	"$(PYTHON)" -B scripts/assurance.py fault-replay --seed 0x8029d001 --rounds 8 --threads 8
+	"$(PYTHON)" -B scripts/assurance.py fault-replay --seed 0xffffffff --rounds 2 --threads 1
+
 .PHONY: assurance
 assurance:
 	"$(PYTHON)" -B scripts/assurance.py

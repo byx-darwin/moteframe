@@ -144,6 +144,8 @@ OTA = {
 def run_case(name, command, cwd):
     env = os.environ.copy()
     env.pop("GITHUB_OUTPUT", None)
+    # These short, exact host runs need no incremental session on the build volume.
+    env["CARGO_INCREMENTAL"] = "0"
     result = subprocess.run(command, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, timeout=300)
     if result.returncode:
         print(result.stdout, file=sys.stderr)

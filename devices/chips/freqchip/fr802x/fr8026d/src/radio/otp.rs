@@ -15,7 +15,12 @@ pub(super) fn read(
     if nor.id()? != [0x85, 0x60, 0x14] {
         return Err(Error::FlashIdentity);
     }
-    for (chunk, address) in bytes.chunks_exact_mut(8).zip((0x1000..).step_by(8)) {
+    for (chunk, address) in bytes
+        .as_chunks_mut::<8>()
+        .0
+        .iter_mut()
+        .zip((0x1000..).step_by(8))
+    {
         chunk.copy_from_slice(&nor.read_eight(address)?);
     }
     Ok(())

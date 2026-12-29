@@ -7,8 +7,10 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-critical-section = { workspace = true, optional = true }
 fr802x-common = { path = "../common", version = "=0.1.0", features = ["radio-records"] }
+
+[target.'cfg(target_arch = "arm")'.dependencies]
+critical-section = { workspace = true, optional = true }
 
 [features]
 default = ["factory-trim", "gpio", "pwm", "saradc", "timer0", "touchkey"]
@@ -26,3 +28,12 @@ radio-scan = ["radio", "fr802x-common/radio-scan"]
 radio-initiator = ["radio-scan", "fr802x-common/radio-initiator"]
 radio-xip = ["radio"]
 trng = ["fr802x-common/trng"]
+
+# Chip MMIO needs audited unsafe blocks. The portable workspace forbids them.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+todo = "deny"
+dbg_macro = "deny"

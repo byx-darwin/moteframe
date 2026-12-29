@@ -861,6 +861,53 @@ class Assurance(unittest.TestCase):
             self.assertEqual([c.args[2]["MF_RESET_SEED"] for c in run.call_args_list[:2]], ["4294967295", "0"])
             self.assertEqual(run.call_args_list[-1].args[2]["TROUBLE_HOST_L2CAP_RX_QUEUE_SIZE"], "8")
 
+    def test_combo_requires_shared_nor_case(self):
+        check = evidence.CHECKS["handoff"][0]
+        name = "mic_ota::capture_save_cancel_and_restart_on_shared_nor"
+        self.assertIn(name, check[1])
+        log = outcomes(check).stdout
+        verify, *args = check
+        verify(log, *args)
+        for replacement in ("", f"test {check[1][0]} ... ok\n"):
+            with self.assertRaises(ValueError):
+                verify(log.replace(f"test {name} ... ok\n", replacement), *args)
+
+    def test_exact_guide_cargo_environment_is_local(self):
+        import os
+        from unittest.mock import patch
+        from scripts import guide_cases
+        with patch.dict(os.environ, CARGO_INCREMENTAL="1", GITHUB_OUTPUT="private"), \
+                patch.object(guide_cases.subprocess, "run") as run, patch("builtins.print"):
+            run.return_value = outcomes((evidence.rust, ("case",)))
+            run.return_value.stdout = run.return_value.stdout.rstrip(";\n") + "; finished in 0s\n"
+            guide_cases.run_case("case", ["cargo", "test"], ROOT)
+            env = run.call_args.kwargs["env"]
+            self.assertEqual(env["CARGO_INCREMENTAL"], "0")
+            self.assertNotIn("GITHUB_OUTPUT", env)
+            self.assertEqual(os.environ["CARGO_INCREMENTAL"], "1")
+
+    def test_framework_matrix_counts_all_applicable_cells(self):
+        from scripts import acceptance_report as report
+        doc = report.MATRIX.read_text(encoding="utf-8")
+        table = report.matrix_table(doc)
+        self.assertEqual(doc.count(table), 1)
+        row = next(line for line in doc.splitlines() if line.startswith("| L3-30 | D6 |"))
+        base = row.rsplit("|", 3)[0]
+        partial = doc.replace(row, base + "| 已验 | 部分 |")
+        self.assertEqual(report.matrix_table(partial), report.matrix_table(doc.replace(row, base + "| 部分 | 部分 |")))
+        self.assertNotEqual(report.matrix_table(partial), report.matrix_table(doc.replace(row, base + "| 已验 | 已验 |")))
+        for invalid in ("", row + "\n" + row, base + "| 已验 | 不适用 |",
+                        base + "| 已验 |", base + "| 未定义 | 部分 |",
+                        row + "\n" + base.replace("| L3-", "|  L3-") + "| 已验 | 失败 |",
+                        "<!--\n" + row + "\n-->", "\n" + row):
+            with self.assertRaises(ValueError):
+                report.matrix_table(doc.replace(row, invalid))
+        for invalid in (doc.replace("| 裸机 | FreeRTOS |", "| 裸机 | 裸机 |"),
+                        doc.replace("不适用 · 无蓝牙", "已验", 1),
+                        row + "\n" + doc.replace(row, "")):
+            with self.assertRaises(ValueError):
+                report.matrix_table(invalid)
+
     def test_device_outcomes_cannot_be_substituted(self):
         from scripts import assurance
         from unittest.mock import patch

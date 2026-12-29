@@ -30,3 +30,12 @@ ota = ["qspi", "dep:moteframe-ota"]
 [dependencies]
 moteframe-ota = { path = "../../../../crates/moteframe-ota", version = "=0.1.0", optional = true, features = ["sha256"] }
 fr802x-common = { path = "../common", version = "=0.1.0", optional = true }
+
+# Chip MMIO needs audited unsafe blocks. The portable workspace forbids them.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+todo = "deny"
+dbg_macro = "deny"
