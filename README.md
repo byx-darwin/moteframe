@@ -14,6 +14,11 @@ MoteFrame 通用 crate 的 Cargo 版本为 `0.2.0`，保持 `publish = false`；
 接入时使用仓库源码，尚未发布到 crates.io。本版本包含源 API 变更，
 从 0.1 迁移请参阅[颜色类型迁移指南](docs/color-types.md)。
 
+**MoteFrame 已进入稳定维护阶段。** 优先修复已确认的缺陷，按实际产品或芯片接入需求扩展功能。
+[Agent 开发规范](docs/standards/README.md#稳定维护)冻结在 V1.0。下游仍需固定源码提交，按实际硬件和选用功能验收。
+
+[离线验收报告](docs/plans/2026-12-16-moteframe-test-matrix.md#17-离线验收报告) · [已知缺陷与待验证场景](docs/plans/2026-12-16-moteframe-test-matrix.md#已知缺陷与待验证场景) · [框架场景统计](docs/plans/2026-12-16-moteframe-test-matrix.md#框架场景统计)
+
 ## 组件
 
 | Crate | 职责 |

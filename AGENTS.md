@@ -2,6 +2,8 @@
 
 Confirm the requested checkout, branch and worktree status. Preserve unrelated changes, ignored evidence and originals. Work offline unless the task authorizes more. Keep private product code, supplier materials, original assets and raw captures outside this repository. Keep credentials and private paths out of public sources, logs, reports and commit messages.
 
+MoteFrame is in stable maintenance. [Agent standards V1.0](docs/standards/README.md#稳定维护) are frozen. Keep confirmed defects separate from pending verification. A coverage gap alone does not open a development phase.
+
 ## Scope and ownership
 
 - Keep `crates/` portable, `no_std`, heap-free and `#![forbid(unsafe_code)]`. Keep dependencies on `devices/` out of the portable core. Separate host tooling. Reusable drivers and protocols in `devices/crates/` keep runtime dependencies free of `std`. Follow [Rust contracts](docs/standards/rust-coding.md), including first failing tests, explicit errors and redacted diagnostics.
