@@ -454,7 +454,7 @@ PREPARATIONS = {
     "offline_fetch": "6e9a9a66b518f11c4dfdc013fbd276284a5d4e049ec1707edf2ab2a88438954e",
     "gitleaks_setup": "dcaa37b75f7e5dbc7c8f6058cc866787a7e5362bd89aa14f22055b3b109ea4e8",
     "policy_setup": "208291af294cf254e455a7350a62d2e858541c6972b11e0cf8eb39172a99d4f9",
-    "device_fetch": "caad29c22e8fd4ec39d73d274f925751c758b28df9003d4e62bc8a544bd1c569",
+    "device_fetch": "2b9e1457745740451f4cd9180d08c24d05c037884869609f581d2fd553769193",
     "riscv_setup": "58ea9d9219d6f414d7914b5b8dbb71c36b1ae286e0a8d967d44210c1100ec408",
     "kernel_setup": "e6f5fba042b3cec89eb0498c19e862a2b08e6d08ee8427412aa8f466b01e1d12",
     "qemu_setup": "29e8cd5d257d79677c70495147e0c744ec748829cf795a513b113a0a5c5c2f78",
@@ -737,7 +737,8 @@ def workflow(source):
                     raise ValueError("missing DP test evidence")
                 last = -1
                 copies = {
-                    "signed": 'cp "$elf" "$1.elf"',
+                    "signed": ('python3 -B ../../../scripts/release_linux.py budget --cache "$RUNNER_TEMP/fr29-linux" '
+                               '--out "$budget" --replay-key "$lab/public.sec1"'),
                     "psram": 'if [ "$sequence" = 17 ]; then cp "$dp_elf" "$dp_stem.elf"; fi',
                     "digest": 'cp "$elf" "$images/$runtime-$slot-$role.elf"',
                 }

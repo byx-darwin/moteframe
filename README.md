@@ -496,6 +496,50 @@ pre-commit 首次准备远端 hook 环境也可能需要网络。
 软件 I²C 当前支持 7 位地址、8 位寄存器指针读取，指针写与读取之间使用 STOP；
 它不是通用多主机／任意 I²C transaction 实现。
 
+## FR8029D 签名镜像的 Linux 构建
+
+[发布构建入口](scripts/release_linux.py)供 Linux、Mac 和 CI 共用。裸机和 FreeRTOS 各覆盖仅从机、主从两种角色和 A、B 两个槽位。正式候选和 CI 测量使用相同的[工具链锁](scripts/release-linux.lock.json)与[链接步骤](scripts/release_link.py)。固定测试公钥只用于预算，产品签名由下游在独立环境完成。日常开发仍可原生编译，跨平台核对完整 ELF 时使用下列入口。
+
+| 固定项 | 构建值 |
+| --- | --- |
+| 系统与源码路径 | Linux `amd64`，`/home/runner/work/moteframe/moteframe` |
+| 编译器 | Rust 和 Cargo 1.100.1，rust-lld 23.1.5，Ubuntu Clang 21.1.8（`1:21.1.8-6ubuntu1`） |
+| 目标与内核 | `thumbv8m.main-none-eabi`，FreeRTOS V11.2.0（`0adc196`） |
+| 构建参数 | 固件原有 `build-radio.sh`、锁定依赖、Release 配置和角色专用队列，在容器内从空的 `/target` 开始 |
+
+**首次准备**　在仓库根目录使用 Python 3.11+、Git、curl、tar、本机 Docker 和仓库指定的 Rust 工具链。下文的 `python3` 需指向 3.11 或更高版本。Apple Silicon 需要 Docker Desktop 能运行 `linux/amd64`。以下命令会联网下载公共依赖，可复用已有的干净内核检出。Clang 只在容器临时目录解包。
+
+```sh
+export FREERTOS_KERNEL_DIR="$PWD/devices/target/fr8029d-freertos/kernel"
+if [ ! -d "$FREERTOS_KERNEL_DIR" ]; then
+  git clone --depth 1 --branch V11.2.0 https://github.com/FreeRTOS/FreeRTOS-Kernel.git "$FREERTOS_KERNEL_DIR"
+fi
+rustup show
+cargo fetch --locked --manifest-path devices/firmware/fr8029d-bringup/Cargo.toml
+python3 -B scripts/release_linux.py prepare --cache target/fr29-linux
+```
+
+**断网复现**　检出与 CI 相同的提交。先用下方的单元测试核对规则，这一步无需 Docker。工具从 Git 取已提交的源码，固件和依赖源码有改动时拒绝构建。每次使用新输出目录。已有[正式汇总导出的 V4 归档](docs/standards/verification.md#预算归档)时，将 `BUDGET_V4` 指向对应的 `budgets.json`。只需构建时可省略 `--against` 和文件名。
+
+```sh
+python3 -B -m unittest scripts.tests.test_linux_release
+python3 -B scripts/release_linux.py budget --cache target/fr29-linux \
+  --out target/fr29-repro --against "${BUDGET_V4:?}"
+```
+
+指定 `--against` 时，工具先核对归档中五组 110 条记录、提交和签名构建输入，再按运行时、角色和槽位比对 8 份 ELF 的 SHA-256 和实际 Flash 字节数。成功后 `report.json` 记录环境、构建脚本、依赖树、完整 ELF、装载载荷和清单摘要。未提供归档时只能确认本地构建结果。容器断网且禁用自动拉取，缺少镜像、目标库、内核或包时先核对准备步骤。损坏的缓存请保留并使用新路径重新准备。
+
+宿主机只负责准备源码和验收产物。宿主与容器都会核对 Cargo 依赖目录和源配置，缓存里同一版本的代码有改动也会停止。升级依赖或工具链时按[签名版构建规范](docs/standards/verification.md#fr8029d-签名版构建)更新锁并复验。
+
+**生成下游候选**　只在受控的干净检出中运行。候选还要求构建与验收脚本已提交，检查通过后才会整体导出。用仓库外的 `FR29_IDENTITY` 目录提供 `public.sec1`（65 B 未压缩 P-256 公钥）和 `identity.json`。文件只含 `device_id`（16 位十六进制）、`release_class`（32 位十六进制）及 `sequence`（1 至 4294967295 的整数）。设备标识和类别拒绝全零、全 FF 与预算测试值。使用独立公钥和仓库外的新输出目录，不传私钥。
+
+```sh
+python3 -B scripts/release_linux.py candidate --cache target/fr29-linux \
+  --profile freertos-b-dual --identity "${FR29_IDENTITY:?}" --out "${FR29_OUT:?}"
+```
+
+配置名依次选择 `bare` 或 `freertos`、`a` 或 `b`、`peripheral` 或 `dual`。每次输出一个候选的 ELF、OTA 载荷与待签名清单。发布前仍需下游核对硬件类别、序号、签名、资源限额及实机验收。工具不签发产品固件，也不连接设备。
+
 ## 使用边界
 
 - `moteframe-storage` 只读视图复用 `ReadAt`，校验本地／映射范围及后端当前容量，支持显式

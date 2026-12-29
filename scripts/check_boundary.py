@@ -96,6 +96,8 @@ ROOT_FILES = {
     "docs/ui-configuration-review-r02.md", "docs/ui-configuration-implementation.md", "docs/ui-configuration.md", "docs/plans/2026-11-02-ui-configuration.md",
 }
 SCRIPTS = {
+    "scripts/release_linux.py", "scripts/release_link.py", "scripts/release-linux.lock.json",
+    "scripts/tests/test_linux_release.py",
     "scripts/arm_image.py", "scripts/python_cases.py", "scripts/tests/test_maintenance.py",
     "scripts/ci_cases.py", "scripts/doctor.py", "scripts/ci_details.py", "scripts/profile_replay.py",
     "scripts/budget_compare.py", "scripts/cargo_changes.py", "scripts/tests/test_verification.py",

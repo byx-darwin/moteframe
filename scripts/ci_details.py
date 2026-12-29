@@ -4,9 +4,9 @@ import json
 import re
 
 if __package__:
-    from . import device_evidence as evidence, python_cases, acceptance, ci_cases, guide_cases, profile_replay, budget_compare
+    from . import device_evidence as evidence, python_cases, acceptance, ci_cases, guide_cases, profile_replay, budget_compare, release_link
 else:
-    import device_evidence as evidence, python_cases, acceptance, ci_cases, guide_cases, profile_replay, budget_compare
+    import device_evidence as evidence, python_cases, acceptance, ci_cases, guide_cases, profile_replay, budget_compare, release_link
 
 
 MODEL_COMMAND = "python3 -B devices/firmware/mh1902t-bringup/check.py"
@@ -599,6 +599,21 @@ def budget_details(output, doc, labels, windows, workflow):
     for group, images in groups.items():
         acceptance.check_rows(group, images, identities=identities)
     producers = build_records(lines, windows, context, workflow)
+    proofs = [i for i, line in enumerate(lines)
+              if re.sub(r"\x1b\[[0-9;]*m", "", line).lstrip().startswith("MoteFrame Linux signed")]
+    if "scripts/release_linux.py budget" in workflow:
+        # The container checks its tools again at link time. Bind the eight retained
+        # files to the lock and the actual CI revision, independently of row order.
+        _, end, stop = windows["signed"]
+        proof = release_link.proof(context, release_link.signed_rows(groups["signed"]))
+        # These two markers are stdout. The separate ELF measurement stream can interleave.
+        first = next((i for i in range(end+1, stop) if lines[i].startswith(guide_cases.OTA["signed"][0]+":")), end)
+        if (len(proofs) != 1 or not end+1 < proofs[0] < first or lines[proofs[0]] != proof
+                or producers["signed"]["host"] != release_link.LOCK["host"]
+                or producers["signed"]["tools"] != release_link.LOCK["tools"]):
+            raise ValueError("missing or inconsistent Linux signed build evidence")
+    elif proofs:
+        raise ValueError("unexpected Linux evidence for the historical workflow")
     result = dict(schema=2, revision=context[0], run=doc["run_id"], attempt=doc["run_attempt"],
                   tools=versions, tool_differences=budget_compare.differences(versions), groups=groups)
     if producers:

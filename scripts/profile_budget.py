@@ -134,19 +134,28 @@ def check_release(values, payload, dp, rtos, dual, slot):
         if payload[offset:offset+len(expected)] != expected:
             raise ValueError("expected DP candidate identity and sequence 17")
         return
-    if values.get("__gatt_release_sequence") != reference.SIGNED_SEQUENCE:
-        raise ValueError("expected signed candidate sequence 2")
+    check_signed_binding(values, payload, rtos, dual, slot, reference.SIGNED_KEY, reference.SIGNED_DEVICE,
+                         reference.SIGNED_CLASS, reference.SIGNED_SEQUENCE)
+
+
+def check_signed_binding(values, payload, rtos, dual, slot, public, device, release_class, sequence):
+    """Check a linked image against the caller's independent provisioning inputs."""
+    if values.get("__gatt_release_sequence") != sequence:
+        raise ValueError("wrong signed candidate sequence")
     if any(values.get(f"__gatt_release_class_{i}") != word
-           for i, word in enumerate(struct.unpack("<4I", reference.SIGNED_CLASS))):
+           for i, word in enumerate(struct.unpack("<4I", release_class))):
         raise ValueError("wrong signed budget release class")
-    if payload.count(reference.SIGNED_KEY) != 1:
+    if payload.count(public) != 1:
         raise ValueError("wrong signed budget public key")
-    domain = (b"FR29 signed release" + reference.SIGNED_CLASS
-              + struct.pack("<IB", reference.SIGNED_SEQUENCE, dual) + reference.SIGNED_KEY)
+    domain = (b"FR29 signed release" + release_class
+              + struct.pack("<IB", sequence, dual) + public)
     pin = hashlib.sha256(domain).digest() + bytes(8)
     flags = bytes([slot == "b", rtos, True, False])
-    if maintenance_address(reference.SIGNED_DEVICE, pin, flags) not in payload:
+    if maintenance_address(device, pin, flags) not in payload:
         raise ValueError("wrong signed budget maintenance address")
+    name = b"FR29-RTOS" if rtos else b"FR29-XN01"
+    if payload.count(b"\x02\x01\x06\x0a\x09"+name+b"\x0b\xff\xff\xff"+device) != 1:
+        raise ValueError("wrong signed maintenance advertisement")
 
 
 def check_repeat(path, blob):

@@ -340,6 +340,8 @@ def verify_lock(root, expected):
 
 
 RESOURCES = (
+    "scripts/release_linux.py", "scripts/release_link.py", "scripts/release-linux.lock.json",
+    "scripts/tests/test_linux_release.py",
     ".github/workflows/check.yml", ".gitleaks.toml", "Makefile", "devices/crates/moteframe-services/src/resources.rs",
     "devices/runtimes/freertos/verify.rs", "devices/scripts/ble_ota.swift",
     "devices/firmware/fr8026d-bringup/build.rs", "devices/firmware/fr8029d-bringup/build.rs",

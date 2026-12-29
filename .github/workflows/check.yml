@@ -119,6 +119,7 @@ jobs:
           for manifest in Cargo.toml devices/Cargo.toml devices/firmware/*/Cargo.toml; do
             cargo fetch --locked --manifest-path "$manifest"
           done
+          python3 -B scripts/release_linux.py prepare --cache "$RUNNER_TEMP/fr29-linux"
       - name: Prepare RISC-V compiler target
         id: riscv_setup
         run: rustup target add riscv32imac-unknown-none-elf
@@ -260,22 +261,10 @@ jobs:
           python3 -B ../../../scripts/budget_compare.py capture signed
           lab=$(mktemp -d "$RUNNER_TEMP/fr29-signed.XXXXXXXX")
           trap 'rm -f "$lab/test.pem"' EXIT
-          budget=$(mktemp -d "$RUNNER_TEMP/fr29-budget.XXXXXXXX")
-          mkdir "$budget/repeat"
-          python3 -B ../../../scripts/profile_budget.py signed-key "$budget"
+          budget="$lab/budget"
           openssl ecparam -name prime256v1 -genkey -noout -out "$lab/test.pem"
           openssl ec -in "$lab/test.pem" -pubout -outform DER -out "$lab/public.der"
           tail -c 65 "$lab/public.der" > "$lab/public.sec1"
-          if cmp -s "$lab/public.sec1" "$budget/public.sec1"; then
-            echo "The replay needs its own ephemeral signer" >&2; exit 1
-          fi
-          elf="${CARGO_TARGET_DIR:-target}/thumbv8m.main-none-eabi/release/fr8029d-ble-adv"
-          link_budget() {
-            FR29_RELEASE_PUBLIC_KEY="$budget/public.sec1" FR29_RELEASE_SEQUENCE=2 \
-              sh build-radio.sh --role "$role" --offline --features "$features,boot-slot-$slot$extra"
-            cp "$elf" "$1.elf"
-            python3 -B tools/pack_boot_v2.py ota-payload "$slot" "$elf" > "$1.bin"
-          }
           for role in peripheral dual-role; do
             cargo tree --locked --offline --target thumbv8m.main-none-eabi -e normal \
               --prefix none --format '{p}|{f}' \
@@ -291,30 +280,11 @@ jobs:
             echo "A signed Peripheral-only image enables a Central feature" >&2
             exit 1
           fi
-          for runtime in bare freertos; do
-            extra=""
-            if [ "$runtime" = freertos ]; then extra=",ble-gatt-freertos"; fi
-            for role in peripheral dual; do
-              case "$role" in
-                peripheral) features=ble-peripheral-signed ;;
-                dual) features=ble-dual-role-signed ;;
-              esac
-              for slot in a b; do
-                # Changing keys between links exercises Cargo's build-script invalidation.
-                stem="$runtime-$slot-$role"
-                link_budget "$budget/$stem"
-                for generation in 1 2; do
-                  artifact="$lab/$stem"
-                  if [ "$generation" = 1 ]; then artifact="$artifact-old"; fi
-                  FR29_RELEASE_PUBLIC_KEY="$lab/public.sec1" FR29_RELEASE_SEQUENCE="$generation" \
-                    sh build-radio.sh --role "$role" --offline --features "$features,boot-slot-$slot$extra"
-                  python3 -B tools/pack_boot_v2.py ota-payload "$slot" "$elf" > "$artifact.bin"
-                  python3 -B tools/pack_boot_v2.py release-manifest "$elf" "$FR29_RELEASE_CLASS" "$generation" > "$artifact.manifest"
-                  openssl dgst -sha256 -sign "$lab/test.pem" -out "$artifact.der" "$artifact.manifest"
-                done
-                link_budget "$budget/repeat/$stem"
-              done
-            done
+          # Only the public point enters the offline Linux linker. Sign on the runner.
+          python3 -B ../../../scripts/release_linux.py budget --cache "$RUNNER_TEMP/fr29-linux" --out "$budget" --replay-key "$lab/public.sec1"
+          cp "$budget"/replay/*.bin "$budget"/replay/*.manifest "$lab/"
+          for manifest in "$lab"/*.manifest; do
+            openssl dgst -sha256 -sign "$lab/test.pem" -out "${manifest%.manifest}.der" "$manifest"
           done
           FR29_AB_TEST_IMAGES="$lab" python3 -B ../../../scripts/guide_cases.py --ota signed
           "$RUNNER_TEMP/fr80-model/bin/python" -B ../../../scripts/profile_budget.py signed "$budget" >> "$GITHUB_STEP_SUMMARY"

@@ -68,8 +68,12 @@ class MatrixTests(unittest.TestCase):
             values[f"__gatt_release_class_{i}"] = word
         key = profiles.reference.SIGNED_KEY
         # Maintenance bytes from the bare-metal peripheral slot A reference build.
-        payload = key + bytes.fromhex("c80ee745eace")
+        ad = b"\x02\x01\x06\x0a\x09FR29-XN01\x0b\xff\xff\xff"+profiles.reference.SIGNED_DEVICE
+        payload = key + bytes.fromhex("c80ee745eace") + ad
         profiles.check_release(values, payload, False, False, False, "a")
+        for wrong in (payload[:-1]+b"x", payload.replace(b"FR29-XN01", b"FR29-RTOS"), payload+ad):
+            with self.assertRaisesRegex(ValueError, "advertisement"):
+                profiles.check_release(values, wrong, False, False, False, "a")
         for changed in (b"\x04" + bytes(64), payload+key, payload[1:]):
             with self.assertRaisesRegex(ValueError, "budget public key"):
                 profiles.check_release(values, changed, False, False, False, "a")

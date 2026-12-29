@@ -7,7 +7,7 @@ import sys
 import unittest
 
 REVIEWED = ("skills", "agent_gates", "contract_review", "delivery", "acceptance", "assurance",
-            "profiles", "verification", "maintenance", "firmware_budget")
+            "profiles", "verification", "maintenance", "firmware_budget", "linux_release")
 # Use complete test IDs, independent of module discovery and output formatting.
 REQUIRED = {
     "test_skills.GuideTests.test_only_visible_guide_entries_count",

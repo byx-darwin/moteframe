@@ -1,0 +1,108 @@
+{
+  "platform": "linux/amd64",
+  "image": "rust@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85",
+  "root": "/home/runner/work/moteframe/moteframe",
+  "host": "x86_64-unknown-linux-gnu",
+  "target": "thumbv8m.main-none-eabi",
+  "tools": {
+    "cargo": "1.100.1",
+    "rustc": "1.100.1",
+    "clang": "21.1.8",
+    "rust-lld": "23.1.5"
+  },
+  "rustc_commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+  "cargo_commit": "3acc79c0c841844675bc53a605922dbfc441e750",
+  "kernel": "0adc196d4bd52a2d91102b525b0aafc1e14a2386",
+  "trouble": "91bb97cc8e915f1c88089b6663b053906051cb76",
+  "trouble_readme": "491d6e823bd5b43f93f39b84b9b8378f5d4801e90a12b4349e0f63ca4857905d",
+  "vendor_sha256": "02e3826d0ec1c6c71d9fdf0a8a146484089bd73530affc318334483ed3131668",
+  "config_sha256": "a21fe89ce3ec27488f6a2164cc940521163215c4657b5c8268c888d161cb6760",
+  "target_libs": {
+    "liballoc-3029d9d450fad602.rlib": "fd3d1618d23d5dfee64e79412279cd08ed4d11bfb90a2a69160b4a1a292948e1",
+    "liballoc-3029d9d450fad602.rmeta": "baff05a7774b7d5b7b7203cdcab0eafa8f23d65b875f7f09b9de02161cc8683c",
+    "libcompiler_builtins-bffd1fe12c26db29.rlib": "ed0dd4e9363d61979f82189117325bf4cbdf058b2d0fa3c1ba7b05916e502342",
+    "libcompiler_builtins-bffd1fe12c26db29.rmeta": "20bc1c53654a99aab78188316e70e77164f2cb647bb8134bbcf46e8fad320415",
+    "libcore-3e36a7bdeaa7d30d.rlib": "e69cde209fbd0fcd5eb6ed6e850fc0a5754f2cfe0ffd5aa53ca9a9cad2ec2ac9",
+    "libcore-3e36a7bdeaa7d30d.rmeta": "b246785e2c2252a553aea76b8ca866f0cd5f80033d777f9fe23e6f6367992ed3"
+  },
+  "archive": "https://archive.ubuntu.com/ubuntu/dists/resolute/InRelease",
+  "signer": "F6ECB3762474EDA9D21B7022871920D1991BC93C",
+  "inrelease_sha256": "45f95ce276cdba3e41870516a130e03c58b8b7a79e9546b0efe9e526d255740c",
+  "ubuntu": {
+    "clang-21": {
+      "path": "pool/universe/l/llvm-toolchain-21/clang-21_21.1.8-6ubuntu1_amd64.deb",
+      "size": 127928,
+      "sha256": "792701d9c82e5f237879cc0bda552d8a127ea24b0c7d520e815aff14bd314b03"
+    },
+    "libbsd0": {
+      "path": "pool/main/libb/libbsd/libbsd0_0.12.2-2build2_amd64.deb",
+      "size": 42312,
+      "sha256": "62019928a6baeaba8d12d2d4cb7c1e4c9a9550a1eb4541b8de0cacfeae1d09e3"
+    },
+    "libc6": {
+      "path": "pool/main/g/glibc/libc6_2.43-2ubuntu2_amd64.deb",
+      "size": 2103270,
+      "sha256": "c13775dc0c984403f3fcad229d14507a9f387763bd07ace1e5f93897ee6b8434"
+    },
+    "libclang-common-21-dev": {
+      "path": "pool/universe/l/llvm-toolchain-21/libclang-common-21-dev_21.1.8-6ubuntu1_amd64.deb",
+      "size": 769884,
+      "sha256": "c7188f593d77017a4ebb6fea76bb4b5180a3e5a1e7b9f0e3dbd5f5abf7e7183e"
+    },
+    "libclang-cpp21": {
+      "path": "pool/main/l/llvm-toolchain-21/libclang-cpp21_21.1.8-6ubuntu1_amd64.deb",
+      "size": 13724698,
+      "sha256": "53687c45a0a4d9eac7dc1f70b2c098a9b4994f2c12d66518b26fc7f7a09bba49"
+    },
+    "libedit2": {
+      "path": "pool/main/libe/libedit/libedit2_3.1-20251016-1_amd64.deb",
+      "size": 96920,
+      "sha256": "22338fcbcaae99f67ca7b2e20d1730bc29d3c02bcd2414e457f99be96442ee29"
+    },
+    "libffi8": {
+      "path": "pool/main/libf/libffi/libffi8_3.5.2-4_amd64.deb",
+      "size": 26348,
+      "sha256": "4a7423124bbd459c0aa38b7389ec7802fa6899654767a95fc27de70967fedd48"
+    },
+    "libgcc-s1": {
+      "path": "pool/main/g/gcc-16/libgcc-s1_16-20260322-1ubuntu1_amd64.deb",
+      "size": 80312,
+      "sha256": "2fb4d81c14fdf34251639ae82f5181f9f98480ea16125d535571ac1be9db3065"
+    },
+    "libllvm21": {
+      "path": "pool/main/l/llvm-toolchain-21/libllvm21_21.1.8-6ubuntu1_amd64.deb",
+      "size": 30710558,
+      "sha256": "9e758998dcb4aa27abbe64f2dee7bc490d9eb0721afa334a82a2b1bf6c7648f9"
+    },
+    "libmd0": {
+      "path": "pool/main/libm/libmd/libmd0_1.1.0-2build4_amd64.deb",
+      "size": 27252,
+      "sha256": "da684bb562e167721ae38366586aaee0b4cc580b9ee6d0220128b15ef9c5be75"
+    },
+    "libstdc++6": {
+      "path": "pool/main/g/gcc-16/libstdc++6_16-20260322-1ubuntu1_amd64.deb",
+      "size": 842676,
+      "sha256": "a32b9ad585e39bdc7bd15d1eae6293461e6d466859a1dd2f7862d1e40f89b9d8"
+    },
+    "libtinfo6": {
+      "path": "pool/main/n/ncurses/libtinfo6_6.6+20251231-1_amd64.deb",
+      "size": 110530,
+      "sha256": "42705a701a98d84c203c6f96f08c6fd6a29a1ef978683e1ffbf0e27535b20ddb"
+    },
+    "libxml2-16": {
+      "path": "pool/main/libx/libxml2/libxml2-16_2.15.2+dfsg-0.1_amd64.deb",
+      "size": 605862,
+      "sha256": "f0c87cee9a1fb871e66698dc05fe38e0a3e7232eb961b690a8e7dc26f9753813"
+    },
+    "libzstd1": {
+      "path": "pool/main/libz/libzstd/libzstd1_1.5.7+dfsg-3_amd64.deb",
+      "size": 308174,
+      "sha256": "34365d611ccf1f717f90a92fbe52ed96ae1829ab9be363c68a83563322797f8f"
+    },
+    "zlib1g": {
+      "path": "pool/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1ubuntu3_amd64.deb",
+      "size": 63922,
+      "sha256": "c45bbbf9c87457d90b8ba38720c5f01b9388c380d40f303c26f5c4953932da26"
+    }
+  }
+}

@@ -35,8 +35,9 @@ def signed_inputs():
 # Pin build directories and commands, including environment transitions after
 # the capture. The DP matrix is also checked structurally by assurance.py.
 LEGACY_SIGNED_STEP = "b73a067e1943f27a987d5b0cb5997d5bca2fd25536aa028c4608422056717e42"
+NATIVE_SIGNED_STEP = "8484e6c7b03130bdcd6025d00f60900b3368482775ac7ff92b7be8f3a6a54cde"
 BUILD_STEPS = {
-    "signed": "8484e6c7b03130bdcd6025d00f60900b3368482775ac7ff92b7be8f3a6a54cde",
+    "signed": "5d18bf0c51a47897dc8ac5b5cc35836d17c2cdde5224dd672a5f4292894f9465",
     "summaries": "16c77db2cd6a3450a0c4640a3280e3f11b617e3b4d4bf8e2446b6bca14303d54",
     "psram": "983b499c8a11f4728a37fe05b82614e5a8d26e1d5de1a0c03e57d81d46405d75",
     "digest": "9a91e9ac463c95912bd00c8cf3a33da3980246f56cce4c39a3e7acdde7da55c5",
@@ -53,6 +54,8 @@ def verify_steps(source, *, allow_legacy=False):
                 observed[key] = sha256(block.rstrip().encode()).hexdigest()
     if allow_legacy and observed == dict(BUILD_STEPS, signed=LEGACY_SIGNED_STEP):
         return False
+    if allow_legacy and observed == dict(BUILD_STEPS, signed=NATIVE_SIGNED_STEP):
+        return True  # Native V4 before the Linux lock. Never valid for a current workflow.
     if observed != BUILD_STEPS:
         raise ValueError("build environment or command sequence changed")
     return True
@@ -86,6 +89,14 @@ def producer(info, *, signed=False):
     return info
 
 
+def build_context():
+    context = [os.environ[k] for k in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")]
+    if (not re.fullmatch("[0-9a-f]{40}", context[0])
+            or any(not re.fullmatch("[1-9][0-9]*", x) for x in context[1:])):
+        raise ValueError("invalid build identity")
+    return context
+
+
 def capture(step):
     from devices.scripts.firmware_budget import toolchain, version
     cwd = Path.cwd()
@@ -95,16 +106,20 @@ def capture(step):
         root = root/"devices/firmware"/(expected[step]+"-bringup")
     if cwd != root:
         raise ValueError("capture from the actual build directory")
-    host, = re.findall(r"^host: (.+)$", version("rustc", "-Vv", cwd=cwd), re.M)
-    run = [os.environ[k] for k in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")]
-    if not re.fullmatch("[0-9a-f]{40}", run[0]) or any(not re.fullmatch("[1-9][0-9]*", x) for x in run[1:]):
-        raise ValueError("invalid build identity")
-    info = dict(host=host, tools=toolchain(cwd=cwd))
+    run = build_context()
     if step == "signed":
+        from scripts import release_linux
         if (os.environ.get("FR29_OTA_DEVICE_ID") != SIGNED_DEVICE.hex()
                 or os.environ.get("FR29_RELEASE_CLASS") != SIGNED_CLASS.hex()):
             raise ValueError("wrong signed budget environment")
-        info["signed_inputs"] = signed_inputs()
+        # Probe inside the actual locked image. Each build checks its tools again.
+        tools = release_linux.probe(Path(os.environ["RUNNER_TEMP"])/"fr29-linux")
+        if tools != release_linux.LOCK["tools"]:
+            raise ValueError("unrecognized Linux toolchain")
+        info = dict(host=release_linux.LOCK["host"], tools=tools, signed_inputs=signed_inputs())
+    else:
+        host, = re.findall(r"^host: (.+)$", version("rustc", "-Vv", cwd=cwd), re.M)
+        info = dict(host=host, tools=toolchain(cwd=cwd))
     producer(info, signed=step == "signed")
     print(PREFIX+json.dumps(dict(context=run, step=step, producer=info), sort_keys=True), flush=True)
 

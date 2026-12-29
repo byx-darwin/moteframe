@@ -16,9 +16,8 @@ class RustCases(unittest.TestCase):
     def test_signed_budget_is_separate_from_random_replay(self):
         text = (assurance.ROOT/".github/workflows/check.yml").read_text()
         block = text.split("        id: signed\n", 1)[1].split("      - name:", 1)[0]
-        for command in ('link_budget "$budget/$stem"', 'link_budget "$budget/repeat/$stem"',
-                        'FR29_RELEASE_PUBLIC_KEY="$budget/public.sec1" FR29_RELEASE_SEQUENCE=2',
-                        'FR29_RELEASE_PUBLIC_KEY="$lab/public.sec1" FR29_RELEASE_SEQUENCE="$generation"',
+        for command in ('scripts/release_linux.py budget', '--replay-key "$lab/public.sec1"',
+                        'cp "$budget"/replay/*.bin "$budget"/replay/*.manifest "$lab/"',
                         'openssl ecparam -name prime256v1 -genkey', 'openssl dgst -sha256 -sign "$lab/test.pem"',
                         'FR29_AB_TEST_IMAGES="$lab"', 'scripts/profile_budget.py signed "$budget"'):
             with self.subTest(command=command):
@@ -323,7 +322,7 @@ def device_suite(key):
 
 
 def device_commands(workflow, schema=4):
-    from scripts import acceptance, ci_details, guide_cases
+    from scripts import acceptance, ci_details, guide_cases, release_link as link
     direct = {}
     runs = {}
     for step in workflow.split("  device-regression:\n")[1].split("  mac-probe-regression:\n")[0].split("      - name: "):
@@ -369,8 +368,12 @@ def device_commands(workflow, schema=4):
             producer = dict(host="x86_64-unknown-linux-gnu", tools=tools)
             if schema == 4 and key == "signed":
                 producer["signed_inputs"] = ci_details.budget_compare.signed_inputs()
+                producer["tools"] = link.LOCK["tools"]
             yield ci_details.budget_compare.PREFIX+json.dumps(dict(context=["a"*40, "21", "1"], step=key,
                                                                  producer=producer))
+        if key == "signed" and "scripts/release_linux.py budget" in workflow:
+            images = [json.loads(line.removeprefix(acceptance.BUDGET_PREFIX))["image"] for line in budget_lines()]
+            yield link.proof(["a"*40, "21", "1"], link.signed_rows(row for row in images if row["group"] == "signed"))
         for case, _ in direct.get(key, []):
             deferred = cc.CASES[case][2]
             body = [f"running {1+len(deferred)} tests", f"test fixture_{case} ... ok",
@@ -447,6 +450,8 @@ class Logs(unittest.TestCase):
         reversed_tick = precise.replace(second.replace(stamp, stamp[:-1]+".7174379Z"),
                                         second.replace(stamp, stamp[:-1]+".7174378Z"))
         signed = guide_cases.OTA["signed"][1]
+        proof, = [line for line in mixed.splitlines(keepends=True) if "MoteFrame Linux signed v1 " in line]
+        signed_line = f"{stamp} {signed}: 1 passed, 0 skipped\n"
         signed_failure = f"{stamp} test {signed} ... FAILED\n"
         repeat_failure = (f"{stamp} Traceback (most recent call last):\n"
                           f'{stamp}   File "scripts/profile_budget.py", line 159, in check_repeat\n'
@@ -468,6 +473,9 @@ class Logs(unittest.TestCase):
             "outside step": mixed.replace(second, second.replace(stamp, "2026-01-01T00:59:59Z")),
             "duplicate budget": mixed.replace(budgets[1], budgets[0]),
             "signed failure": mixed.replace(f"{stamp} {signed}:", signed_failure+f"{stamp} {signed}:"),
+            "late proof": mixed.replace(proof, "").replace(signed_line, signed_line+proof, 1),
+            "wrong Linux attempt": mixed.replace(proof, proof.replace(" 21 1 ", " 21 2 ")),
+            "wrong Linux run": mixed.replace(proof, proof.replace(" 21 1 ", " 22 1 ")),
             "repeat conflict": mixed.replace(f"{stamp} {signed}:", repeat_failure+f"{stamp} {signed}:"),
             "signed compile error": mixed.replace(f"{stamp} {signed}:", f"{stamp} error: could not compile project\n{stamp} {signed}:"),
             "100 ns reversal": reversed_tick,
@@ -479,7 +487,8 @@ class Logs(unittest.TestCase):
                 export = {}
                 text, ok = ar.report(folder, revision, source, budgets=export)
                 self.assertFalse(ok)
-                stage = "device ELF budgets" if case == "duplicate budget" else "device Rust/OTA"
+                budget_cases = {"duplicate budget", "late proof", "wrong Linux attempt", "wrong Linux run"}
+                stage = "device ELF budgets" if case in budget_cases else "device Rust/OTA"
                 self.assertIn(stage+" · unverified", text)
                 self.assertEqual(export, {})
         path.write_text(original)
@@ -592,23 +601,31 @@ class Logs(unittest.TestCase):
         rust = "rustc 1.100.1\nhost: x86_64-unknown-linux-gnu"
         env = dict(GITHUB_SHA="a"*40, GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="2",
                    FR29_OTA_DEVICE_ID="0123456789abcdef", FR29_RELEASE_CLASS=b"FR8029D EVB test".hex())
+        from scripts import release_linux
+        env["RUNNER_TEMP"] = "/tmp/demo"
         with (patch.dict(os.environ, env), patch.object(Path, "cwd", return_value=cwd),
-              patch.object(subprocess, "check_output", side_effect=[rust, rust, "/tmp/demo", "1.100.1", "20.1.0", "22.1.0"]) as query,
+              patch.object(release_linux, "probe", return_value=release_linux.LOCK["tools"]) as probe,
               redirect_stdout(io.StringIO()) as out):
             bc.capture("signed")
-            self.assertEqual(len(query.call_args_list), 6)
+            probe.assert_called_once_with(Path("/tmp/demo/fr29-linux"))
             record = json.loads(out.getvalue().removeprefix(bc.PREFIX))
             self.assertEqual(record["producer"].get("signed_inputs"), {
                 "public_sha256": "d0ea3e8f348efd269a3ecc0f6637f443148c0448088ed19aea3c2980f59ba3b0",
                 "device_id": "0123456789abcdef", "release_class": b"FR8029D EVB test".hex(), "sequence": 2,
             })
-            self.assertTrue(all(call.kwargs["cwd"] == cwd for call in query.call_args_list))
+            self.assertEqual(record["producer"]["tools"], release_linux.LOCK["tools"])
             self.assertNotIn("/tmp", out.getvalue())
             with self.assertRaises(ValueError):
                 bc.capture("psram")
+        with (patch.dict(os.environ, env), patch.object(Path, "cwd", return_value=cwd),
+              patch.object(subprocess, "check_output", side_effect=[rust, rust, "/tmp/demo", "1.100.1", "20.1.0", "22.1.0"]) as query,
+              redirect_stdout(io.StringIO())):
+            bc.capture("digest")
+            self.assertEqual(len(query.call_args_list), 6)
+            self.assertTrue(all(call.kwargs["cwd"] == cwd for call in query.call_args_list))
         for field in ("FR29_OTA_DEVICE_ID", "FR29_RELEASE_CLASS"):
             with (patch.dict(os.environ, dict(env, **{field: "00"})), patch.object(Path, "cwd", return_value=cwd),
-                  patch.object(subprocess, "check_output", side_effect=[rust, rust, "/tmp/demo", "1.100.1", "20.1.0", "22.1.0"]),
+                  patch.object(release_linux, "probe", side_effect=AssertionError("invalid request reached Docker")),
                   self.assertRaisesRegex(ValueError, "signed budget environment")):
                 bc.capture("signed")
 
@@ -892,6 +909,11 @@ class Logs(unittest.TestCase):
         self.assertFalse(ar.report(folder, revision, source)[1])
         first_count = len(ev.CHECKS["roles"][0][1])
         for pattern, replacement in (
+            ("MoteFrame Linux signed v1 ", "missing lock proof "),
+            ("MoteFrame Linux signed v1 ", "error: signed repeat mismatch: bare-a-dual\n"+stamp+" MoteFrame Linux signed v1 "),
+            ("MoteFrame Linux signed v1 ", "\x1b[31mMoteFrame Linux signed v1 bad\n"+stamp+" MoteFrame Linux signed v1 "),
+            ("MoteFrame Linux signed v1 ", "MoteFrame Linux signed v1 invalid"+chr(10)+stamp+" MoteFrame Linux signed v1 "),
+            ("MoteFrame Linux signed v1 ", "MoteFrame Linux signed v1 stale"),
             ('"step": "signed"', '"step": "digest"'),
             ('"signed_inputs":', '"missing_inputs":'),
             ("d0ea3e8f348efd269a3ecc0f6637f443148c0448088ed19aea3c2980f59ba3b0", "0"*64),
