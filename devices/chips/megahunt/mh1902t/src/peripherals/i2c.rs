@@ -37,6 +37,7 @@ pub struct I2c<'a, T> {
     clocks: Clocks,
     budget: u32,
     poisoned: bool,
+    disable_failed: bool,
 }
 impl<T> core::fmt::Debug for I2c<'_, T> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -59,10 +60,18 @@ impl<'a, T: Registers> I2c<'a, T> {
             clocks,
             budget,
             poisoned: true,
+            disable_failed: false,
         };
         bus.configure()?;
         bus.poisoned = false;
         Ok(bus)
+    }
+
+    /// The last transfer did not observe disable within its polling budget.
+    /// Retain this even when the transaction itself failed first.
+    #[must_use]
+    pub fn disable_failed(&self) -> bool {
+        self.disable_failed
     }
 
     fn configure(&mut self) -> Result<(), E> {
@@ -186,6 +195,7 @@ impl<'a, T: Registers> I2c<'a, T> {
         self.poisoned = true;
         let result = self.exchange(address, tx, rx);
         let released = self.enable(0);
+        self.disable_failed = released.is_err();
         result?;
         released?;
         self.poisoned = false;
@@ -216,4 +226,10 @@ impl<T: Registers> Controller for I2c<'_, T> {
         self.poisoned = false;
         Ok(())
     }
+}
+
+/// Check the final disable acknowledgement without resubmitting any bus operation.
+/// An inaccessible controller is not proof of a successful shutdown.
+pub fn disabled(io: &mut impl Registers) -> bool {
+    io.read(R::Gate) & GATE != 0 && io.read(ENABLED) & 1 == 0
 }

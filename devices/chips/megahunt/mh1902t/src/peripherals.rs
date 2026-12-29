@@ -104,6 +104,7 @@ pub enum Access {
 impl Register {
     /// Required access width. Direction and side effects are register-specific.
     #[must_use]
+    #[inline]
     pub const fn access(self) -> Access {
         #[cfg(feature = "adc")]
         if let Self::Extra(Peripheral(0x4000_800b | 0x4000_800d | 0x4000_800e)) = self {
@@ -118,6 +119,20 @@ impl Register {
 
     /// MH1902T address, including byte-wide trim and halfword SPI control. Never use this map on the MPS2 board.
     #[must_use]
+    #[cfg_attr(
+        any(
+            feature = "i2c",
+            feature = "spi",
+            feature = "pwm",
+            feature = "watchdog",
+            feature = "adc"
+        ),
+        allow(
+            clippy::inline_always,
+            reason = "fold constant MMIO addresses at the call site instead of dispatching every register access"
+        ),
+        inline(always)
+    )]
     pub const fn address(self) -> u32 {
         match self {
             #[cfg(any(
@@ -155,6 +170,12 @@ pub trait Registers {
     fn read(&mut self, register: Register) -> u32;
     /// Write once at `Register::access` width. Never write to a trim byte.
     fn write(&mut self, register: Register, value: u32);
+    /// SPI/PWM output switch. An interrupt-aware backend can publish the
+    /// intended state before the write, even when the call never returns.
+    #[cfg(any(feature = "spi", feature = "pwm"))]
+    fn write_output(&mut self, register: Register, value: u32) {
+        self.write(register, value);
+    }
 }
 
 /// Failures are terminal for the current transaction.

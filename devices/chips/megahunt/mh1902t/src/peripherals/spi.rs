@@ -25,6 +25,7 @@ pub struct Spi<'a, T, D> {
     budget: u32,
     delay: D,
     poisoned: bool,
+    release_failed: bool,
 }
 impl<T, D> core::fmt::Debug for Spi<'_, T, D> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -55,23 +56,24 @@ impl<'a, T: Registers, D: FnMut(u32)> Spi<'a, T, D> {
         let gates = GATE | (1 << 20);
         update(io, R::Gate, gates, gates)?;
         gpio_output(io, Port::B, 3, true)?;
-        if io.read(R::Data(Port::B)) & 8 == 0 {
+        if io.read(R::Data(Port::B)) & 0x80008 != 0x80008 {
             return Err(Error::Readback);
         }
         io.write(R::Reset, GATE);
         update(io, SYSTEM, 1 << 24, 0)?;
-        for (r, v) in [
-            (ENABLE, 0),
-            (MASK, 0),
-            (MODE, 7),
-            (DIV, div),
-            (SELECT, 1),
-            (ENABLE, 1),
-        ] {
+        io.write_output(ENABLE, 0);
+        if io.read(ENABLE) != 0 {
+            return Err(Error::Readback);
+        }
+        for (r, v) in [(MASK, 0), (MODE, 7), (DIV, div), (SELECT, 1)] {
             io.write(r, v);
             if io.read(r) != v {
                 return Err(Error::Readback);
             }
+        }
+        io.write_output(ENABLE, 1);
+        if io.read(ENABLE) != 1 {
+            return Err(Error::Readback);
         }
         update(io, R::Alt(Port::B), 0xf30, 0)?;
         Ok(Self {
@@ -79,11 +81,17 @@ impl<'a, T: Registers, D: FnMut(u32)> Spi<'a, T, D> {
             budget,
             delay,
             poisoned: false,
+            release_failed: false,
         })
+    }
+    /// The chip select release failed, possibly alongside a transfer error.
+    #[must_use]
+    pub fn release_failed(&self) -> bool {
+        self.release_failed
     }
     fn select(&mut self, active: bool) -> Result<(), Error> {
         gpio_write(self.io, Port::B, 3, !active)?;
-        if (self.io.read(R::Data(Port::B)) & 8 != 0) == active {
+        if self.io.read(R::Data(Port::B)) & 0x80008 != if active { 0 } else { 0x80008 } {
             return Err(Error::Readback);
         }
         Ok(())
@@ -155,12 +163,36 @@ impl<T: Registers, D: FnMut(u32)> SpiDevice for Spi<'_, T, D> {
         self.poisoned = true;
         let result = self.select(true).and_then(|()| self.execute(ops));
         if result.is_err() {
-            self.io.write(ENABLE, 0);
+            self.io.write_output(ENABLE, 0);
         }
         let release = self.select(false);
+        self.release_failed = release.is_err();
         result?;
         release?;
         self.poisoned = false;
         Ok(())
     }
+}
+
+/// Quiesce the exclusively owned reference SPIM0 and PB3 after a terminal fault.
+/// A failed transaction has already issued disable. Never retry that write.
+/// # Errors
+/// Unconfirmed gate, shifter, GPIO mode, latch or pad. Do not reuse the route.
+pub fn shutdown(io: &mut impl Registers, attempted: bool) -> Result<(), Error> {
+    let gates = GATE | (1 << 20);
+    if io.read(R::Gate) & gates != gates {
+        return Err(Error::Readback);
+    }
+    if !attempted && io.read(ENABLE) != 0 {
+        io.write(ENABLE, 0);
+    }
+    if io.read(ENABLE) != 0
+        || io.read(STATUS) & 1 != 0
+        || io.read(R::Alt(Port::B)) & 0xc0 != 0x40
+        || io.read(R::Direction(Port::B)) & 8 != 0
+        || io.read(R::Data(Port::B)) & 0x80008 != 0x80008
+    {
+        return Err(Error::Readback);
+    }
+    Ok(())
 }

@@ -13,6 +13,20 @@ pub struct Watchdog(u32);
 /// Reject invalid intervals, already enabled WDT and readback failure.
 /// Failure after enable must be treated as potentially armed.
 pub fn start(io: &mut impl Registers, c: Clocks, ms: u32) -> Result<Watchdog, Error> {
+    start_tracked(io, c, ms, || {})
+}
+
+/// As [`start`], publishing potential watchdog ownership before enable.
+/// Also signal an already running device without touching its configuration.
+/// The callback must not access the watchdog or feed it.
+/// # Errors
+/// A failure after the callback must be treated as potentially armed.
+pub fn start_tracked(
+    io: &mut impl Registers,
+    c: Clocks,
+    ms: u32,
+    mark_armed: impl FnOnce(),
+) -> Result<Watchdog, Error> {
     let ticks = c
         .bus_ms
         .checked_mul(ms)
@@ -20,12 +34,14 @@ pub fn start(io: &mut impl Registers, c: Clocks, ms: u32) -> Result<Watchdog, Er
         .ok_or(Error::InvalidConfig)?;
     let mode = io.read(CONTROL);
     if mode & 1 != 0 {
+        mark_armed();
         return Err(Error::RecoveryRequired);
     }
     io.write(RELOAD, ticks);
     if io.read(RELOAD) != ticks {
         return Err(Error::Readback);
     }
+    mark_armed();
     io.write(CONTROL, (mode & !2) | 1);
     let dog = Watchdog(ticks);
     dog.feed(io)?;

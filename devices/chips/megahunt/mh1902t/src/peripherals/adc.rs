@@ -14,8 +14,19 @@ const MODE: u32 = 6 | (3 << 3);
 /// Requires exclusive ADC0 ownership and readable factory trim bytes.
 /// # Errors
 /// Reject invalid budget, failed readback, overflow or missing completion.
-/// Conversion is stopped on all paths after start.
+/// All returning paths after start request a stop and verify its readback.
 pub fn sample_vbat(io: &mut impl Registers, budget: u32) -> Result<u16, Error> {
+    sample_vbat_tracked(io, budget, || {})
+}
+
+/// Report an unconfirmed stop separately without overwriting a sampling fault.
+/// # Errors
+/// Same as [`sample_vbat`]. The callback is diagnostic only.
+pub fn sample_vbat_tracked(
+    io: &mut impl Registers,
+    budget: u32,
+    on_failure: impl FnOnce(),
+) -> Result<u16, Error> {
     if budget == 0 {
         return Err(Error::InvalidConfig);
     }
@@ -38,11 +49,11 @@ pub fn sample_vbat(io: &mut impl Registers, budget: u32) -> Result<u16, Error> {
     let result = read_sample(io, budget, offset);
     io.write(CONTROL, base);
     let stopped = io.read(CONTROL) & (SAMPLE | STOP) == STOP;
-    let sample = result?;
     if !stopped {
-        return Err(Error::Readback);
+        on_failure();
+        return result.and(Err(Error::Readback));
     }
-    Ok(sample)
+    result
 }
 fn read_sample(io: &mut impl Registers, budget: u32, offset: i16) -> Result<u16, Error> {
     if io.read(CONTROL) & 0x17f != MODE | SAMPLE {
@@ -60,4 +71,9 @@ fn read_sample(io: &mut impl Registers, budget: u32, offset: i16) -> Result<u16,
         }
     }
     Err(Error::Timeout)
+}
+
+/// Confirm that the one-shot conversion stopped, including after a failed read.
+pub fn stopped(io: &mut impl Registers) -> bool {
+    io.read(R::Gate) & GATE != 0 && io.read(CONTROL) & (SAMPLE | STOP) == STOP
 }

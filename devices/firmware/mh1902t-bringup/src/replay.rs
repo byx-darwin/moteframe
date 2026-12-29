@@ -22,12 +22,19 @@ static PERIOD: AtomicU32 = AtomicU32::new(0);
 static MODE: AtomicU32 = AtomicU32::new(0);
 static TX: AtomicU32 = AtomicU32::new(0);
 static ACK: AtomicU32 = AtomicU32::new(0);
+#[inline(never)]
 pub(super) fn fault() -> u32 {
     REPLAY_CASE.load(Relaxed) & 255
 }
 
 const TIMER: usize = 0x4000_1000;
 impl Registers for Bus {
+    #[cfg(any(feature = "spi", feature = "pwm"))]
+    fn write_output(&mut self, register: R, value: u32) {
+        super::optional::switching(value);
+        self.write(register, value);
+    }
+
     fn read(&mut self, reg: R) -> u32 {
         match reg {
             R::CoreCount if fault() == 1 => 0,
@@ -82,6 +89,10 @@ impl Registers for Bus {
         }
     }
     fn write(&mut self, reg: R, v: u32) {
+        #[cfg(all(feature = "pwm", feature = "watchdog"))]
+        if SHUTDOWNS.load(Relaxed) > 1 {
+            super::fail(38);
+        }
         match reg {
             R::Gate => GATE.store(v, Relaxed),
             R::Reset if v == 0x20_0001 => {}
@@ -98,7 +109,7 @@ impl Registers for Bus {
             | R::SetReset(_)
             | R::Direction(_)
             | R::Pull(_) => extra::write(reg.address(), v),
-            R::Alt(_) if fault() == 4 => {}
+            R::Alt(_) if fault() == 4 || (fault() == 23 && v & 0x300 == 0x100) => {}
             R::Alt(_) => ALT.store(v, Relaxed),
             R::Line => LINE.store(v, Relaxed),
             R::UartData if LINE.load(Relaxed) == 0x80 => DIV.store(v, Relaxed),
@@ -123,6 +134,9 @@ impl Registers for Bus {
     }
 }
 
+#[cfg(all(feature = "pwm", feature = "watchdog"))]
+#[unsafe(no_mangle)]
+pub(super) static SHUTDOWNS: AtomicU32 = AtomicU32::new(0);
 pub(super) fn before_wait() {
     if fault() == 10 {
         // SAFETY: stop the simulator tick to exercise the independent IRQ guard.
@@ -191,6 +205,10 @@ pub(super) fn exit(code: u32) -> ! {
     } else {
         code
     };
+    #[cfg(all(feature = "pwm", feature = "watchdog"))]
+    if (11..=34).contains(&fault()) {
+        extra::report();
+    }
     let mut message = *b"REF 00\n\0";
     message[4] += (code / 10) as u8;
     message[5] += (code % 10) as u8;

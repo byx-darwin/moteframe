@@ -337,7 +337,7 @@ def reference_routes(source, chip):
 
 
 def check_ir(ir, ports):
-    for feature, marker in (("pwm", "3pwm5start"), ("watchdog", "8watchdog5start")):
+    for feature, marker in (("pwm", "3pwm5start"), ("watchdog", "8watchdog13start_tracked")):
         if (marker in ir) != (feature in ports):
             raise ValueError(f"unexpected optimized reference path: {feature}")
 

@@ -33,9 +33,9 @@ pub fn start(io: &mut impl Registers, c: Clocks, hz: u32, duty: u16) -> Result<(
     }
     update(io, R::Alt(Port::A), 3 << 8, 2 << 8)?;
     // Periodic mode, masked interrupt, PWM enabled.
-    io.write(CONTROL, 15);
+    io.write_output(CONTROL, 15);
     if io.read(CONTROL) & 63 != 15 {
-        io.write(CONTROL, 0);
+        io.write_output(CONTROL, 0);
         return Err(Error::Readback);
     }
     Ok(())
@@ -44,8 +44,18 @@ pub fn start(io: &mut impl Registers, c: Clocks, hz: u32, duty: u16) -> Result<(
 /// # Errors
 /// Returns a readback error if the timer cannot be stopped.
 pub fn stop(io: &mut impl Registers) -> Result<(), Error> {
-    io.write(CONTROL, 0);
-    if io.read(CONTROL) & 1 != 0 {
+    if io.read(R::Gate) & (1 << 21) == 0 {
+        return Err(Error::Readback);
+    }
+    io.write_output(CONTROL, 0);
+    check_stopped(io)
+}
+
+/// Verify an earlier stop attempt without repeating an uncertain write.
+/// # Errors
+/// The channel still reports enabled.
+pub fn check_stopped(io: &mut impl Registers) -> Result<(), Error> {
+    if io.read(R::Gate) & (1 << 21) == 0 || io.read(CONTROL) & 1 != 0 {
         return Err(Error::Readback);
     }
     Ok(())

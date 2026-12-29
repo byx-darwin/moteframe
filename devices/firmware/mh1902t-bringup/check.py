@@ -214,6 +214,31 @@ def reference_layout(data, replay):
     return vector
 
 
+def rollback_line(fault, code, symbols):
+    """Exact post-fault register ledger, independent of firmware readback faults."""
+    cleanup = {12: 0x0202, 16: 0x1000, 19: 0x1000, 20: 0x0808, 21: 0x0808,
+               22: 0x1000, 23: 0x2020, 24: 0x0202, 25: 0x0101, 26: 0x0404,
+               29: 0x0202, 30: 0x80040000, 31: 0x0202, 32: 0x0202, 33: 0x0808,
+               34: 0x80020000}
+    wdt = fault in (14, 16, 19, 20, 21, 22, 23, 24, 30)
+    pwm = wdt or fault in (13, 27, 33)
+    adc = pwm or fault in (15, 26)
+    spi = adc or fault in (12, 18, 28, 29, 31, 34)
+    words = (
+        code, cleanup.get(fault, 0),
+        int(fault == 25), int(fault in (24, 30, 31, 32)), 8 if spi and "SPI_SAMPLE" in symbols else 0,
+        0x5e if fault == 26 else 0x11e if adc and "ADC_SAMPLE" in symbols else 0,
+        15 if fault in (20, 21, 30, 33) else 0,
+        int(pwm) + int((wdt and fault != 30) or fault in (27, 33)),
+        2 if fault == 21 else 1,
+        0xffff_fef0 if fault in (23, 30) else 0xffff_fdf0 if pwm else 0xffff_fff0,
+        16 if pwm and fault != 30 else 0, 0, int(fault in (16, 19)),
+        72_000_000 if wdt and fault != 22 else 0, int(fault == 16),
+        3, 3 if fault == 16 else 0,
+    )
+    return "".join(f"{value:08x}" for value in words)
+
+
 def run_replay(data, expected, fault=0):
     """MPS2 maps 16 KiB at 0x01000000. Bootstrap from two vector words at zero."""
     vector = reference_layout(data, True)
@@ -235,8 +260,12 @@ def run_replay(data, expected, fault=0):
         # Seed a BSS word before Reset. A skipped clear must be detectable.
         result = simulate(image, "-device", f"loader,file={boot},addr=0,force-raw=on",
                           "-device", f"loader,addr={symbols['TIMER_EVENTS'][0]},data=1,data-len=4")
-        require(result == (int(expected != 0), [f"REF {expected:02}"]),
-                f"Replay case {fault}: expected {expected}, got {result}")
+        lines = [f"REF {expected:02}"]
+        if 11 <= fault <= 34:
+            require("SHUTDOWNS" in symbols, "Missing rollback observations")
+            lines.insert(0, rollback_line(fault, expected, symbols))
+        require(result == (int(expected != 0), lines),
+                f"Replay case {fault}: expected {lines}, got {result}")
 
 
 def run_reference(freertos, options=()):

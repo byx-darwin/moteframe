@@ -28,6 +28,23 @@ use replay::Bus;
 struct Bus;
 #[cfg(not(feature = "sdk-replay"))]
 impl Registers for Bus {
+    #[cfg(any(feature = "spi", feature = "pwm"))]
+    #[inline(always)]
+    fn write_output(&mut self, register: Register, value: u32) {
+        optional::switching(value);
+        self.write(register, value);
+    }
+
+    #[cfg_attr(
+        any(
+            feature = "i2c",
+            feature = "spi",
+            feature = "pwm",
+            feature = "watchdog",
+            feature = "adc"
+        ),
+        inline(always)
+    )]
     fn read(&mut self, r: Register) -> u32 {
         // SAFETY: the closed register set specifies each alignment and width.
         unsafe {
@@ -38,6 +55,16 @@ impl Registers for Bus {
             }
         }
     }
+    #[cfg_attr(
+        any(
+            feature = "i2c",
+            feature = "spi",
+            feature = "pwm",
+            feature = "watchdog",
+            feature = "adc"
+        ),
+        inline(always)
+    )]
     fn write(&mut self, r: Register, v: u32) {
         // SAFETY: startup or the sole task owns these aligned registers.
         unsafe {
@@ -51,7 +78,7 @@ impl Registers for Bus {
 }
 
 // SAFETY: reference.x binds the initial MSP, 49 vectors and RAM initialization.
-global_asm!(include_str!("reference.s"));
+global_asm!(include_str!("reference.s"), optional = const cfg!(any(feature = "i2c",feature = "spi",feature = "pwm",feature = "watchdog",feature = "adc")) as u32);
 #[unsafe(no_mangle)]
 static INITIALIZED: AtomicU32 = AtomicU32::new(0x1902_0001);
 #[unsafe(no_mangle)]
@@ -68,11 +95,49 @@ fn fail(code: u32) -> ! {
     unsafe {
         asm!("cpsid i", options(nostack));
     }
+    // PRIMASK cannot block NMI or HardFault. Never restart an interrupted
+    // cleanup or overwrite the first failure with the second one.
+    #[cfg(any(
+        feature = "i2c",
+        feature = "spi",
+        feature = "pwm",
+        feature = "watchdog",
+        feature = "adc"
+    ))]
+    if let Err(first) = DIAGNOSTIC.compare_exchange(0, code, Relaxed, Relaxed) {
+        optional::interrupted();
+        terminal(first);
+    }
+    #[cfg(not(any(
+        feature = "i2c",
+        feature = "spi",
+        feature = "pwm",
+        feature = "watchdog",
+        feature = "adc"
+    )))]
+    DIAGNOSTIC.store(code, Relaxed);
     #[cfg(any(feature = "logging", feature = "diagnostics"))]
     moteframe_services::BOOT.fail(code);
-    DIAGNOSTIC.store(code, Relaxed);
+    #[cfg(any(
+        feature = "i2c",
+        feature = "spi",
+        feature = "pwm",
+        feature = "watchdog",
+        feature = "adc"
+    ))]
+    {
+        optional::shutdown();
+        #[cfg(feature = "sdk-replay")]
+        if replay::fault() == 21 {
+            optional::shutdown();
+        }
+    }
+    terminal(code)
+}
+
+fn terminal(_code: u32) -> ! {
     #[cfg(feature = "sdk-replay")]
-    replay::exit(code);
+    replay::exit(_code);
     #[cfg(not(feature = "sdk-replay"))]
     loop {
         // SAFETY: terminal path, never resumes peripheral operations.

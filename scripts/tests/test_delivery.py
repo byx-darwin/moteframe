@@ -158,7 +158,9 @@ class Delivery(unittest.TestCase):
 
     def test_changed_reference_pins_and_omitted_path(self):
         from scripts import profile_budget as budget
-        for ir, flags in [("", ["pwm"]), ("3pwm5start", []), ("3pwm5start", ["pwm", "watchdog"])]:
+        budget.check_ir("8watchdog13start_tracked", ["watchdog"])
+        for ir, flags in [("8watchdog5start", ["watchdog"]), ("8watchdog13start_tracked", []),
+                          ("", ["pwm"]), ("3pwm5start", []), ("3pwm5start", ["pwm", "watchdog"])]:
             with self.assertRaises(ValueError):
                 budget.check_ir(ir, flags)
         source = (cases.ROOT / "devices/firmware/mh1902t-bringup/src/optional.rs").read_text()

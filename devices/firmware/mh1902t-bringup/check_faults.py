@@ -54,15 +54,41 @@ class ModelFaults(unittest.TestCase):
         return self.tmp / "target" / check.TARGET / "release" / name
 
     def test_optional_faults(self):
+        # Each row checks the first failure and the independent APB ledger.
+        # 11..18 include early STOP, TXERR and a late WDT mode change.
+        # 19..21: WDT uncertain, stuck PWM and duplicate cleanup.
+        base = [(11, 31), (12, 32), (13, 33), (14, 34), (15, 35), (16, 36),
+                (17, 31), (18, 32), (19, 34), (20, 34), (21, 34)]
+        # 22..30: foreign WDT, stuck PA4, SPI/I2C/ADC cleanup, PWM enable,
+        # SPI init, physical CS held low and a nested fault during PWM rollback.
+        # 31..34: stuck initial disable, interrupted SPI/PWM stop, nested SPI cleanup.
+        extra = [(22, 34), (23, 34), (24, 34), (25, 31), (26, 35), (27, 33),
+                 (28, 32), (29, 32), (30, 34), (31, 32), (32, 7), (33, 7), (34, 32)]
+        minimal = [(14, 34), (16, 36), (19, 34), (20, 34), (21, 34),
+                   (22, 34), (23, 34), (27, 33), (33, 7)]
         for rtos in (False, True):
-            data = self.build(rtos, profile=",".join(("sdk-replay", *check.OPTIONS))).read_bytes()
-            check.run_replay(data, 0)
-            # Address NACK, SPI busy, PWM mismatch, WDT reload, ADC timeout, late WDT mode change.
-            # Also reject early STOP or read-clear TXERR even when the FIFO reports ready.
-            for fault, code in [(11, 31), (12, 32), (13, 33), (14, 34), (15, 35), (16, 36),
-                                (17, 31), (18, 32)]:
-                with self.subTest(freertos=rtos, fault=fault):
-                    check.run_replay(data, code, fault)
+            for features, cases in [(check.OPTIONS, base + extra),
+                                    (("pwm", "watchdog"), minimal),
+                                    ((*check.OPTIONS, *check.SERVICES), base)]:
+                image = self.build(rtos, profile=",".join(("sdk-replay", *features)))
+                data = image.read_bytes()
+                self.assertIn("SHUTDOWNS", check.tables(data)[2])
+                for fault, code in [(0, 0), *cases]:
+                    with self.subTest(freertos=rtos, features=features, fault=fault):
+                        check.run_replay(data, code, fault)
+
+        # Poison previous-boot state, then assert it is gone before VTOR.
+        # BSS initialization later in Reset must not hide an unsafe window.
+        names = ("OPTIONAL_STAGE", "DIAGNOSTIC", "CLEANUP")
+        seed = "".join(f"    ldr r0, ={name}\n    str r1, [r0]\n" for name in names)
+        guard = "".join(f"    ldr r0, ={name}\n    ldr r1, [r0]\n"
+                        "    cmp r1, #0\n    bne Unexpected\n" for name in names)
+        self.change("src/reference.s", "    msr msp, r0", "    msr msp, r0\n    movs r1, #5\n" + seed)
+        self.change("src/reference.s", "    ldr r0, =0xe000ed08", guard + "    ldr r0, =0xe000ed08")
+        for rtos in (False, True):
+            with self.subTest(freertos=rtos, stale_owner=True):
+                data = self.build(rtos, profile="sdk-replay,pwm,watchdog").read_bytes()
+                check.run_replay(data, 0)
 
     def test_reference_faults(self):
         for rtos in (False, True):
