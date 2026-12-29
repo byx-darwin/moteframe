@@ -255,8 +255,9 @@ class Delivery(unittest.TestCase):
             cmd = f'{prefix}_AB_TEST_IMAGES="${var}" python3 -B ../../../scripts/guide_cases.py --ota {group}'
             self.assertEqual(steps.count(cmd), 1)
             if group != "manifest":
+                budget_var = "budget" if group == "signed" else var
                 cmd = (f'"$RUNNER_TEMP/fr80-model/bin/python" -B ../../../scripts/profile_budget.py {group} '
-                       f'"${var}" >> "$GITHUB_STEP_SUMMARY"')
+                       f'"${budget_var}" >> "$GITHUB_STEP_SUMMARY"')
                 self.assertEqual(steps.count(cmd), 1)
             with patch.object(cases, "run_case") as run:
                 cases.ota(group)

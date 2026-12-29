@@ -18,18 +18,32 @@ PREFIX = "MoteFrame producer v1 "
 STEPS = {"signed": "signed", "dp": "psram", "digest": "digest", "mh": "summaries", "services": "summaries"}
 TOOLS = ("rustc", "cargo", "clang", "rust-lld")
 
+# Public-only SEC1 point for FR8029D size measurement. No signing key is retained.
+SIGNED_KEY = bytes.fromhex(
+    "040035d7961f090ba82657396f4ab7cb6249ea8af1eb1305d4bce79283be38b5dc"
+    "2967fa0b8ea21eae6dd33fdb9d456c800f01cc452e44baed6953add811beba00")
+SIGNED_DEVICE = bytes.fromhex("0123456789abcdef")
+SIGNED_CLASS = b"FR8029D EVB test"
+SIGNED_SEQUENCE = 2
+
+
+def signed_inputs():
+    return dict(public_sha256=sha256(SIGNED_KEY).hexdigest(), device_id=SIGNED_DEVICE.hex(),
+                release_class=SIGNED_CLASS.hex(), sequence=SIGNED_SEQUENCE)
+
 
 # Pin build directories and commands, including environment transitions after
 # the capture. The DP matrix is also checked structurally by assurance.py.
+LEGACY_SIGNED_STEP = "b73a067e1943f27a987d5b0cb5997d5bca2fd25536aa028c4608422056717e42"
 BUILD_STEPS = {
-    "signed": "b73a067e1943f27a987d5b0cb5997d5bca2fd25536aa028c4608422056717e42",
+    "signed": "8484e6c7b03130bdcd6025d00f60900b3368482775ac7ff92b7be8f3a6a54cde",
     "summaries": "16c77db2cd6a3450a0c4640a3280e3f11b617e3b4d4bf8e2446b6bca14303d54",
     "psram": "983b499c8a11f4728a37fe05b82614e5a8d26e1d5de1a0c03e57d81d46405d75",
     "digest": "9a91e9ac463c95912bd00c8cf3a33da3980246f56cce4c39a3e7acdde7da55c5",
 }
 
 
-def verify_steps(source):
+def verify_steps(source, *, allow_legacy=False):
     observed = {}
     for block in re.split(r"(?m)^      - ", source):
         for key in re.findall(r"(?m)^        id: (.+)$", block):
@@ -37,8 +51,11 @@ def verify_steps(source):
                 if key in observed:
                     raise ValueError("repeated build capture")
                 observed[key] = sha256(block.rstrip().encode()).hexdigest()
+    if allow_legacy and observed == dict(BUILD_STEPS, signed=LEGACY_SIGNED_STEP):
+        return False
     if observed != BUILD_STEPS:
         raise ValueError("build environment or command sequence changed")
+    return True
 
 
 def invocation(step):
@@ -52,11 +69,20 @@ def versions(data):
         raise ValueError("invalid tool versions")
 
 
-def producer(info):
-    if (not isinstance(info, dict) or info.keys() != {"host", "tools"}
+def producer(info, *, signed=False):
+    fields = {"host", "tools", "signed_inputs"} if signed else {"host", "tools"}
+    if (not isinstance(info, dict) or info.keys() != fields
             or not re.fullmatch(r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_.]+){2,5}", info["host"])):
         raise ValueError("invalid build environment")
     versions(info["tools"])
+    if signed:
+        values = info["signed_inputs"]
+        if (not isinstance(values, dict) or values.keys() != signed_inputs().keys()
+                or not re.fullmatch("[0-9a-f]{64}", values["public_sha256"])
+                or not re.fullmatch("[0-9a-f]{16}", values["device_id"])
+                or not re.fullmatch("[0-9a-f]{32}", values["release_class"])
+                or type(values["sequence"]) is not int or not 1 <= values["sequence"] <= 0xffffffff):
+            raise ValueError("invalid signed budget inputs")
     return info
 
 
@@ -73,7 +99,13 @@ def capture(step):
     run = [os.environ[k] for k in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")]
     if not re.fullmatch("[0-9a-f]{40}", run[0]) or any(not re.fullmatch("[1-9][0-9]*", x) for x in run[1:]):
         raise ValueError("invalid build identity")
-    info = producer(dict(host=host, tools=toolchain(cwd=cwd)))
+    info = dict(host=host, tools=toolchain(cwd=cwd))
+    if step == "signed":
+        if (os.environ.get("FR29_OTA_DEVICE_ID") != SIGNED_DEVICE.hex()
+                or os.environ.get("FR29_RELEASE_CLASS") != SIGNED_CLASS.hex()):
+            raise ValueError("wrong signed budget environment")
+        info["signed_inputs"] = signed_inputs()
+    producer(info, signed=step == "signed")
     print(PREFIX+json.dumps(dict(context=run, step=step, producer=info), sort_keys=True), flush=True)
 
 
@@ -89,7 +121,7 @@ def differences(tools):
 
 
 def ledger(data, identities):
-    """Accept the private five-group ledger or complete v2/v3 report exports."""
+    """Accept the private five-group ledger or complete v2/v3/v4 report exports."""
     keys = acceptance.MATRIX.keys()
     if not isinstance(data, dict):
         raise ValueError("expected an ELF ledger")
@@ -98,19 +130,19 @@ def ledger(data, identities):
     else:
         schema = data["schema"]
         fields = {"schema", "run", "attempt", "revision", "tools", "tool_differences", "groups"}
-        if schema == 3:
+        if schema in (3, 4):
             fields.add("producers")
-        if (type(schema) is not int or schema not in (2, 3) or data.keys() != fields
+        if (type(schema) is not int or schema not in (2, 3, 4) or data.keys() != fields
                 or not re.fullmatch("[0-9a-f]{40}", data["revision"])
                 or any(type(data[k]) is not int or data[k] < 1 for k in ("run", "attempt"))):
             raise ValueError("invalid archive identity")
         groups, tools, builds = data["groups"], data["tools"], data.get("producers", {})
-        if tools.keys() != keys or schema == 3 and builds.keys() != keys:
+        if tools.keys() != keys or schema >= 3 and builds.keys() != keys:
             raise ValueError("missing group environment")
         for entry in tools.values():
             versions(entry)
-        for entry in builds.values():
-            producer(entry)
+        for group, entry in builds.items():
+            producer(entry, signed=schema == 4 and group == "signed")
         if (differences(tools) != data["tool_differences"] or tools["mh"] != tools["services"]
                 or builds.get("mh") != builds.get("services")):
             raise ValueError("inconsistent environment ledger")
@@ -133,16 +165,28 @@ def compare(before, after):
     right, tools, builds = ledger(after, identities)
     # A rerun gets a new attempt. Two exports of one attempt must agree
     # for every configuration even if their row order differs.
-    if "run" in before and before["run"] == after.get("run"):
+    same_run = "run" in before and before["run"] == after.get("run")
+    same_attempt = same_run and before["attempt"] == after["attempt"]
+    if same_run:
         if before["revision"] != after["revision"]:
             raise ValueError("conflicting revisions for one workflow run")
-        if before["attempt"] == after["attempt"] and left != right:
+        if same_attempt and left != right:
             raise ValueError("conflicting images for one workflow attempt")
     reasons = []
     if not old_builds or not builds:
         reasons.append("unknown producer")
-    elif old_builds != builds:
-        reasons.append("different producers")
+    else:
+        old_inputs = old_builds["signed"].get("signed_inputs")
+        inputs = builds["signed"].get("signed_inputs")
+        if not old_inputs or not inputs:
+            reasons.append("unknown signed inputs")
+        elif old_inputs != inputs:
+            if same_attempt:
+                raise ValueError("conflicting signed inputs for one workflow attempt")
+            reasons.append("different signed inputs")
+        if any((old_builds[k]["host"], old_builds[k]["tools"]) != (v["host"], v["tools"])
+               for k, v in builds.items()):
+            reasons.append("different producers")
     if not tools or not old_tools:
         reasons.append("unknown checker")
     elif old_tools != tools:

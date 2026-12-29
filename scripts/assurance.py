@@ -537,12 +537,14 @@ JOBS = {
 }
 
 
-def commands(key, primary):
+def commands(key, primary, *, legacy_signed=False):
     if key in ("signed", "psram", "digest"):
         group, variable = {"signed": ("signed", "lab"), "psram": ("dp", "dp_images"),
                            "digest": ("digest", "images")}[key]
         env = "FR29DP" if group == "dp" else "FR29"
         ota = f'{env}_AB_TEST_IMAGES="${variable}" python3 -B ../../../scripts/guide_cases.py --ota '
+        if group == "signed" and not legacy_signed:
+            variable = "budget"
         budget = (f'"$RUNNER_TEMP/fr80-model/bin/python" -B ../../../scripts/profile_budget.py {group} '
                   f'"${variable}" >> "$GITHUB_STEP_SUMMARY"')
         return [ota + group, budget] + ([ota + "manifest"] if group == "digest" else [])
@@ -735,7 +737,7 @@ def workflow(source):
                     raise ValueError("missing DP test evidence")
                 last = -1
                 copies = {
-                    "signed": 'if [ "$generation" = 2 ]; then cp "$elf" "$artifact.elf"; fi',
+                    "signed": 'cp "$elf" "$1.elf"',
                     "psram": 'if [ "$sequence" = 17 ]; then cp "$dp_elf" "$dp_stem.elf"; fi',
                     "digest": 'cp "$elf" "$images/$runtime-$slot-$role.elf"',
                 }

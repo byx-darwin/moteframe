@@ -201,7 +201,16 @@ def rust_commands(block):
     return result
 
 
-def device_windows(lines, receipt):
+def signed_environment(workflow):
+    # Only the reviewed fixed-key step binds these fields. build_records also
+    # checks the complete step hash and requires the matching producer record.
+    if 'scripts/profile_budget.py signed "$budget"' not in workflow:
+        return {}
+    inputs = budget_compare.signed_inputs()
+    return {"FR29_OTA_DEVICE_ID": inputs["device_id"], "FR29_RELEASE_CLASS": inputs["release_class"]}
+
+
+def device_windows(lines, receipt, workflow):
     """Bind command headers to the checked workflow even for same-second steps."""
     if __package__:
         from .assurance import commands
@@ -210,6 +219,8 @@ def device_windows(lines, receipt):
     starts = {"signed": "umask 077", "summaries": 'model="$RUNNER_TEMP/fr80-model/bin/python"',
               "psram": "set -eo pipefail", "digest": "target=thumbv8m.main-none-eabi"}
     source = (acceptance.ROOT/".github/workflows/check.yml").read_text()
+    # Match the recorded step at the run's revision, never the directory named by the log.
+    legacy_signed = not signed_environment(workflow)
     tests = {}
     for command in rust_commands(source.splitlines()):
         case = command.split()[-1]
@@ -240,7 +251,7 @@ def device_windows(lines, receipt):
                 continue
             key, = matches
         if key in starts:
-            expected = commands(key, "")
+            expected = commands(key, "", legacy_signed=legacy_signed)
             if [line for line in block if line in expected or "scripts/guide_cases.py --ota " in line] != expected:
                 raise ValueError("wrong budget command")
         elif any("scripts/guide_cases.py --ota " in line for line in block):
@@ -384,7 +395,7 @@ def device_runs(workflow):
     return result
 
 
-def check_header(lines, start, commands):
+def check_header(lines, start, commands, expected_env=None):
     """Compare the actual script, including indentation, before runner metadata."""
     end = lines.index("##[endgroup]", start+1)
     actual = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines[start+1:end]]
@@ -403,6 +414,8 @@ def check_header(lines, start, commands):
             raise ValueError("invalid or repeated device environment field")
         name = field[1]
         seen.add(name)
+        if expected_env and name in expected_env and line != f"  {name}: {expected_env[name]}":
+            raise ValueError("signed build metadata conflicts with the fixed inputs")
         if name in {"RUSTFLAGS", "RUSTUP_TOOLCHAIN", "RUSTC", "RUSTC_WRAPPER",
                     "RUSTC_WORKSPACE_WRAPPER", "CARGO_ENCODED_RUSTFLAGS", "FREERTOS_CLANG"} or (
                 name.startswith(("CARGO_BUILD_", "CARGO_TARGET_", "CARGO_PROFILE_"))
@@ -445,7 +458,7 @@ def device_suites(output, doc, labels, windows, workflow):
         raise ValueError("out-of-order device steps")
     runs = device_runs(workflow)
     for key, start in positions.items():
-        check_header(lines, start, runs[key])
+        check_header(lines, start, runs[key], signed_environment(workflow) if key == "signed" else None)
     return f"{len(DEVICE_GROUPS)} device groups, {len(profiles)} profiles, {len(PROFILE_TESTS)} profile test commands · {guides}"
 
 
@@ -482,6 +495,9 @@ def rust_details(output, doc, labels, windows):
             last[name] = index
     for key in ("signed", "digest"):
         starts[key] = windows[key][1]+1
+    # A failed link or repeat check invalidates the signed step even if other
+    # streams still contain two passing OTA cases and all eight measurements.
+    evidence.reject_failures("\n".join(lines[starts["signed"]:windows["signed"][2]]))
     for key, begin in starts.items():
         if any(line.lstrip().startswith(("running ", "test ")) for line in lines[begin:windows[key][2]]):
             raise ValueError("unexpected trailing Rust test output")
@@ -527,7 +543,7 @@ def build_records(lines, windows, context, workflow):
         if markers or headers:
             raise ValueError("unexpected producer on a legacy workflow")
         return {}
-    budget_compare.verify_steps(workflow)
+    fixed_signed = budget_compare.verify_steps(workflow, allow_legacy=True)
     captures = {}
     for step in sorted(set(BUDGET_STEPS.values()), key=lambda k: windows[k][0]):
         start, end, stop = windows[step]
@@ -543,7 +559,10 @@ def build_records(lines, windows, context, workflow):
         if (not isinstance(record, dict) or record.keys() != {"step", "producer", "context"} or record["context"] != context
                 or record["step"] != step):
             raise ValueError("wrong build identity")
-        captures[step] = budget_compare.producer(record["producer"])
+        signed = fixed_signed and step == "signed"
+        captures[step] = budget_compare.producer(record["producer"], signed=signed)
+        if signed and captures[step]["signed_inputs"] != budget_compare.signed_inputs():
+            raise ValueError("wrong signed budget inputs")
     if len(captures) != len(headers) or len(headers) != len(markers):
         raise ValueError("extra build capture")
     return {group: captures[key] for group, key in BUDGET_STEPS.items()}
@@ -583,7 +602,7 @@ def budget_details(output, doc, labels, windows, workflow):
     result = dict(schema=2, revision=context[0], run=doc["run_id"], attempt=doc["run_attempt"],
                   tools=versions, tool_differences=budget_compare.differences(versions), groups=groups)
     if producers:
-        result.update(schema=3, producers=producers)
+        result.update(schema=4 if "signed_inputs" in producers["signed"] else 3, producers=producers)
     return result
 
 
@@ -611,10 +630,10 @@ def details(folder, doc, name=None, command=None, *, swift=(), python=None, labe
             note += f" · Python {counts['passed']} passed ({counts['required']} required), 0 deferred"
         if key == "mh1902t":
             stage = "device Rust/OTA"
-            windows = device_windows(output[1], output[2])
+            workflow = workflow_at(doc["head_sha"])
+            windows = device_windows(output[1], output[2], workflow)
             note += " · " + rust_details(output, doc, labels, windows)
             stage = "device suites"
-            workflow = workflow_at(doc["head_sha"])
             note += " · " + device_suites(output, doc, labels, windows, workflow)
             stage = "device ELF budgets"
             archive = budget_details(output, doc, labels, windows, workflow)

@@ -1228,6 +1228,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     def test_elf_copies_required_for_both_slots(self):
         from scripts.assurance import workflow
         text = (ROOT / ".github/workflows/check.yml").read_text()
-        for marker in ('$artifact.elf', '$dp_stem.elf', '$images/$runtime-$slot-$role.elf'):
-            with self.assertRaisesRegex(ValueError, "retention"):
-                workflow(text.replace(marker, "missing"))
+        for marker in ('$1.elf', '$dp_stem.elf', '$images/$runtime-$slot-$role.elf'):
+            with self.subTest(marker=marker):
+                self.assertEqual(text.count(marker), 1)
+                with self.assertRaisesRegex(ValueError, "retention"):
+                    workflow(text.replace(marker, "missing"))

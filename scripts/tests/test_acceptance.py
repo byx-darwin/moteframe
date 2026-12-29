@@ -28,6 +28,74 @@ class ApprovalTests(unittest.TestCase):
 
 
 class MatrixTests(unittest.TestCase):
+    def test_signed_budget_requires_an_independent_matching_pair(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            first = Path(tmp) / "bare-a-peripheral.elf"
+            second = first.parent / "repeat" / first.name
+            second.parent.mkdir()
+            for path in (first, second):
+                path.write_bytes(b"first ELF")
+                path.with_suffix(".bin").write_bytes(b"first payload")
+            profiles.check_repeat(first, first.read_bytes())
+            for original, repeat in ((first, second), (first.with_suffix(".bin"), second.with_suffix(".bin"))):
+                data = original.read_bytes()
+                for changed in (data[:-1], data[:-1]+b"!"):
+                    repeat.write_bytes(changed)
+                    with self.assertRaisesRegex(ValueError, "repeat"):
+                        profiles.check_repeat(first, first.read_bytes())
+                repeat.unlink()
+                with self.assertRaisesRegex(ValueError, "repeat"):
+                    profiles.check_repeat(first, first.read_bytes())
+                repeat.hardlink_to(original)
+                with self.assertRaisesRegex(ValueError, "repeat"):
+                    profiles.check_repeat(first, first.read_bytes())
+                repeat.unlink()
+                repeat.write_bytes(data)
+            second.write_bytes(b"other ELF")
+            with patch.object(profiles, "radio_graph", return_value=()), \
+                    patch.object(profiles, "radio_elf", return_value=()), \
+                    patch.object(profiles, "reject_false_header"), \
+                    patch.object(profiles, "report", side_effect=AssertionError("reported a conflicting pair")):
+                with self.assertRaisesRegex(ValueError, "repeat"):
+                    profiles.radio("signed", first.parent)
+
+    def test_signed_budget_rejects_random_replay_key(self):
+        import struct
+        values = {"__gatt_release_sequence": 2}
+        for i, word in enumerate(struct.unpack("<4I", b"FR8029D EVB test")):
+            values[f"__gatt_release_class_{i}"] = word
+        key = profiles.reference.SIGNED_KEY
+        # Maintenance bytes from the bare-metal peripheral slot A reference build.
+        payload = key + bytes.fromhex("c80ee745eace")
+        profiles.check_release(values, payload, False, False, False, "a")
+        for changed in (b"\x04" + bytes(64), payload+key, payload[1:]):
+            with self.assertRaisesRegex(ValueError, "budget public key"):
+                profiles.check_release(values, changed, False, False, False, "a")
+        for rtos, dual, slot in ((True, False, "a"), (False, True, "a"), (False, False, "b")):
+            with self.assertRaisesRegex(ValueError, "maintenance address"):
+                profiles.check_release(values, payload, False, rtos, dual, slot)
+        with self.assertRaisesRegex(ValueError, "release class"):
+            profiles.check_release(dict(values, __gatt_release_class_0=0), payload, False, False, False, "a")
+
+    def test_signed_fixture_exports_only_the_reviewed_public_point(self):
+        import hashlib
+        import sys
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, "argv", ["profile_budget.py", "signed-key", tmp]):
+            profiles.main()
+            public = Path(tmp)/"public.sec1"
+            self.assertEqual(list(Path(tmp).iterdir()), [public])
+            point = public.read_bytes()
+            self.assertEqual((len(point), point[0]), (65, 4))
+            self.assertEqual(hashlib.sha256(point).hexdigest(),
+                             "d0ea3e8f348efd269a3ecc0f6637f443148c0448088ed19aea3c2980f59ba3b0")
+            with self.assertRaises(FileExistsError):
+                profiles.main()
+            self.assertEqual(public.read_bytes(), point)
+
     def test_missing_digest_case_blocks_before_measurement(self):
         with patch.dict(profiles.D):
             del profiles.D["ota-dle"]

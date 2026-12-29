@@ -20,6 +20,7 @@ else:
     from scripts.acceptance import verify_group, budget_row, emit_budgets, check_profile, D, D_B, DP, DP_B, MH
     from scripts.delivery import check_image_target, linked_bytes, startup
 from scripts.arm_image import check_elf
+from scripts import budget_compare as reference
 from devices.scripts.firmware_budget import check_ram_sections, layout, measure, toolchain, tool_summary
 
 # Reference PinPlan and resource IDs, never product wiring.
@@ -97,16 +98,20 @@ def radio_graph(profile, rtos, dp, slot):
     return flags
 
 
-def check_identity(payload, opposite, profile, rtos, slot):
-    # Same public CI fixture and maintenance-address layout as build/ota_identity.rs.
-    domain = b"FR29 layout-v2 maintenance address" + bytes.fromhex("0123456789abcdef")
-    pin = struct.pack("<II", len(opposite), zlib.crc32(opposite)) + hashlib.sha256(opposite).digest()
-    flags = bytes([slot == "b", rtos, profile == "ota-dle", profile in ("peripheral", "dual")])
+def maintenance_address(device, pin, flags):
+    # Mirror build/ota_identity.rs with the expected CI inputs.
+    domain = b"FR29 layout-v2 maintenance address" + device
     address = bytearray(hashlib.sha256(domain + pin + flags).digest()[:6])
     address[5] |= 0xc0
     if address in (bytes(5) + b"\xc0", b"\xff"*6):
         address[0] ^= 1
-    if pin not in payload or address not in payload:
+    return bytes(address)
+
+
+def check_identity(payload, opposite, profile, rtos, slot):
+    pin = struct.pack("<II", len(opposite), zlib.crc32(opposite)) + hashlib.sha256(opposite).digest()
+    flags = bytes([slot == "b", rtos, profile == "ota-dle", profile in ("peripheral", "dual")])
+    if pin not in payload or maintenance_address(bytes.fromhex("0123456789abcdef"), pin, flags) not in payload:
         raise ValueError("wrong pinned image or maintenance identity")
 
 
@@ -128,8 +133,29 @@ def check_release(values, payload, dp, rtos, dual, slot):
                                1 if slot == "a" else 2, 17, b"MoteFR8029DP-EV1")
         if payload[offset:offset+len(expected)] != expected:
             raise ValueError("expected DP candidate identity and sequence 17")
-    elif values.get("__gatt_release_sequence") != 2:
+        return
+    if values.get("__gatt_release_sequence") != reference.SIGNED_SEQUENCE:
         raise ValueError("expected signed candidate sequence 2")
+    if any(values.get(f"__gatt_release_class_{i}") != word
+           for i, word in enumerate(struct.unpack("<4I", reference.SIGNED_CLASS))):
+        raise ValueError("wrong signed budget release class")
+    if payload.count(reference.SIGNED_KEY) != 1:
+        raise ValueError("wrong signed budget public key")
+    domain = (b"FR29 signed release" + reference.SIGNED_CLASS
+              + struct.pack("<IB", reference.SIGNED_SEQUENCE, dual) + reference.SIGNED_KEY)
+    pin = hashlib.sha256(domain).digest() + bytes(8)
+    flags = bytes([slot == "b", rtos, True, False])
+    if maintenance_address(reference.SIGNED_DEVICE, pin, flags) not in payload:
+        raise ValueError("wrong signed budget maintenance address")
+
+
+def check_repeat(path, blob):
+    # Both links straddle the randomized signer. Include non-loadable ELF sections.
+    for original, data in ((path, blob), (path.with_suffix(".bin"), path.with_suffix(".bin").read_bytes())):
+        other = original.parent / "repeat" / original.name
+        if (not other.is_file() or other.is_symlink() or original.samefile(other)
+                or other.read_bytes() != data):
+            raise ValueError(f"missing, aliased or different signed repeat: {original.name}")
 
 
 def radio_elf(path, blob, profile, rtos, dp, slot):
@@ -295,6 +321,8 @@ def radio(group, folder):
                         f"{runtime}-{slot}-{profile.removeprefix('signed-')}")
                 path = folder / (stem + ".elf")
                 blob = path.read_bytes()
+                if group == "signed":
+                    check_repeat(path, blob)
                 sizes = radio_elf(path, blob, profile, rtos, dp, slot)
                 if not seen:
                     reject_false_header(blob, lambda data: radio_elf(path, data, profile, rtos, dp, slot))
@@ -416,11 +444,15 @@ def peripherals(work):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("group", choices=("signed", "digest", "dp", "mh"))
+    parser.add_argument("group", choices=("signed-key", "signed", "digest", "dp", "mh"))
     parser.add_argument("folder", nargs="?", type=Path)
     args = parser.parse_args()
     if (args.group == "mh") != (args.folder is None):
         parser.error("provide the matching image directory for radio groups only")
+    if args.group == "signed-key":
+        with (args.folder / "public.sec1").open("xb") as stream:
+            stream.write(reference.SIGNED_KEY)
+        return
     print("### Reference ELF budgets (bytes, stack reservations only)\n")
     tools = toolchain()
     print(tool_summary(tools), end="\n\n")
@@ -431,6 +463,9 @@ def main():
             rows = peripherals(Path(work))
     else:
         rows = radio(args.group, args.folder)
+    if args.group == "signed":
+        print(f"\nMatched {len(rows)} repeated ELF and payload pairs. "
+              f"Budget public key SHA-256: `{reference.signed_inputs()['public_sha256']}`")
     emit_budgets(args.group, rows, tools)
     if __package__:
         from .assurance import receipt

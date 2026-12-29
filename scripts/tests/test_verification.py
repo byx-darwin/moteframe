@@ -13,6 +13,19 @@ from scripts import acceptance_report as ar, assurance, ci_cases as cc, delivery
 
 
 class RustCases(unittest.TestCase):
+    def test_signed_budget_is_separate_from_random_replay(self):
+        text = (assurance.ROOT/".github/workflows/check.yml").read_text()
+        block = text.split("        id: signed\n", 1)[1].split("      - name:", 1)[0]
+        for command in ('link_budget "$budget/$stem"', 'link_budget "$budget/repeat/$stem"',
+                        'FR29_RELEASE_PUBLIC_KEY="$budget/public.sec1" FR29_RELEASE_SEQUENCE=2',
+                        'FR29_RELEASE_PUBLIC_KEY="$lab/public.sec1" FR29_RELEASE_SEQUENCE="$generation"',
+                        'openssl ecparam -name prime256v1 -genkey', 'openssl dgst -sha256 -sign "$lab/test.pem"',
+                        'FR29_AB_TEST_IMAGES="$lab"', 'scripts/profile_budget.py signed "$budget"'):
+            with self.subTest(command=command):
+                self.assertEqual(block.count(command), 1)
+                with self.assertRaises(ValueError):
+                    assurance.workflow(text.replace(block, block.replace(command, "echo missing", 1), 1))
+
     def test_hits(self):
         from scripts import ci_cases as cc
         log = ("running 2 tests\ntest b ... ok\ntest a ... ok\n"
@@ -309,10 +322,9 @@ def device_suite(key):
         yield key+" verified "+" ".join(device_profiles.EXPECTED[key])
 
 
-def device_commands():
+def device_commands(workflow, schema=4):
     from scripts import acceptance, ci_details, guide_cases
     direct = {}
-    workflow = (assurance.ROOT/".github/workflows/check.yml").read_text()
     runs = {}
     for step in workflow.split("  device-regression:\n")[1].split("  mac-probe-regression:\n")[0].split("      - name: "):
         if "        run: |\n" in step:
@@ -348,11 +360,17 @@ def device_commands():
         yield "shell: /usr/bin/bash -e {0}"
         yield "env:"
         yield "  GITHUB_ACTIONS: true"
+        if key == "signed":
+            yield "  FR29_OTA_DEVICE_ID: 0123456789abcdef"
+            yield "  FR29_RELEASE_CLASS: 46523830323944204556422074657374"
         yield "##[endgroup]"
-        if key in ci_details.BUDGET_STEPS.values():
+        if schema >= 3 and key in ci_details.BUDGET_STEPS.values():
             tools = dict.fromkeys(("rustc", "cargo", "clang", "rust-lld"), "1.0.0")
+            producer = dict(host="x86_64-unknown-linux-gnu", tools=tools)
+            if schema == 4 and key == "signed":
+                producer["signed_inputs"] = ci_details.budget_compare.signed_inputs()
             yield ci_details.budget_compare.PREFIX+json.dumps(dict(context=["a"*40, "21", "1"], step=key,
-                                                                 producer=dict(host="x86_64-unknown-linux-gnu", tools=tools)))
+                                                                 producer=producer))
         for case, _ in direct.get(key, []):
             deferred = cc.CASES[case][2]
             body = [f"running {1+len(deferred)} tests", f"test fixture_{case} ... ok",
@@ -376,6 +394,38 @@ def replay_image(opts, runtime):
 
 
 class Logs(unittest.TestCase):
+    def check_legacy_budgets(self, folder, revision, source, stamp, checked, expected):
+        from hashlib import sha256
+        from scripts import budget_compare as bc, ci_details as cd
+        # Use a short synthetic predecessor, independent of Git history and private logs.
+        def body(commands):
+            return "\n".join("          "+line for line in commands)
+        previous = ["umask 077", bc.invocation("signed"), *assurance.commands("signed", "", legacy_signed=True)]
+        legacy = checked.replace(body(cd.device_runs(checked)["signed"]), body(previous))
+        block, = [b for b in legacy.split("\n      - ") if "\n        id: signed\n" in b]
+        with self.assertRaises(ValueError):
+            bc.verify_steps(legacy, allow_legacy=True)
+        path = folder/"device-regression.log"
+        original = path.read_text()
+        receipts = original[original.index(stamp+" ##[group]Run python3 -B scripts/assurance.py receipts "):]
+        for schema in (3, 2):
+            workflow = legacy if schema == 3 else "\n".join(
+                line for line in legacy.splitlines() if "scripts/budget_compare.py" not in line)
+            lines = ["Complete job name: device-regression", *device_commands(workflow, schema)]
+            path.write_text("".join(stamp+" "+s+"\n" for s in lines)+receipts)
+            with (self.subTest(schema=schema), patch.object(cd, "workflow_at", return_value=workflow),
+                  patch.object(bc, "LEGACY_SIGNED_STEP", sha256(block.rstrip().encode()).hexdigest())):
+                export = {}
+                text, ok = ar.report(folder, revision, source, budgets=export)
+                self.assertTrue(ok, text)
+                self.assertEqual(export["schema"], schema)
+                self.assertEqual(export["groups"], expected["groups"])
+                self.assertEqual("producers" in export, schema == 3)
+                if schema == 3:
+                    self.assertNotIn("signed_inputs", export["producers"]["signed"])
+                self.assertFalse(bc.compare(export, expected)["comparable"])
+        path.write_text(original)
+
     def check_ota_interleaving(self, folder, revision, source, stamp, expected):
         from scripts import guide_cases
         path = folder/"device-regression.log"
@@ -398,6 +448,9 @@ class Logs(unittest.TestCase):
                                         second.replace(stamp, stamp[:-1]+".7174378Z"))
         signed = guide_cases.OTA["signed"][1]
         signed_failure = f"{stamp} test {signed} ... FAILED\n"
+        repeat_failure = (f"{stamp} Traceback (most recent call last):\n"
+                          f'{stamp}   File "scripts/profile_budget.py", line 159, in check_repeat\n'
+                          f"{stamp} ValueError: missing, aliased or different signed repeat: bare-a-dual.elf\n")
         for valid in (mixed, interleave(len(budgets)), precise):
             self.assertNotEqual(valid, original)
             path.write_text(valid)
@@ -415,6 +468,8 @@ class Logs(unittest.TestCase):
             "outside step": mixed.replace(second, second.replace(stamp, "2026-01-01T00:59:59Z")),
             "duplicate budget": mixed.replace(budgets[1], budgets[0]),
             "signed failure": mixed.replace(f"{stamp} {signed}:", signed_failure+f"{stamp} {signed}:"),
+            "repeat conflict": mixed.replace(f"{stamp} {signed}:", repeat_failure+f"{stamp} {signed}:"),
+            "signed compile error": mixed.replace(f"{stamp} {signed}:", f"{stamp} error: could not compile project\n{stamp} {signed}:"),
             "100 ns reversal": reversed_tick,
         }
         for case, broken in invalid.items():
@@ -535,16 +590,27 @@ class Logs(unittest.TestCase):
             assurance.workflow(checked.replace("id: summaries", "id: summaries\n        working-directory: devices"))
         cwd = assurance.ROOT/"devices/firmware/fr8029d-bringup"
         rust = "rustc 1.100.1\nhost: x86_64-unknown-linux-gnu"
-        env = dict(GITHUB_SHA="a"*40, GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="2")
+        env = dict(GITHUB_SHA="a"*40, GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="2",
+                   FR29_OTA_DEVICE_ID="0123456789abcdef", FR29_RELEASE_CLASS=b"FR8029D EVB test".hex())
         with (patch.dict(os.environ, env), patch.object(Path, "cwd", return_value=cwd),
               patch.object(subprocess, "check_output", side_effect=[rust, rust, "/tmp/demo", "1.100.1", "20.1.0", "22.1.0"]) as query,
               redirect_stdout(io.StringIO()) as out):
             bc.capture("signed")
             self.assertEqual(len(query.call_args_list), 6)
+            record = json.loads(out.getvalue().removeprefix(bc.PREFIX))
+            self.assertEqual(record["producer"].get("signed_inputs"), {
+                "public_sha256": "d0ea3e8f348efd269a3ecc0f6637f443148c0448088ed19aea3c2980f59ba3b0",
+                "device_id": "0123456789abcdef", "release_class": b"FR8029D EVB test".hex(), "sequence": 2,
+            })
             self.assertTrue(all(call.kwargs["cwd"] == cwd for call in query.call_args_list))
             self.assertNotIn("/tmp", out.getvalue())
             with self.assertRaises(ValueError):
                 bc.capture("psram")
+        for field in ("FR29_OTA_DEVICE_ID", "FR29_RELEASE_CLASS"):
+            with (patch.dict(os.environ, dict(env, **{field: "00"})), patch.object(Path, "cwd", return_value=cwd),
+                  patch.object(subprocess, "check_output", side_effect=[rust, rust, "/tmp/demo", "1.100.1", "20.1.0", "22.1.0"]),
+                  self.assertRaisesRegex(ValueError, "signed budget environment")):
+                bc.capture("signed")
 
     def test_budget_comparison(self):
         from scripts import acceptance as ac, budget_compare as bc
@@ -559,7 +625,26 @@ class Logs(unittest.TestCase):
                  producers={k: dict(host="aarch64-apple-darwin", tools=tools.copy()) for k in groups})
         b = deepcopy(a)
         b["groups"]["dp"].reverse()
+        # V3 did not identify the key used for signed builds.
+        self.assertFalse(bc.compare(a, b)["comparable"])
+        for archive in (a, b):
+            archive["schema"] = 4
+            archive["producers"]["signed"]["signed_inputs"] = bc.signed_inputs()
         self.assertTrue(bc.compare(a, b)["comparable"])
+        for field, value in (("public_sha256", "0"*64), ("device_id", "0"*16),
+                             ("sequence", 3), ("release_class", "0"*32)):
+            changed = deepcopy(b)
+            changed["producers"]["signed"]["signed_inputs"][field] = value
+            with self.assertRaisesRegex(ValueError, "attempt"):
+                bc.compare(a, changed)
+            changed["attempt"] += 1
+            self.assertEqual(bc.compare(a, changed)["reasons"], ["different signed inputs"])
+        for field, value in (("public_sha256", "bad"), ("device_id", "0"), ("sequence", True),
+                             ("sequence", 0), ("release_class", "test"), ("extra", "unknown")):
+            bad = deepcopy(b)
+            bad["producers"]["signed"]["signed_inputs"][field] = value
+            with self.assertRaisesRegex(ValueError, "signed budget inputs"):
+                bc.compare(a, bad)
         self.assertFalse(bc.compare(groups, a)["comparable"])
         old = dict(a, schema=2)
         del old["producers"]
@@ -774,6 +859,15 @@ class Logs(unittest.TestCase):
         # A matching script does not cancel an environment override.
         start = original.index(stamp+" ##[group]Run umask 077")
         insert = original.index(stamp+"   GITHUB_ACTIONS: true", start)
+        for name, value in (("FR29_OTA_DEVICE_ID", "0123456789abcdef"),
+                            ("FR29_RELEASE_CLASS", "46523830323944204556422074657374")):
+            with self.subTest(name=name):
+                field = f"{stamp}   {name}: "
+                self.assertIn(field+value, original)
+                path.write_text(original.replace(field+value, field+"0"*len(value)))
+                export = {}
+                self.assertFalse(ar.report(folder, revision, source, budgets=export)[1])
+                self.assertEqual(export, {})
         for override in ("RUSTFLAGS: -C opt-level=1", "RUSTUP_TOOLCHAIN: nightly",
                          "CARGO_ENCODED_RUSTFLAGS: -Cpanic=abort",
                          "CARGO_TARGET_THUMBV8M_MAIN_NONE_EABI_LINKER: other",
@@ -799,6 +893,8 @@ class Logs(unittest.TestCase):
         first_count = len(ev.CHECKS["roles"][0][1])
         for pattern, replacement in (
             ('"step": "signed"', '"step": "digest"'),
+            ('"signed_inputs":', '"missing_inputs":'),
+            ("d0ea3e8f348efd269a3ecc0f6637f443148c0448088ed19aea3c2980f59ba3b0", "0"*64),
             ("MoteFrame producer v1 ", "missing producer "),
             ("MoteFrame producer v1 ", "MoteFrame producer v1 []"+chr(10)+stamp+" "),
             ("python3 -B ../../../scripts/budget_compare.py capture signed",
@@ -873,7 +969,7 @@ class Logs(unittest.TestCase):
                         command = ar.JOBS[name]["miri"][0]
                         lines.extend(["##[group]Run "+command, "##[endgroup]", cd.MIRI])
                 if name == "device-regression":
-                    lines.extend(device_commands())
+                    lines.extend(device_commands(checked))
                 lines.extend(["##[group]Run python3 -B scripts/assurance.py receipts "+name, *receipt_lines(name), "##[endgroup]",
                               cd.identity(revision, 21, 1, name, "refs/heads/main"), "Post job cleanup."])
                 (folder/(name+".log")).write_text("".join(stamp+" "+s+"\n" for s in lines))
@@ -884,9 +980,11 @@ class Logs(unittest.TestCase):
             self.assertIn("Miri · deferred locally · CI verified", text)
             self.assertEqual(sum(map(len, archive["groups"].values())), 110)
             self.assertEqual(archive["revision"], revision)
-            self.assertEqual(archive["schema"], 3)
+            self.assertEqual(archive["schema"], 4)
+            self.assertEqual(archive["producers"]["signed"]["signed_inputs"], cd.budget_compare.signed_inputs())
             self.assertEqual(archive["producers"].keys(), archive["groups"].keys())
             self.assertEqual(archive["tool_differences"], {})
+            self.check_legacy_budgets(folder, revision, source, stamp, checked, archive)
             with patch.object(cd, "workflow_at", return_value=checked.replace("scripts/budget_compare.py", "legacy.py")):
                 export = {}
                 self.assertFalse(ar.report(folder, revision, source, budgets=export)[1])

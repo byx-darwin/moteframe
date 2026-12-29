@@ -43,7 +43,8 @@
 | --- | --- |
 | `make sdk-switch` | 需要 rustup、仓库指定的 Rust 工具链、Clang 和 ar。临时工程使用同一个构建缓存和两个同名头文件，A、B 的 C 对象摘要必须不同。故意混用 A 头与 B 的 ABI 必须命中特定编译错误。切回 A 后核对运行输出和原始对象摘要。 |
 | `make peripheral-summary` | 使用设备 CI 的 Python、FreeRTOS 与 ARM 工具链。MH1902T 裸机和 FreeRTOS 各构建全关、五项单开及全开。逐项核对两层 Cargo 开关、总线依赖、参考引脚和 ELF，另查优化后的 LLVM IR 是否按配置保留 PWM 和看门狗启动路径。 |
-| `python3 -B scripts/profile_budget.py signed "$lab"` | 读取 [CI](../../.github/workflows/check.yml) 同一轮 FR8029D 签名候选目录，A、B 槽第 2 代、两种角色和运行时。 |
+| `python3 -B scripts/profile_budget.py signed-key "$budget"` | 在新建的预算目录独占写入 65 B 的 P-256 SEC1 测试公钥 `public.sec1`。固定公钥只用于计量，不保留对应私钥。 |
+| `python3 -B scripts/profile_budget.py signed "$budget"` | 核对 [CI](../../.github/workflows/check.yml) 同一轮 FR8029D 第 2 代签名版预算。裸机和 FreeRTOS 各覆盖仅从机与主从、A 与 B 槽。8 组均须与 `repeat/` 下独立生成的 ELF 和载荷逐字节相同。 |
 | `python3 -B scripts/profile_budget.py digest "$images"` | FR8029D 预置摘要候选，A、B 槽短包、长包、仅从机与主从。 |
 | `python3 -B scripts/profile_budget.py dp "$dp_images"` | FR8029DP 产品链接夹具，A、B 槽第 17 代 GATT，仅从机与主从。 |
 | `python3 -B scripts/guide_cases.py --ota signed` | 从对应构建步骤继承镜像目录变量。signed、digest、manifest 分别用 FR29_AB_TEST_IMAGES，dp 用 FR29DP_AB_TEST_IMAGES。四组依次执行 2、2、1、1 条，清单测试使用两组不同镜像。以准确名称、一次通过、零跳过判定，缺镜像不能算通过。 |
@@ -268,6 +269,16 @@ python3 -B scripts/acceptance_report.py report "$out" --branch main > "$out/repo
 
 检查命令退出码。作业缺失、跳过、失败或缺本地结果时标记未验并返回非零。提交不同、混用重跑批次或源码摘要不同则拒绝合并。部分重跑不能借用旧尝试补齐。摘要不认证导出来源，保留对应 CI 链接及日志。专项明细由三份日志生成。缺失或不匹配时总评不能通过。MH1902T 的启动、SDK 回放与外设回滚只按本次作业的 QEMU 和故障回归结果判定。实机与量产 SDK 验收另需证据。
 
+### FR8029D 签名版构建
+
+按 [CI 签名步骤](../../.github/workflows/check.yml)分开两个临时目录。每次运行在 `$lab` 生成新的测试密钥对，公钥必须与 `$budget/public.sec1` 不同。两种角色、两种运行时、两个槽位分别执行以下三步。
+
+1. 用固定公钥构建第 2 代，将完整 ELF 与打包载荷写到 `$budget`。
+2. 切到本轮随机公钥，构建第 1、2 代并用对应临时私钥签署发布清单。签名功能测试只从 `FR29_AB_TEST_IMAGES="$lab"` 读取这 16 份夹具。作业步骤退出时移除临时私钥。
+3. 在同一构建缓存中切回固定公钥，重建第 2 代，输出到 `$budget/repeat`。逐对核对完整 ELF 和载荷，拒绝缺件、同一文件或字节差异。复核装载数据中的公钥、维护地址及 ELF 的发布类别与序号。每组只登记一次，保留 8 条预算。
+
+固定测试输入见[预算对比工具](../../scripts/budget_compare.py)。公钥变化会改变维护地址和部分指令的编码，跨轮比较需同时固定构建环境。两组镜像仅作离线验证，禁止用于产品发布。签名回放与预算检查分别出具回执，两项都必须通过。
+
 ### 预算归档
 
 [矩阵](../../scripts/acceptance.py)与[镜像检查](../../scripts/profile_budget.py)复用同一批 ELF，在 Markdown 表格之外向标准错误逐行写入带 `MoteFrame ELF v2` 前缀的 JSON。覆盖服务 64 组、MH1902T 外设 14 组、签名 8 组、预置摘要 16 组及 FR8029DP 8 组。本地运行的 context 为 null，另记本地候选及工具环境。CI 记录关联提交、运行和尝试，按实际命令及其输出区间、步骤时段、同一步骤工具版本、独立矩阵和字段格式校验。分槽组同配置的 A、B 摘要必须不同。复核装载上限、运行时栈配置及 RAM 分配与剩余空间之和。缺少新字段的历史导出只可回放，不补写回执。
@@ -292,7 +303,11 @@ python3 -B scripts/acceptance_report.py report "$out" --branch main --budgets > 
 
 V3 在 signed、summaries、psram、digest 步骤构建前分别记录主机目标和工具版本，按同一提交、运行号、尝试和步骤绑定 `producers`。summaries 的两组共用一次记录。复核时的版本另存 `tools`。历史 V2 没有构建记录，须从本地提交确认其工作流尚无采集入口，不得以当前机器补填。记录仅证明构建时检测到的环境，另核对实际编译参数、链接器覆盖、输入与可复现条件。
 
-从仓库根目录运行[预算对比](../../scripts/budget_compare.py)。两侧各需完整五组，支持原始分组清单、V2 与 V3。先复算预算、布局与镜像身份，再按芯片、目标、装载区、运行时、功能和槽位匹配。同一运行号必须对应同一提交。同一次尝试中同一配置的镜像必须一致，行序变化不影响判定。重跑按新的尝试号独立比较。差值为后者减前者，指标单位为字节。仅列摘要有变化的镜像。工具或主机不一致、构建或复核版本缺失时，差值仅供排查。严格模式在此情况下返回 2，输入损坏返回非零。可比性只针对两侧同组同配置的记录，不能用来推断组间工具版本相同。工具不会改写基线。
+V4 在 `producers.signed.signed_inputs` 中增加固定测试公钥的 SHA-256、合成设备标识、发布类别和序号。新作业须与审阅过的输入一致，缺失或不符时阻断导出。签名步骤日志中若出现设备标识或发布类别，必须与构建记录一致。即使两项功能回放和 8 条预算均齐全，编译错误或重复构建失败的异常堆栈仍会阻断导出。
+
+同一次尝试的两份记录不能包含互相冲突的签名输入。历史 V3 可按原提交回放，缺少公钥记录时禁止补填当前公钥。单条 ELF 记录继续使用 v2，完整归档仍为 110 项。
+
+从仓库根目录运行[预算对比](../../scripts/budget_compare.py)。两侧各需完整五组，支持原始分组清单和 V2 至 V4 归档。先复算预算、布局与镜像身份，再按芯片、目标、装载区、运行时、功能和槽位匹配。同一运行号必须对应同一提交。同一次尝试中同一配置的镜像必须一致，行序变化不影响判定。重跑按新的尝试号独立比较。差值为后者减前者，指标单位为字节。仅列摘要有变化的镜像。工具或主机不一致、构建或复核版本缺失、签名输入未知或不同时，差值仅供排查。严格模式在此情况下返回 2，输入损坏返回非零。可比性只针对两侧同组同配置的记录，不能用来推断组间工具版本相同。工具不会改写基线。
 
 ```sh
 python3 -B scripts/budget_compare.py compare "$before/budgets.json" "$after/budgets.json" --require-comparable
