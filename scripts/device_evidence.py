@@ -130,6 +130,7 @@ BOOT = (
     "boot_policy::tests::verifies_digest_over_exact_image_and_rejects_wrong_link_address",
     "gatt_runner::maintenance::tests::host_admission_does_not_complete_an_att_response",
     "gatt_runner::maintenance::tests::link::ota_reply_loss_resumes_and_local_stop_waits_for_real_disconnect",
+    "gatt_runner::maintenance::tests::link::parallel_maintenance_links_reuse_the_complete_packet_pool",
     "gatt_runner::maintenance::tests::link::peripheral_runner_advertises_again_after_losing_an_ota_reply",
     "gatt_runner::maintenance::tests::lost_receipt_unblocks_a_pending_host_send",
     "gatt_runner::maintenance::tests::stopping_wins_before_dequeueing_a_ready_write",

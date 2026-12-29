@@ -40,7 +40,7 @@
     "scripts/ci_details.py": "bab5c9bba7a843a8398c1a0ba89e9c292c2768f3c45ffdd50a5cae04e5eb9fdc",
     "scripts/contract_review.py": "d376d0634e989d1c724924a4f29ce2672c52c253130923a5e78616a70deb3569",
     "scripts/delivery.py": "a8ea4bdada2252c4a8c4d4346b232a804947ce3f295b2f5f2786a94cd5e64f40",
-    "scripts/device_evidence.py": "a063f67908ef2aec490233daf16d3a1387478dc230a8427941206a440b3ec5ed",
+    "scripts/device_evidence.py": "9a994e5320e9fefd513f00ae08cab01048a582c8fb3f9326fb16dde3a03d2579",
     "scripts/device_profiles.py": "26da44b1abd6adfbe16eb8508dc2030a3f71504d11a980add7adbee86573ddac",
     "scripts/doctor.py": "2c6d2e6124c67e7cda212dde775aad952a64df404c807c71efa5052aa862b4a6",
     "scripts/guide_cases.py": "ad36fbff3a7aacba44df184c83ecf0f4c40f19c05835918576424e00950652df",

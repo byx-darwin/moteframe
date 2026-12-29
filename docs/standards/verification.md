@@ -226,6 +226,8 @@ OTA 用例写入标准输出，ELF 预算写入标准错误。Actions 合并日�
 
 在仓库根执行 `python3 -B scripts/assurance.py device roles`、`python3 -B scripts/assurance.py device handoff` 和 `python3 -B scripts/assurance.py profile central`。长包射频与维护模式回归使用 8 个测试线程。每个射频测试线程从接收器安装队列起独占 DLE 观测区，覆盖重连与最后一次 ACK 核对，线程退出时释放。每个 TrouBLE 测试栈从资源创建到销毁独占进程内的包池。核对 251 B 已确认长度、重连后的 FR29READ 读值和错误读值下未订阅的断言。并行运行多个测试夹具不代表设备能同时维持多个连接。
 
+[FR8029D 维护链路回归](../../devices/firmware/fr8029d-bringup/src/gatt_runner/maintenance/tests/link.rs)在同一测试进程内启动多个回放线程，先确认其他线程无法取得包池互斥锁，再释放锁。分别核对 OTA 回复丢失后的停机、重新广播和长包配置下重连后的 ATT MTU 切换。每次回放结束后必须能重新申请全部缓冲区。若前一条测试异常退出，先检查容量，缺少缓冲区时阻止下一条回放。单线程对照只改变 Rust 测试调度，不关闭用例内部的并发检查。
+
 ## 必测用例与工作区
 
 - 运行 `make python-tests` 发现完整主机套件。在 Python 3.14 运行 `python3 -B -m scripts.python_cases reviewed` 复核专项模块。两者均以[必测清单](../../scripts/python_cases.py)逐项比对发现、启动和成功结果。名称重复、漏跑、非预期跳过或失败均阻断。普通新增测试随套件执行，新增关键行为另审必测名称。

@@ -18,7 +18,68 @@ use core::{
     pin::pin,
     task::{Context, Poll, Waker},
 };
-use std::{collections::VecDeque, vec::Vec};
+use std::{
+    collections::VecDeque,
+    sync::{Mutex, TryLockError, mpsc},
+    thread,
+    vec::Vec,
+};
+
+// Both compact and extended TrouBLE pools are process-wide. Hold the lease
+// across reconnects and until the runner, stack and resources have all dropped.
+static HOST_POOL: Mutex<()> = Mutex::new(());
+
+fn with_host(run: impl FnOnce(&mut Resources)) {
+    let _lease = HOST_POOL.lock().unwrap_or_else(|poisoned| {
+        // A panic during L2CAP reassembly can leave a fragment checked out.
+        // Never run another scenario with a depleted pool.
+        let lease = poisoned.into_inner();
+        assert_pool_complete();
+        HOST_POOL.clear_poison();
+        lease
+    });
+    run(&mut Resources::new());
+    assert_pool_complete();
+}
+
+fn assert_pool_complete() {
+    use ble_host_trouble::host::PacketPool;
+
+    let capacity = HostPacketPool::capacity();
+    let packets: Vec<_> = (0..capacity)
+        .filter_map(|_| HostPacketPool::allocate())
+        .collect();
+    assert_eq!(packets.len(), capacity, "maintenance Host leaked packets");
+    assert!(HostPacketPool::allocate().is_none());
+}
+
+#[test]
+fn parallel_maintenance_links_reuse_the_complete_packet_pool() {
+    let scripts: &[fn(&mut Resources)] = &[
+        replay_reply_loss_and_stop,
+        replay_peripheral_reconnect,
+        #[cfg(feature = "ble-gatt-dle")]
+        replay_att_mtu_change,
+    ];
+    thread::scope(|scope| {
+        with_host(|_| {
+            // Keep the first fixture alive until all peers have checked for
+            // contention. Release it before the scope joins the real replays.
+            let (send, recv) = mpsc::channel();
+            for &script in scripts {
+                let send = send.clone();
+                scope.spawn(move || {
+                    let busy = matches!(HOST_POOL.try_lock(), Err(TryLockError::WouldBlock));
+                    send.send(busy).unwrap();
+                    drop(send);
+                    with_host(script);
+                });
+            }
+            drop(send);
+            assert_eq!(recv.into_iter().filter(|&busy| busy).count(), scripts.len());
+        });
+    });
+}
 
 #[derive(Debug, Default)]
 struct Radio {
@@ -142,11 +203,15 @@ where
 }
 
 #[test]
+fn ota_reply_loss_resumes_and_local_stop_waits_for_real_disconnect() {
+    with_host(replay_reply_loss_and_stop);
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "Keep the two connections and the exercised wire sequence together"
 )]
-fn ota_reply_loss_resumes_and_local_stop_waits_for_real_disconnect() {
+fn replay_reply_loss_and_stop(resources: &mut Resources) {
     let radio = Radio::default();
     let version = Version::new(8, 0xffff, 1);
     let address = RandomAddress::new([1, 2, 3, 4, 5, 0xc0]).unwrap();
@@ -157,8 +222,7 @@ fn ota_reply_loss_resumes_and_local_stop_waits_for_real_disconnect() {
         name: "FR29 Model",
         advertising_data: &[2, 1, 6],
     };
-    let mut resources = Resources::new();
-    let stack = build(hci.borrowed(), &mut resources, address);
+    let stack = build(hci.borrowed(), resources, address);
     let mut host_runner = stack.runner();
     let mut host = pin!(host_runner.run());
     let requested_stop = Cell::new(false);
@@ -283,6 +347,10 @@ fn ota_reply_loss_resumes_and_local_stop_waits_for_real_disconnect() {
 
 #[test]
 fn peripheral_runner_advertises_again_after_losing_an_ota_reply() {
+    with_host(replay_peripheral_reconnect);
+}
+
+fn replay_peripheral_reconnect(resources: &mut Resources) {
     let radio = Radio::default();
     let address = RandomAddress::new([1, 2, 3, 4, 5, 0xc0]).unwrap();
     let version = Version::new(8, 0xffff, 1);
@@ -292,7 +360,6 @@ fn peripheral_runner_advertises_again_after_losing_an_ota_reply() {
         name: "FR29 Peripheral Model",
         advertising_data: &[2, 1, 6],
     };
-    let mut resources = Resources::new();
     let writes = Cell::new(0);
     let suspends = Cell::new(0);
     let links = Cell::new(0);
@@ -311,7 +378,7 @@ fn peripheral_runner_advertises_again_after_losing_an_ota_reply() {
     let hci = HciController::new_with_external_wake(Controller::new(Bench(&radio), version));
     let mut app = pin!(super::super::run_peripheral_maintenance(
         &hci,
-        &mut resources,
+        resources,
         identity,
         |report| {
             if report == GattReport::Connected {
@@ -345,6 +412,11 @@ fn peripheral_runner_advertises_again_after_losing_an_ota_reply() {
 #[cfg(feature = "ble-gatt-dle")]
 #[test]
 fn ota_data_follows_the_att_mtu_of_each_connection() {
+    with_host(replay_att_mtu_change);
+}
+
+#[cfg(feature = "ble-gatt-dle")]
+fn replay_att_mtu_change(resources: &mut Resources) {
     let radio = Radio::default();
     let version = Version::new(9, 0xffff, 1);
     let identity = GattIdentity {
@@ -353,7 +425,6 @@ fn ota_data_follows_the_att_mtu_of_each_connection() {
         name: "FR29 Peripheral Model",
         advertising_data: &[2, 1, 6],
     };
-    let mut resources = Resources::new();
     let received = RefCell::new(Vec::new());
     let links = Cell::new(0);
     let ota = TestOta(RefCell::new(
@@ -368,7 +439,7 @@ fn ota_data_follows_the_att_mtu_of_each_connection() {
     let hci = HciController::new_with_external_wake(Controller::new(Bench(&radio), version));
     let mut app = pin!(super::super::run_peripheral_maintenance(
         &hci,
-        &mut resources,
+        resources,
         identity,
         |report| {
             if report == GattReport::Connected {
