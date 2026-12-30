@@ -75,7 +75,7 @@ class ModelFaults(unittest.TestCase):
                 self.assertIn("SHUTDOWNS", check.tables(data)[2])
                 for fault, code in [(0, 0), *cases]:
                     with self.subTest(freertos=rtos, features=features, fault=fault):
-                        check.run_replay(data, code, fault)
+                        check.run_replay(data, code, fault, uart_only=False)
 
         # Poison previous-boot state, then assert it is gone before VTOR.
         # BSS initialization later in Reset must not hide an unsafe window.
@@ -88,15 +88,19 @@ class ModelFaults(unittest.TestCase):
         for rtos in (False, True):
             with self.subTest(freertos=rtos, stale_owner=True):
                 data = self.build(rtos, profile="sdk-replay,pwm,watchdog").read_bytes()
-                check.run_replay(data, 0)
+                check.run_replay(data, 0, uart_only=False)
 
     def test_reference_faults(self):
         for rtos in (False, True):
             data = self.build(rtos, profile="sdk-replay").read_bytes()
             # Clock, TX stall, missing IRQ, bad mux, RX line error.
             # Bad baud, uncertain TX, stuck EOI, one missed IRQ, stopped SysTick.
+            # Startup break with a bad byte, first-sample overrun, late RX fault,
+            # uncertain marker, busy first dot, bad reload, good input, two RX faults.
             for fault, expected in [(1, 12), (2, 19), (3, 20), (4, 14), (5, 18),
-                                    (6, 13), (7, 23), (8, 7), (9, 20), (10, 22)]:
+                                    (6, 13), (7, 23), (8, 7), (9, 20), (10, 22),
+                                    (35, 0), (36, 0), (37, 18), (38, 23), (39, 19),
+                                    (41, 15), (42, 0), (43, 18)]:
                 with self.subTest(freertos=rtos, fault=fault):
                     check.run_replay(data, expected, fault)
 

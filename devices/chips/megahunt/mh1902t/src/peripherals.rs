@@ -276,6 +276,8 @@ pub fn initialize(io: &mut impl Registers) -> Result<Clocks, Error> {
     update(io, R::Gate, GATES, GATES)?;
     // Leave GPIO and unrelated APB peripherals out of the write-only reset.
     io.write(R::Reset, (1 << 21) | 1);
+    // Match the SDK polling path: establish the UART pins before selecting DLL/DLH.
+    update(io, R::Alt(Port::A), 0xf, 0)?;
     io.write(R::Line, 0x80);
     if io.read(R::Line) & 0x80 == 0 {
         return Err(Error::Readback);
@@ -284,11 +286,16 @@ pub fn initialize(io: &mut impl Registers) -> Result<Clocks, Error> {
     io.write(R::UartHigh, divisor >> 8);
     let ok =
         io.read(R::UartData) & 255 == divisor & 255 && io.read(R::UartHigh) & 255 == divisor >> 8;
-    io.write(R::Line, 3);
-    if !ok || io.read(R::Line) & 255 != 3 {
+    // Leave the divisor bank even when verification failed. Never submit
+    // a byte to offset zero until DLAB is known to be clear.
+    io.write(R::Line, 0);
+    if !ok || io.read(R::Line) & 0x80 != 0 {
         return Err(Error::Readback);
     }
-    update(io, R::Alt(Port::A), 0xf, 0)?;
+    io.write(R::Line, 3);
+    if io.read(R::Line) & 255 != 3 {
+        return Err(Error::Readback);
+    }
     Ok(clocks)
 }
 
@@ -306,12 +313,28 @@ pub fn send(io: &mut impl Registers, byte: u8, budget: u32) -> Result<(), Error>
     Ok(())
 }
 
+const RX_ERRORS: u32 = 0x9e;
+
+/// Sample UART0 at startup before TX polling can clear line status.
+/// Return the observed LSR error bits. Discard at most one suspect byte,
+/// only if DR is set. A clean pending byte stays available to [`receive`].
+/// For use by the exclusive boot probe with DLAB clear, never a stream reset.
+#[must_use]
+pub fn discard_startup_rx_error(io: &mut impl Registers) -> u32 {
+    let status = io.read(R::Status);
+    let errors = status & RX_ERRORS;
+    if errors != 0 && status & 1 != 0 {
+        io.read(R::UartData);
+    }
+    errors
+}
+
 /// Nonblocking UART0 input, with no implicit echo.
 /// # Errors
 /// Reports overrun, parity, framing, break and receive FIFO errors.
 pub fn receive(io: &mut impl Registers) -> Result<Option<u8>, Error> {
     let status = io.read(R::Status);
-    if status & 0x9e != 0 {
+    if status & RX_ERRORS != 0 {
         return Err(Error::RxLine);
     }
     Ok((status & 1 != 0).then(|| io.read(R::UartData).to_le_bytes()[0]))
@@ -327,8 +350,15 @@ pub fn start_timer(io: &mut impl Registers, clocks: Clocks) -> Result<(), Error>
     let count = clocks.bus_ms * 100;
     io.write(R::Control, 0);
     io.read(R::Eoi);
+    // TIM_Init selects periodic mode while disabled, before LoadCount.
+    io.write(R::Control, 2);
+    if io.read(R::Control) & 0x3f != 2 {
+        io.write(R::Control, 0);
+        return Err(Error::Readback);
+    }
     io.write(R::Load, count);
     if io.read(R::Load) != count {
+        io.write(R::Control, 0);
         return Err(Error::Readback);
     }
     io.write(R::Control, 3);

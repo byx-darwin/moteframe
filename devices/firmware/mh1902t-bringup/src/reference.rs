@@ -77,8 +77,16 @@ impl Registers for Bus {
     }
 }
 
+const OPTIONAL: bool = cfg!(any(
+    feature = "i2c",
+    feature = "spi",
+    feature = "pwm",
+    feature = "watchdog",
+    feature = "adc"
+));
+
 // SAFETY: reference.x binds the initial MSP, 49 vectors and RAM initialization.
-global_asm!(include_str!("reference.s"), optional = const cfg!(any(feature = "i2c",feature = "spi",feature = "pwm",feature = "watchdog",feature = "adc")) as u32);
+global_asm!(include_str!("reference.s"), optional = const OPTIONAL as u32);
 #[unsafe(no_mangle)]
 static INITIALIZED: AtomicU32 = AtomicU32::new(0x1902_0001);
 #[unsafe(no_mangle)]
@@ -219,6 +227,7 @@ fn enable_irq() {
         if (0xe000_e100 as *const u32).read_volatile() & mask == 0
             || (0xe000_e409 as *const u8).read_volatile() != 0xc0
         {
+            Bus.write(Register::Control, 0);
             fail(8);
         }
     }
@@ -282,10 +291,17 @@ extern "C" fn reference_main() -> ! {
         Err(_) => fail(14),
     };
     CORE.store(clocks.core_hz(), Relaxed);
-    enable_irq();
+    if !OPTIONAL {
+        // Like UART_Polling, prove TX before relying on the timer or scheduler.
+        // A marker is not a beat. M4 must remain silent on failed device startup.
+        BOOT_RX_ERROR.store(hw::discard_startup_rx_error(&mut Bus), Relaxed);
+        transmit(b'U');
+    }
     if hw::start_timer(&mut Bus, clocks).is_err() {
         fail(15);
     }
+    // Clear stale NVIC pending state only after the peripheral EOI.
+    enable_irq();
     #[cfg(feature = "freertos")]
     // SAFETY: interrupts remain masked, port owns SysTick and unmasks on first task.
     unsafe {
@@ -295,6 +311,8 @@ extern "C" fn reference_main() -> ! {
     {
         // SAFETY: bare-metal owns SysTick and the core vectors.
         unsafe {
+            // Match CMSIS SysTick_Config. The RTOS owns its own tick priority.
+            (0xe000_ed23 as *mut u8).write_volatile(0xf0);
             (0xe000_e014 as *mut u32).write_volatile(clocks.reload());
             (0xe000_e018 as *mut u32).write_volatile(0);
             (0xe000_e010 as *mut u32).write_volatile(7);
@@ -332,6 +350,16 @@ fn wait() {
 
 #[unsafe(no_mangle)]
 static RX_COUNT: AtomicU32 = AtomicU32::new(0);
+#[unsafe(no_mangle)]
+static BOOT_RX_ERROR: AtomicU32 = AtomicU32::new(0);
+
+fn transmit(byte: u8) {
+    match hw::send(&mut Bus, byte, 16_384) {
+        Ok(()) => {}
+        Err(hw::Error::TxUncertain) => fail(23),
+        Err(_) => fail(19),
+    }
+}
 
 #[unsafe(no_mangle)]
 extern "C" fn heartbeat(_: *mut core::ffi::c_void) -> ! {
@@ -345,22 +373,23 @@ extern "C" fn heartbeat(_: *mut core::ffi::c_void) -> ! {
     let _devices = optional::start();
     #[cfg(any(feature = "logging", feature = "diagnostics"))]
     moteframe_services::BOOT.ready();
+    let mut startup = !OPTIONAL && BOOT_RX_ERROR.load(Relaxed) == 0;
     #[cfg(not(feature = "sdk-replay"))]
     loop {
-        observe_three_beats();
+        observe_three_beats(&mut startup);
         #[cfg(feature = "watchdog")]
         _devices.feed();
     }
     #[cfg(feature = "sdk-replay")]
     {
-        observe_three_beats();
+        observe_three_beats(&mut startup);
         #[cfg(feature = "watchdog")]
         _devices.feed();
         replay::done();
     }
 }
 
-fn observe_three_beats() {
+fn observe_three_beats(startup: &mut bool) {
     let first = TIMER_EVENTS.load(Relaxed);
     for _ in 0..3 {
         // SAFETY: periodic SysTick, neither runtime uses COUNTFLAG.
@@ -375,6 +404,11 @@ fn observe_three_beats() {
         replay::before_wait();
         wait();
         UNOBSERVED.store(0, Relaxed);
+        // Allow one stale RX fault across handoff and the first sample only.
+        // Persistent or later faults still fail the normal receive check below.
+        if core::mem::take(startup) {
+            BOOT_RX_ERROR.store(hw::discard_startup_rx_error(&mut Bus), Relaxed);
+        }
         match hw::receive(&mut Bus) {
             Ok(Some(_)) => {
                 RX_COUNT.fetch_add(1, Relaxed);
@@ -382,11 +416,7 @@ fn observe_three_beats() {
             Ok(None) => {}
             Err(_) => fail(18),
         }
-        match hw::send(&mut Bus, b'.', 16_384) {
-            Ok(()) => {}
-            Err(hw::Error::TxUncertain) => fail(23),
-            Err(_) => fail(19),
-        }
+        transmit(b'.');
     }
     let events = TIMER_EVENTS.load(Relaxed).wrapping_sub(first);
     if !(2..=4).contains(&events) || (cfg!(feature = "sdk-replay") && events != 3) {

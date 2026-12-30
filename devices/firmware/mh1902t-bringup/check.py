@@ -239,7 +239,7 @@ def rollback_line(fault, code, symbols):
     return "".join(f"{value:08x}" for value in words)
 
 
-def run_replay(data, expected, fault=0):
+def run_replay(data, expected, fault=0, *, uart_only=True):
     """MPS2 maps 16 KiB at 0x01000000. Bootstrap from two vector words at zero."""
     vector = reference_layout(data, True)
     _, sections, symbols = tables(data)
@@ -261,6 +261,15 @@ def run_replay(data, expected, fault=0):
         result = simulate(image, "-device", f"loader,file={boot},addr=0,force-raw=on",
                           "-device", f"loader,addr={symbols['TIMER_EVENTS'][0]},data=1,data-len=4")
         lines = [f"REF {expected:02}"]
+        if uart_only:
+            # Startup marker, periodic dots, RBR reads, accepted RX bytes.
+            marker = int(expected not in (9, 10, 12, 13, 14, 40) and fault != 2)
+            dots = {0: 3, 3: 3, 7: 1, 9: 3, 35: 3, 36: 3, 37: 1, 42: 3}.get(fault, 0)
+            if expected in (9, 10, 17):
+                dots = 0
+            reads = int(fault in (35, 42, 43))
+            error = {5: 0x02, 35: 0x18, 36: 0x02, 43: 0x18}.get(fault, 0)
+            lines.insert(0, f"UART {marker} {dots} {reads} {int(fault == 42)} {error:02x}")
         if 11 <= fault <= 34:
             require("SHUTDOWNS" in symbols, "Missing rollback observations")
             lines.insert(0, rollback_line(fault, expected, symbols))
@@ -277,10 +286,11 @@ def run_reference(freertos, options=()):
         data = image.read_bytes()
         reference_layout(data, profile == "sdk-replay")
         if profile == "sdk-replay":
-            run_replay(data, 0)
-            run_replay(damaged, 9)
+            uart_only = not set(options).intersection(OPTIONS)
+            run_replay(data, 0, uart_only=uart_only)
+            run_replay(damaged, 9, uart_only=uart_only)
             if "resources" in options:
-                run_replay(data, 40, 40)
+                run_replay(data, 40, 40, uart_only=uart_only)
             print(f"PASS {name} reference handoff, IRQ9, three beats and bad init rejection")
 
 

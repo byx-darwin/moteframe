@@ -22,6 +22,30 @@ static PERIOD: AtomicU32 = AtomicU32::new(0);
 static MODE: AtomicU32 = AtomicU32::new(0);
 static TX: AtomicU32 = AtomicU32::new(0);
 static ACK: AtomicU32 = AtomicU32::new(0);
+
+// Keep the standalone UART observations separate from M4's rollback counters.
+const UART_ONLY: bool = !super::OPTIONAL;
+static MARKERS: AtomicU32 = AtomicU32::new(0);
+static WAITS: AtomicU32 = AtomicU32::new(0);
+static RBR_READS: AtomicU32 = AtomicU32::new(0);
+static RX_SAMPLES: AtomicU32 = AtomicU32::new(0);
+
+fn line_status() -> u32 {
+    let waiting = WAITS.load(Relaxed);
+    match fault() {
+        2 => 0,    // Busy before submission.
+        5 => 0x42, // Persistent overrun, TEMT set.
+        7 if TX.load(Relaxed) != 0 => 0,
+        35 | 43 if RBR_READS.load(Relaxed) == 0 => 0x59, // Break + framing + DR until drained.
+        36 | 43 if waiting == 1 && RX_SAMPLES.fetch_add(1, Relaxed) == 0 => 0x42,
+        37 if waiting == 2 => 0x42, // No grace period after the first beat.
+        38 if MARKERS.load(Relaxed) != 0 => 0, // Uncertain marker.
+        39 if waiting != 0 => 0,    // First dot not submitted.
+        42 if RBR_READS.load(Relaxed) == 0 => 0x41, // Valid incoming byte.
+        _ => 0x40,
+    }
+}
+
 #[inline(never)]
 pub(super) fn fault() -> u32 {
     REPLAY_CASE.load(Relaxed) & 255
@@ -56,12 +80,18 @@ impl Registers for Bus {
             | R::Pull(_) => extra::read(reg.address()),
             R::Alt(_) => ALT.load(Relaxed),
             R::Line => LINE.load(Relaxed),
-            R::UartData => DIV.load(Relaxed),
+            R::UartData if LINE.load(Relaxed) & 0x80 != 0 => DIV.load(Relaxed),
+            R::UartData if UART_ONLY => {
+                RBR_READS.fetch_add(1, Relaxed);
+                0xa5
+            }
             R::UartHigh => 0,
+            R::Status if UART_ONLY => line_status(),
             R::Status if fault() == 7 && TX.load(Relaxed) != 0 => 0,
             R::Status if fault() == 2 => 0,
             R::Status if fault() == 5 => 0x42,
             R::Status => 0x40,
+            R::Load if UART_ONLY && fault() == 41 => 0,
             R::Load => PERIOD.load(Relaxed),
             R::Control => MODE.load(Relaxed),
             R::Pending => {
@@ -114,7 +144,20 @@ impl Registers for Bus {
             R::Line => LINE.store(v, Relaxed),
             R::UartData if LINE.load(Relaxed) == 0x80 => DIV.store(v, Relaxed),
             R::UartHigh if v == 0 => {}
+            R::UartData if UART_ONLY && v == 0x55 => {
+                if LINE.load(Relaxed) != 3
+                    || ALT.load(Relaxed) & 15 != 0
+                    || PERIOD.load(Relaxed) != 0
+                    || WAITS.load(Relaxed) != 0
+                    || MARKERS.fetch_add(1, Relaxed) != 0
+                {
+                    super::fail(21);
+                }
+            }
             R::UartData if v == 46 => {
+                if UART_ONLY && WAITS.load(Relaxed) != TX.load(Relaxed) + 1 {
+                    super::fail(21);
+                }
                 TX.fetch_add(1, Relaxed);
             }
             R::Load => PERIOD.store(v, Relaxed),
@@ -138,6 +181,9 @@ impl Registers for Bus {
 #[unsafe(no_mangle)]
 pub(super) static SHUTDOWNS: AtomicU32 = AtomicU32::new(0);
 pub(super) fn before_wait() {
+    if UART_ONLY {
+        WAITS.fetch_add(1, Relaxed);
+    }
     if fault() == 10 {
         // SAFETY: stop the simulator tick to exercise the independent IRQ guard.
         unsafe { (0xe000_e010 as *mut u32).write_volatile(0) }
@@ -176,6 +222,28 @@ pub(super) fn done() -> ! {
 }
 
 pub(super) fn exit(code: u32) -> ! {
+    if UART_ONLY {
+        // The host compares actual THR and RBR accesses, even on terminal errors.
+        let mut line = *b"UART 0 0 0 0 00\n\0";
+        for (index, count) in [
+            MARKERS.load(Relaxed),
+            TX.load(Relaxed),
+            RBR_READS.load(Relaxed),
+            super::RX_COUNT.load(Relaxed),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            line[5 + index * 2] += count.min(9) as u8;
+        }
+        let error = super::BOOT_RX_ERROR.load(Relaxed) as usize;
+        line[13] = b"0123456789abcdef"[(error >> 4) & 15];
+        line[14] = b"0123456789abcdef"[error & 15];
+        // SAFETY: QEMU consumes this live NUL-terminated buffer synchronously.
+        unsafe {
+            asm!("bkpt #0xab",inout("r0")4u32=>_,inout("r1")line.as_ptr()=>_,options(nostack));
+        }
+    }
     #[cfg(feature = "diagnostics")]
     let code = {
         let report = moteframe_services::BOOT.snapshot();

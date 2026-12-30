@@ -43,20 +43,49 @@ fn sdk_clock_gates_mux_and_divisor() -> Result<(), Error> {
     let clocks = hw::initialize(&mut io)?;
     assert_eq!(clocks.core_hz(), 120_000_000);
     assert_eq!(clocks.reload(), 119_999);
-    assert_eq!(io.writes[0], (0x4001_f004, 0x0030_0081));
-    assert_eq!(io.writes[1], (0x4001_f00c, 0x0020_0001));
-    assert_eq!(io.words[&0x4001_d180], 0xffff_fff0);
-    assert!(io.writes.windows(4).any(|w| w
-        == [
+    // SDK UART_Polling: connect PA0/PA1 before the first LCR write.
+    // Exit the divisor bank before selecting 8N1. No data write during setup.
+    assert_eq!(
+        io.writes,
+        [
+            (0x4001_f004, 0x0030_0081),
+            (0x4001_f00c, 0x0020_0001),
+            (0x4001_d180, 0xffff_fff0),
             (0x4001_600c, 0x80),
             (0x4001_6000, 33),
             (0x4001_6004, 0),
-            (0x4001_600c, 3)
-        ]));
+            (0x4001_600c, 0),
+            (0x4001_600c, 3),
+        ]
+    );
     assert!(!io.reads.contains(&0x4001_f00c));
+    io.writes.clear();
     hw::start_timer(&mut io, clocks)?;
-    assert_eq!(io.words[&0x4001_3000], 6_000_000);
-    assert_eq!(io.words[&0x4001_3008], 3);
+    // TIM_Init selects periodic mode while stopped, then loads the period.
+    assert_eq!(
+        io.writes,
+        [
+            (0x4001_3008, 0),
+            (0x4001_3008, 2),
+            (0x4001_3000, 6_000_000),
+            (0x4001_3008, 3),
+        ]
+    );
+    for (pll, div) in [
+        (54, 15),
+        (60, 16),
+        (72, 20),
+        (108, 29),
+        (120, 33),
+        (144, 39),
+    ] {
+        let mut board = fixture(pll * 1000, pll * 500);
+        let snapshot = hw::initialize(&mut board)?;
+        assert_eq!(snapshot.reload(), pll * 1000 - 1);
+        assert_eq!(board.words[&0x4001_6000], div);
+        hw::start_timer(&mut board, snapshot)?;
+        assert_eq!(board.words[&0x4001_3000], pll * 50_000);
+    }
     assert!(!hw::ack_timer(&mut io));
     io.words.insert(0x4001_3010, 1);
     assert!(hw::ack_timer(&mut io));
@@ -78,6 +107,7 @@ fn bad_clock_never_touches_pins() {
         (145_000, 30_000),
         (u32::MAX, 1),
         (12_000, 6_000),
+        (54_000, 13_500), // PCLK / 16 cannot approximate 115200 within 3%.
     ] {
         let mut io = fixture(h, p);
         assert!(hw::initialize(&mut io).is_err(), "{h}/{p}");
@@ -91,7 +121,16 @@ fn failed_readback_stops_initialization() {
         io.stuck = Some(addr);
         assert_eq!(hw::initialize(&mut io), Err(Error::Readback));
         assert!(!io.writes.iter().any(|&(a, _)| a == 0x4001_3008));
+        if addr == 0x4001_d180 {
+            assert!(!io.writes.iter().any(|&(a, _)| a == 0x4001_600c));
+        }
     }
+    let mut io = fixture(120_000, 60_000);
+    io.stuck = Some(0x4001_3008);
+    let clocks = hw::initialize(&mut io).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(hw::start_timer(&mut io, clocks), Err(Error::Readback));
+    assert!(!io.writes.iter().any(|&(a, _)| a == 0x4001_3000));
+    assert!(!io.writes.contains(&(0x4001_3008, 3)));
     let mut io = fixture(120_000, 60_000);
     io.stuck = Some(0x4001_3000);
     let clocks = hw::initialize(&mut io).unwrap_or_else(|e| panic!("{e:?}"));
@@ -113,10 +152,22 @@ fn bounded_uart_no_implicit_retry() -> Result<(), Error> {
     assert_eq!(hw::send(&mut io, 42, 3), Err(Error::TxUncertain));
     assert_eq!(io.writes, [(0x4001_6000, 42)]);
     io.words.insert(0x4001_6014, 1);
+    io.reads.clear();
+    assert_eq!(hw::discard_startup_rx_error(&mut io), 0);
+    assert_eq!(io.reads, [0x4001_6014]);
     assert_eq!(hw::receive(&mut io)?, Some(42));
     for error in [2, 4, 8, 16, 128] {
         io.words.insert(0x4001_6014, 1 | error);
         assert_eq!(hw::receive(&mut io), Err(Error::RxLine));
+        for dr in [0, 1] {
+            io.words.insert(0x4001_6014, 0x40 | error | dr);
+            io.reads.clear();
+            assert_eq!(hw::discard_startup_rx_error(&mut io), error);
+            assert_eq!(
+                io.reads.iter().filter(|&&a| a == 0x4001_6000).count(),
+                dr as usize
+            );
+        }
     }
     Ok(())
 }
