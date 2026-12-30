@@ -61,7 +61,7 @@ MoteFrame 通过通用接口与芯片和板级实现衔接。通用库的固定 
 | --- | --- |
 | 主机环境 | 用于单元测试、离线绘图及工具检查 |
 | Cortex-M33（`thumbv8m.main-none-eabi`） | 通用库交叉编译、Clippy、功能组合消费者和内存／链接探针，另有 FR8029D 裸机与 FreeRTOS 构建 |
-| MH1902T（`thumbv7m-none-eabi`） | 裸机与 FreeRTOS 共用 [UART1](devices/firmware/mh1902t-bringup/README.md#uart1-中断收发) 和 [UART2](devices/firmware/mh1902t-bringup/README.md#uart2-中断收发) 中断驱动，两路默认关闭，可单开或同时启用。两版均通过 UART2 [离线回归与故障注入](devices/firmware/mh1902t-bringup/README.md#uart2-离线验收)及 UART0 实机心跳验证。FreeRTOS 已分别实测 [UART1 双向通信](devices/firmware/mh1902t-bringup/README.md#uart1-实机验收)和 [JP4 上的 UART2 双向通信](devices/firmware/mh1902t-bringup/README.md#uart2-实机验收) |
+| MH1902T（`thumbv7m-none-eabi`） | 裸机与 FreeRTOS 共用 [UART1](devices/firmware/mh1902t-bringup/README.md#uart1-中断收发) 和 [UART2](devices/firmware/mh1902t-bringup/README.md#uart2-中断收发) 中断驱动，两路默认关闭，可单开或同时启用。两版均通过 UART2 [离线回归与故障注入](devices/firmware/mh1902t-bringup/README.md#uart2-离线验收)及 UART0 实机心跳验证。FreeRTOS 实机已验证 [UART1 双向通信](devices/firmware/mh1902t-bringup/README.md#uart1-实机验收)、[UART2 在 JP4 上与串口屏双向通信](devices/firmware/mh1902t-bringup/README.md#uart2-实机验收)和 [UART2 经外挂蓝牙模块的 5 字节双向透传](devices/firmware/mh1902t-bringup/README.md#uart2-蓝牙双向透传实测) |
 | 其他目标 | 交叉编译和实机验证范围以各设备工程的记录为准 |
 
 框架维护通用接口和可复用实现，不预先为每种芯片补齐板级代码。具体适配放在使用
