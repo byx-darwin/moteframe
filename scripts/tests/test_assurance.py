@@ -6,6 +6,7 @@ from pathlib import Path
 import unittest
 
 from scripts import contract_review, delivery, device_evidence as evidence
+from scripts.python_cases import fixture_git_env
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -191,7 +192,6 @@ class Assurance(unittest.TestCase):
     def test_frozen_real_product(self):
         from scripts import check_product
         import tempfile
-        import subprocess
         example = ROOT / "examples/external-services"
         with tempfile.TemporaryDirectory() as tmp:
             product = Path(tmp) / "product"
@@ -201,8 +201,8 @@ class Assurance(unittest.TestCase):
             with manifest.open("a") as stream:
                 stream.write('\n[[bin]]\nname="external-services"\npath="src/main.rs"\nrequired-features=["full"]\n')
             features = ["diagnostics", "logging", "resources"]
-            record = dict(bin="external-services", revision=subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(), profile=dict(
+            record = dict(bin="external-services", revision=delivery.git_output(
+                ROOT, "rev-parse", "HEAD").strip(), profile=dict(
                     target="thumbv8m.main-none-eabi", features=["full"], framework={"moteframe-services": features}))
             delivery.resolved(record, manifest)
             features.pop()
@@ -1071,11 +1071,10 @@ class ProbeAndHistoryTests(unittest.TestCase):
                       list(gate.fields("device-regression")))
 
     def test_product_history_independent_of_framework(self):
-        import os
         import subprocess
         import tempfile
-        clean = {k:v for k,v in os.environ.items() if not k.startswith("GIT_")}
         with tempfile.TemporaryDirectory() as tmp:
+            clean = fixture_git_env(tmp)
             def git(*args):
                 return subprocess.check_output(["git", "-c", "core.hooksPath=/dev/null",
                     "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
@@ -1085,7 +1084,7 @@ class ProbeAndHistoryTests(unittest.TestCase):
                 git("commit", "--quiet", "--allow-empty", "-m", name)
                 return {"artifact": {"product_revision": git("rev-parse", "HEAD")}}
 
-            git("init", "-q")
+            git("init", "-q", "--template=")
             first, second = commit("one"), commit("two")
             git("checkout", "--quiet", "--detach", first["artifact"]["product_revision"])
             other = commit("other")
@@ -1100,7 +1099,7 @@ class ProbeAndHistoryTests(unittest.TestCase):
             (product / "Cargo.toml").write_text('[[bin]]\nname="demo"\n')
             lock = product / "Cargo.lock"
             lock.write_text('version=4\n[[package]]\nname="demo"\nversion="0.1.0"\n')
-            framework = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+            framework = delivery.git_output(ROOT, "rev-parse", "HEAD").strip()
 
             def write_index(name, commit):
                 path = product / name

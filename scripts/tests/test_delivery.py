@@ -71,10 +71,9 @@ class Delivery(unittest.TestCase):
         from scripts import delivery
         import json
         import tempfile
-        import subprocess
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            rev = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=delivery.ROOT, text=True).strip()
+            rev = delivery.git_output(delivery.ROOT, "rev-parse", "HEAD").strip()
             lock = root / "Cargo.lock"
             lock.write_text('version=4\n[[package]]\nname="demo"\nversion="0.1.0"\n')
             (root / "Cargo.toml").write_text('[[bin]]\nname="demo"\n')

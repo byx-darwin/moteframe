@@ -19,6 +19,10 @@ REQUIRED = {
     "test_assurance.Assurance.test_actual_execution",
     "test_assurance.Assurance.test_device_outcomes_cannot_be_substituted",
     "test_assurance.ProbeAndHistoryTests.test_nonzero_exit_cannot_issue_swift_receipt",
+    "test_assurance.ProbeAndHistoryTests.test_product_history_independent_of_framework",
+    "test_profiles.IdentityTests.test_framework_history_real_git",
+    "test_profiles.IdentityTests.test_history_checks_in_commit_hooks",
+    "test_profiles.IdentityTests.test_foreign_history_cannot_prove_an_upgrade",
     "test_profiles.IdentityTests.test_runtime_and_stack_inventory",
     "test_profiles.ProfileTests.test_every_subcase_is_required",
     "test_verification.RustCases.test_dp_matrix_cannot_lose_or_repeat_a_build",
@@ -57,6 +61,14 @@ REQUIRED = {
 SECRET_CASE = "test_secrets.WorktreeScanTests.test_only_public_metadata_in_real_checkouts_is_exempt"
 TCL_CASE = "test_assurance.Assurance.test_nor_tail_must_cover_distinct_states"
 LOCK_CASE = "test_build_cache.CacheTests.test_busy_or_missing_build_lock_skips_profile"
+
+
+def fixture_git_env(folder):
+    """Keep temporary Git writes isolated even if the delivery reader regresses."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_"))}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="",
+               XDG_CONFIG_HOME=os.path.join(folder, ".fixture-config"))
+    return env
 
 
 def inventory(full, *, ci=None):

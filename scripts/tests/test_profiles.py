@@ -1,16 +1,153 @@
 """Negative controls for offline delivery and firmware profile evidence."""
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from scripts import assurance, contract_review, delivery
+from scripts.python_cases import fixture_git_env
 
 
 class IdentityTests(unittest.TestCase):
+    def test_foreign_history_cannot_prove_an_upgrade(self):
+        with patch.dict(os.environ, GIT_ALLOW_PROTOCOL="file", GIT_CONFIG_COUNT="1",
+                        GIT_CONFIG_KEY_0="core.bare", GIT_CONFIG_VALUE_0="true"):
+            child = delivery.git_env()
+            self.assertEqual(child.get("GIT_ALLOW_PROTOCOL"), "")
+            self.assertEqual(child.get("GIT_NO_LAZY_FETCH"), "1")
+            self.assertNotIn("GIT_CONFIG_COUNT", child)
+            self.assertEqual(os.environ["GIT_ALLOW_PROTOCOL"], "file")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = fixture_git_env(tmp)
+            parent, target = Path(tmp) / "caller", Path(tmp) / "product"
+
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                     "-c", "commit.gpgSign=false", *args], cwd=tmp, env=env, text=True, timeout=30).strip()
+
+            for folder in (parent, target):
+                git("init", "-q", "--template=", folder)
+            git("-C", parent, "commit", "--allow-empty", "-qm", "before")
+            git("-C", parent, "commit", "--allow-empty", "-qm", "after")
+            old, new = git("-C", parent, "rev-parse", "HEAD^", "HEAD").splitlines()
+            caller = parent / ".git"
+            for context in (dict(GIT_DIR=str(caller), GIT_WORK_TREE=str(parent)),
+                            dict(GIT_COMMON_DIR=str(caller)),
+                            dict(GIT_OBJECT_DIRECTORY=str(caller / "objects")),
+                            dict(GIT_ALTERNATE_OBJECT_DIRECTORIES=str(caller / "objects"))):
+                with self.subTest(context=list(context)), patch.dict(os.environ, dict(env, **context), clear=True):
+                    delivery.framework_history(parent, old, new)
+                    with self.assertRaisesRegex(ValueError, "framework fast-forward"):
+                        delivery.framework_history(target, old, new)
+                    with self.assertRaisesRegex(ValueError, "product fast-forward"):
+                        delivery.product_history(target, {"artifact": {"product_revision": old}},
+                                                {"artifact": {"product_revision": new}})
+                    for key, value in context.items():
+                        self.assertEqual(os.environ[key], value)
+
+            # An alternate index can hide a staged change with a clean worktree.
+            for name in ("Cargo.toml", "Cargo.lock", "main.rs"):
+                (target / name).write_text("original")
+            git("-C", target, "add", ".")
+            git("-C", target, "commit", "-qm", "source")
+            artifact = dict(source="main.rs", product_revision=git("-C", target, "rev-parse", "HEAD"))
+            delivery.product_checkout(target, artifact)
+            clean_index = parent / "clean.index"
+            clean_index.write_bytes((target / ".git/index").read_bytes())
+            (target / "main.rs").write_text("modified")
+            git("-C", target, "add", "main.rs")
+            (target / "main.rs").write_text("original")
+            with patch.dict(os.environ, GIT_INDEX_FILE=str(clean_index)):
+                with self.assertRaisesRegex(ValueError, "unmatched product checkout"):
+                    delivery.product_checkout(target, artifact)
+
+    def test_history_checks_in_commit_hooks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            env = dict(fixture_git_env(root), PYTHONPATH=str(delivery.ROOT), TEST_PYTHON=sys.executable)
+            main, linked = root / "main", root / "linked tree"
+
+            def git(cwd, *args):
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                     "-c", "commit.gpgSign=false", *args], cwd=cwd, env=env, stderr=subprocess.PIPE, timeout=60)
+
+            git(root, "init", "-q", "--template=", str(main))
+            git(main, "commit", "-qm", "base", "--allow-empty")
+            git(main, "config", "extensions.worktreeConfig", "true")
+            git(main, "worktree", "add", "-q", "--detach", str(linked), "HEAD")
+            configs = [main / ".git/config"]
+            for tree in (main, linked):
+                git(tree, "config", "--worktree", "fixture.owner", tree.name)
+                admin = Path(os.fsdecode(git(tree, "rev-parse", "--absolute-git-dir").strip()))
+                configs.append(admin / "config.worktree")
+                for name in ("selected", "reserved"):
+                    (tree / name).write_text(tree.name + "/" + name)
+                git(tree, "add", "selected", "reserved")
+                (tree / "reserved").write_text("unstaged " + tree.name)
+            hook = main / ".git/hooks/pre-commit"
+            hook.parent.mkdir(exist_ok=True)
+            # Exercise the two real cases without recursively running make check.
+            hook.write_text(
+                '#!/bin/sh\nset -eu\n'
+                'GIT_INDEX_FILE=$(git rev-parse --path-format=absolute --git-path index)\n'
+                'export GIT_INDEX_FILE\n'
+                '"$TEST_PYTHON" -B -m unittest '
+                'scripts.tests.test_assurance.ProbeAndHistoryTests.test_product_history_independent_of_framework '
+                'scripts.tests.test_profiles.IdentityTests.test_framework_history_real_git\n'
+                'echo checked > "$TEST_RECEIPT"\n', newline="\n")
+            hook.chmod(0o755)
+            validator = hook.with_name("commit-msg")
+            validator.write_text('#!/bin/sh\nexec "$TEST_PYTHON" -B -m scripts.commit_message "$1"\n', newline="\n")
+            validator.chmod(0o755)
+            before = [path.read_bytes() for path in configs]
+            for tree, peer in ((main, linked), (linked, main)):
+                with self.subTest(tree=tree.name):
+                    receipt = root / (tree.name + ".ok")
+                    env["TEST_RECEIPT"] = str(receipt)
+                    head = git(tree, "rev-parse", "HEAD")
+                    index = git(tree, "ls-files", "--stage", "-z")
+                    expected = git(tree, "write-tree")
+                    peer_head = git(peer, "rev-parse", "HEAD")
+                    peer_index = git(peer, "ls-files", "--stage", "-z")
+                    self.assertTrue(git(peer, "diff", "--cached", "--name-only"))
+
+                    def assert_isolated():
+                        self.assertEqual([path.read_bytes() for path in configs], before)
+                        self.assertEqual(git(peer, "rev-parse", "HEAD"), peer_head)
+                        self.assertEqual(git(peer, "ls-files", "--stage", "-z"), peer_index)
+                        for folder in (tree, peer):
+                            self.assertEqual((folder / "reserved").read_text(), "unstaged " + folder.name)
+                        self.assertEqual(receipt.read_text().strip(), "checked")
+                        receipt.unlink()
+
+                    with self.assertRaises(subprocess.CalledProcessError) as refused:
+                        git(tree, "commit", "-qm", "invalid subject")
+                    assert_isolated()
+                    self.assertIn(b"Conventional Commits", refused.exception.stderr)
+                    self.assertEqual(git(tree, "rev-parse", "HEAD"), head)
+                    self.assertEqual(git(tree, "ls-files", "--stage", "-z"), index)
+
+                    git(tree, "commit", "-qm", "test: partial", "--only", "--", "selected")
+                    assert_isolated()
+                    self.assertEqual(git(tree, "ls-tree", "--name-only", "HEAD"), b"selected\n")
+                    self.assertEqual(git(tree, "diff", "--cached", "--name-only"), b"reserved\n")
+                    self.assertEqual(git(tree, "ls-files", "--stage", "-z"), index)
+
+                    git(tree, "commit", "-qm", "test: remaining")
+                    assert_isolated()
+                    self.assertEqual(git(tree, "rev-parse", "HEAD^{tree}"), expected)
+                    self.assertEqual(git(tree, "status", "--porcelain"), b" M reserved\n")
+                    # The first caller becomes the peer with its own staged edit.
+                    if tree == main:
+                        git(tree, "add", "reserved")
+
     def test_target_and_attributes_are_independent_inputs(self):
         m3 = ("mh1902t", "thumbv7m-none-eabi", 10, 77, 0x05000200, 0)
         delivery.arm_contract(*m3)
@@ -37,10 +174,12 @@ class IdentityTests(unittest.TestCase):
     def test_framework_history_real_git(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            env = fixture_git_env(root)
             def git(*args):
                 return subprocess.check_output(["git", "-c", "user.name=local", "-c", "user.email=t@example.org",
-                    "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args], cwd=root, text=True).strip()
-            git("init", "-q")
+                    "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                    cwd=root, env=env, text=True).strip()
+            git("init", "-q", "--template=")
             def commit(name):
                 git("commit", "--allow-empty", "-qm", name)
                 return git("rev-parse", "HEAD")
@@ -346,7 +485,7 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(diff(old, inserted.replace("必须", "建议"))["level"], ["HAL-01"])
         self.assertEqual(diff(old, old+"\n#tag\nMore")["text"], ["HAL-01"])
         self.assertEqual(diff(old, old+"\n### More\nNext")["text"], [])
-        tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=delivery.ROOT, text=True).strip()
+        tree = delivery.git_output(delivery.ROOT, "rev-parse", "HEAD^{tree}").strip()
         with self.assertRaisesRegex(ValueError, "commit"):
             delivery.policy_documents(tree)
 

@@ -231,6 +231,8 @@ OTA 用例写入标准输出，ELF 预算写入标准错误。Actions 合并日�
 
 ## 必测用例与工作区
 
+- 提交钩子按当前工作树的暂存区检查。跨仓库核对框架和产品历史、初始化临时测试仓库时，仅隔离对应 Git 子进程的环境。不能让调用方的仓库目录、索引或对象库改变验收结论。
+- 在框架根运行 `python3 -B -m unittest scripts.tests.test_profiles.IdentityTests.test_history_checks_in_commit_hooks scripts.tests.test_profiles.IdentityTests.test_foreign_history_cannot_prove_an_upgrade`。测试在临时主工作树和关联工作树触发历史检查与提交标题校验。拒绝提交须保留 HEAD 和暂存内容，部分提交须保留其他暂存文件，正常提交须匹配预期文件树。每次核对共享配置、两份工作树配置及另一工作树的 HEAD 和索引。另验外部提交历史不能补全空仓库，外部索引不能掩盖产品改动。此项只覆盖主机工具，不操作设备。
 - 运行 `make python-tests` 发现完整主机套件。在 Python 3.14 运行 `python3 -B -m scripts.python_cases reviewed` 复核专项模块。两者均以[必测清单](../../scripts/python_cases.py)逐项比对发现、启动和成功结果。名称重复、漏跑、非预期跳过或失败均阻断。普通新增测试随套件执行，新增关键行为另审必测名称。
 - 本地缺少 Tcl、Gitleaks 或 Windows 缺少 Unix 文件锁时，仅对应测试可标为延后。完整 CI 必须运行三项。专项 CI 在所选模块内必须运行 Tcl 检查。两个 Linux 作业均在准备阶段确保有 Tcl。两项命令各自在成功后写入 python 回执。
 - Gitleaks 对指南锁文件内 test_secrets.py 的 SHA-256 有一条例外，仅匹配指定文件和该字段的整行格式。make skills 独立复算内容摘要。其他路径、字段或长度继续扫描。
@@ -238,6 +240,10 @@ OTA 用例写入标准输出，ELF 预算写入标准错误。Actions 合并日�
 - Mac 日志按步骤核对完整命令序列、时段和回执身份。跨步骤重复、额外命令组和错误标记均阻断。8 项自测各要求唯一匹配的成功输出，5 项编译或类型检查只计编译结果。分列通过、跳过与失败或未验证数。日志缺失、跨尝试、命令替换或缺少成功标记时整体验收失败。
 - 快速反例检查用 `python3 -B -m unittest scripts.tests.test_maintenance`。工作流执行与离线夹具回放单独说明。
 - 汇总按 [CI 清单](../../scripts/assurance.py)复核每个作业的 Require execution receipts 步骤。每个 MF_ 字段必须在该步骤时段及环境区唯一出现，值与预期相同。Python 两组另核对对应命令、单元测试执行数、成功行、通过数、必测数及零延后。全套和专项有重叠，不能相加。
+
+### Git 工作树隔离复验
+
+在基线 `0a017305b507` 加本次修复的无远端副本上，`make check build` 通过。Python 3.11 全套 511 项和 3.14 专项 248 项均通过，零跳过。主工作树与关联工作树均通过 `make hooks`，实际 `commit-msg` 钩子均拒绝了错误标题。主工作树用 `git commit --only` 保留了额外暂存的修改，关联工作树正常提交，两次产生的文件树相同。共享配置、两份工作树配置及钩子文件逐字节未变。本次仅验证本地主机流程，远端 CI 留待推送后核对。
 
 ## 合并本地与远端验收
 

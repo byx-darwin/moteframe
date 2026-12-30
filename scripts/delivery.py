@@ -22,6 +22,21 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def git_env():
+    """Bind Git to the checkout selected by cwd, even inside a commit hook."""
+    # A linked hook exports its administrative directory. Even a main checkout
+    # can export an absolute index. Neither belongs to a product or a fixture.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0",
+               GIT_ALLOW_PROTOCOL="", GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def git_output(folder, *args, text=True):
+    return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=folder,
+                                   env=git_env(), stderr=subprocess.DEVNULL, text=text, timeout=30)
+
+
 def required_paths(graph, active):
     """Trace a missing dependency from the nearest selected root, including cyclic graphs."""
     indirect = {v for name in active for v in graph[name].get("requires", [])}
@@ -92,8 +107,7 @@ def policy_documents(revision):
         raise ValueError("invalid framework revision")
 
     def git(*args):
-        return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=ROOT, text=True,
-                                       stderr=subprocess.DEVNULL, timeout=30)
+        return git_output(ROOT, *args)
 
     if git("cat-file", "-t", revision).strip() != "commit":
         raise ValueError("expected a framework commit")
@@ -313,12 +327,9 @@ def evidence_changes(before, after):
 
 
 def manifest_at(revision, name):
-    def git(*args):
-        return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=ROOT, text=True,
-                                       stderr=subprocess.DEVNULL, timeout=30)
-    if not git("ls-tree", "-z", revision, "--", ":(literal)"+name):
+    if not git_output(ROOT, "ls-tree", "-z", revision, "--", ":(literal)"+name):
         return None
-    return git("show", revision+":"+name)
+    return git_output(ROOT, "show", revision+":"+name)
 
 
 def manifest_features(text):
@@ -572,9 +583,8 @@ def compare_policies(before, after):
     old, new = policy_documents(before), policy_documents(after)
     changes = policy_changes(old, new)
     # Treat renames as removal plus addition to show both ends of a moved API.
-    paths = subprocess.check_output(
-        ["git", "--no-replace-objects", "diff", "--no-ext-diff", "--no-renames",
-         "--name-only", "-z", before, after, "--"], cwd=ROOT, timeout=30)
+    paths = git_output(ROOT, "diff", "--no-ext-diff", "--no-renames",
+                       "--name-only", "-z", before, after, "--", text=False)
     files = [part.decode() for part in paths.split(b"\0") if part]
     review = review_scope(files, before, after)
     review["evidence_routes"] = evidence_changes(old, new)
@@ -631,8 +641,7 @@ def artifact_fields(item):
 
 def product_checkout(folder, artifact):
     def git(*args):
-        return subprocess.check_output(["git", *args], cwd=folder, stderr=subprocess.DEVNULL,
-                                       text=True, timeout=30).strip()
+        return git_output(folder, *args).strip()
 
     source = folder.resolve() / artifact["source"]
     if (source.resolve() != source or not source.is_file()
@@ -828,7 +837,7 @@ def framework_history(folder, before, after):
     if before == after:
         return
     result = subprocess.run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", before, after],
-                            cwd=folder, stderr=subprocess.DEVNULL, timeout=30)
+                            cwd=folder, env=git_env(), stderr=subprocess.DEVNULL, timeout=30)
     if result.returncode:
         raise ValueError("framework fast-forward unproven: check history or supply a reviewed rollback")
 
@@ -842,7 +851,7 @@ def product_history(folder, old, new):
     if before == after:
         return
     result = subprocess.run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", before, after],
-                            cwd=folder, stderr=subprocess.DEVNULL, timeout=30)
+                            cwd=folder, env=git_env(), stderr=subprocess.DEVNULL, timeout=30)
     if result.returncode:
         raise ValueError("product fast-forward unproven: recover history or supply --rollback with historical evidence")
 
@@ -1025,8 +1034,7 @@ def downstream(path, binary, previous=None, strict=False, rollback=None, framewo
     framework = framework.resolve()
 
     def head():
-        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=framework, text=True,
-                                       stderr=subprocess.DEVNULL, timeout=30).strip()
+        return git_output(framework, "rev-parse", "HEAD").strip()
 
     revision = head()
     record = json.loads(read(path), object_pairs_hook=unique)
@@ -1052,9 +1060,8 @@ def downstream(path, binary, previous=None, strict=False, rollback=None, framewo
         if "profile" not in record:
             raise ValueError("missing release selection")
         def clean():
-            return head() == revision and not subprocess.check_output(
-                ["git", "status", "--porcelain", "--untracked-files=all"], cwd=framework,
-                stderr=subprocess.DEVNULL, timeout=30)
+            return head() == revision and not git_output(
+                framework, "status", "--porcelain", "--untracked-files=all", text=False)
         if not clean():
             raise ValueError("expected a clean framework")
         if elf:
