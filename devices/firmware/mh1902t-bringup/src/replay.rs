@@ -13,6 +13,9 @@ mod extra;
 #[cfg(feature = "uart1")]
 #[path = "uart1_replay.rs"]
 pub(super) mod serial;
+#[cfg(feature = "uart2")]
+#[path = "uart2_replay.rs"]
+pub(super) mod serial2;
 
 pub(super) struct Bus;
 #[unsafe(no_mangle)]
@@ -76,6 +79,12 @@ impl Registers for Bus {
             #[cfg(feature = "uart1-rx-hex")]
             R::Direction(super::hw::Port::D) | R::Pull(super::hw::Port::D) => {
                 serial::read(reg.address())
+            }
+            #[cfg(feature = "uart2")]
+            R::Alt(super::hw::Port::C) => serial2::read(reg.address()),
+            #[cfg(feature = "uart2")]
+            R::Extra(_) if (0x4001_5000..0x4001_5100).contains(&reg.address()) => {
+                serial2::read(reg.address())
             }
             #[cfg(feature = "uart1")]
             R::Alt(super::hw::Port::D) => serial::read(reg.address()),
@@ -147,11 +156,21 @@ impl Registers for Bus {
             R::Gate if fault() == 66 => GATE.store(v | 2, Relaxed),
             #[cfg(feature = "uart1-rx-diag")]
             R::Gate if fault() == 71 => GATE.store(v & !2, Relaxed),
+            #[cfg(feature = "uart2")]
+            R::Gate if fault() == 88 => GATE.store(v & !4, Relaxed),
             R::Gate => GATE.store(v, Relaxed),
             R::Reset if v == 0x20_0001 => {}
             #[cfg(feature = "uart1-rx-hex")]
             R::Direction(super::hw::Port::D) | R::Pull(super::hw::Port::D) => {
                 serial::write(reg.address(), v)
+            }
+            #[cfg(feature = "uart2")]
+            R::Alt(super::hw::Port::C) => serial2::write(reg.address(), v),
+            #[cfg(feature = "uart2")]
+            R::Reset if v == 4 => serial2::write(reg.address(), v),
+            #[cfg(feature = "uart2")]
+            R::Extra(_) if (0x4001_5000..0x4001_5100).contains(&reg.address()) => {
+                serial2::write(reg.address(), v)
             }
             #[cfg(feature = "uart1")]
             R::Alt(super::hw::Port::D) => serial::write(reg.address(), v),
@@ -238,9 +257,41 @@ impl Registers for Bus {
 #[cfg(all(feature = "pwm", feature = "watchdog"))]
 #[unsafe(no_mangle)]
 pub(super) static SHUTDOWNS: AtomicU32 = AtomicU32::new(0);
+
+// Use the same interleaving, but keep the banks, IRQ checks and data independent.
+#[cfg(any(feature = "uart1", feature = "uart2"))]
+fn interleave(space: &AtomicU32, rx: &AtomicU32, pend: impl Fn(u32)) {
+    space.store(1, Relaxed);
+    pend(2);
+    rx.store(2, Relaxed);
+    pend(12);
+    space.store(1, Relaxed);
+    pend(2);
+}
+
+#[cfg(feature = "uart2")]
+static PORT_STOPS: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(feature = "uart2")]
+pub(super) fn port_shutdown(irq: u32) {
+    // Only the terminal path writes this trace, with interrupts masked.
+    // Observe the ports that still own resources, including failed rollbacks.
+    #[cfg(all(feature = "pwm", feature = "watchdog"))]
+    if SHUTDOWNS.load(Relaxed) != 1 {
+        super::fail(53);
+    }
+    let prior = PORT_STOPS.load(Relaxed);
+    if prior > 0xff {
+        super::fail(53);
+    }
+    PORT_STOPS.store((prior << 8) | irq, Relaxed);
+}
+
 pub(super) fn before_wait() {
     #[cfg(feature = "uart1")]
     serial::before_wait();
+    #[cfg(feature = "uart2")]
+    serial2::before_wait();
     if UART_ONLY {
         WAITS.fetch_add(1, Relaxed);
     }
@@ -284,6 +335,7 @@ pub(super) fn checkpoint() {
         || GATE.load(Relaxed)
             != 0x30_0001
                 | (u32::from(uart1_clock) << 1)
+                | (u32::from(cfg!(feature = "uart2")) << 2)
                 | (u32::from(cfg!(feature = "i2c")) << 18)
                 | (u32::from(cfg!(feature = "spi")) << 8)
                 | (u32::from(cfg!(feature = "adc")) << 30)
@@ -298,6 +350,8 @@ pub(super) fn checkpoint() {
 pub(super) fn exit(code: u32) -> ! {
     #[cfg(feature = "uart1")]
     serial::report();
+    #[cfg(feature = "uart2")]
+    serial2::report();
     if UART_ONLY {
         // The host compares actual THR and RBR accesses, even on terminal errors.
         let mut line = *b"UART 0 0 0 0 00\n\0";
@@ -371,5 +425,24 @@ pub(super) fn exit(code: u32) -> ! {
     unsafe {
         asm!("bkpt #0xab",inout("r0")4u32=>_,inout("r1")message.as_ptr()=>_,options(nostack));
         asm!("bkpt #0xab",in("r0")0x18u32,in("r1")if code==0{0x20026u32}else{0x20023u32},options(noreturn));
+    }
+}
+
+#[cfg(any(feature = "uart1", feature = "uart2"))]
+fn ledger(words: &[u32]) {
+    let mut text = [0u8; 10];
+    for (index, &word) in words.iter().enumerate() {
+        let mut value = word;
+        for ch in text[..8].iter_mut().rev() {
+            *ch = b"0123456789abcdef"[(value & 15) as usize];
+            value >>= 4;
+        }
+        if index + 1 == words.len() {
+            text[8] = b'\n';
+        }
+        // SAFETY: QEMU SYS_WRITE0 consumes the live, terminated slice synchronously.
+        unsafe {
+            asm!("bkpt #0xab",inout("r0")4u32=>_,inout("r1")text.as_ptr()=>_,options(nostack));
+        }
     }
 }

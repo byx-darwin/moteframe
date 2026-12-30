@@ -285,8 +285,9 @@ class BoundaryTests(unittest.TestCase):
             fw + "src/reference.s", fw + "src/reference.rs", fw + "src/replay.rs", fw + "src/lib.rs",
             fw + "src/replay_main.rs", fw + "src/optional.rs", fw + "src/optional_replay.rs",
             fw + "src/uart1.rs", fw + "src/uart1_replay.rs", fw + "uart1_replay.x",
-            chip + "tests/optional.rs", chip + "tests/uart1.rs",
-            *(chip + "src/peripherals/" + module + ".rs" for module in ("i2c", "spi", "pwm", "watchdog", "adc", "uart1")),
+            fw + "src/serial.rs", fw + "src/uart2.rs", fw + "src/uart2_replay.rs",
+            chip + "tests/optional.rs", chip + "tests/uart1.rs", chip + "tests/uart2.rs",
+            *(chip + "src/peripherals/" + module + ".rs" for module in ("i2c", "spi", "pwm", "watchdog", "adc", "uart", "uart1", "uart2")),
         ]), [])
         for path in ["sdk/driver.c", "target/model.elf", "boot.bin", "chip.pdf", "private.json"]:
             for prefix in [chip, fw]:

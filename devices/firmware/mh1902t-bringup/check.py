@@ -64,7 +64,7 @@ def tables(data):
     return entry, sections, symbols
 
 
-def check_image(image, freertos=False, *, reference=False, uart1=False, verbose=True):
+def check_image(image, freertos=False, *, reference=False, uart1=False, uart2=False, verbose=True):
     data = image.read_bytes()
     entry, sections, symbols = tables(data)
     base_address = 0x01001000 if reference else 0
@@ -91,8 +91,13 @@ def check_image(image, freertos=False, *, reference=False, uart1=False, verbose=
                 for slot, handler in [(2, "Unexpected"), (3, "HardFault"), (11, "Svc"),
                                       (14, "PendSv"), (15, "SysTick")]:
                     require(handler in symbols and vectors[slot] == symbols[handler][0], f"Wrong vector: {handler}")
+                handlers = {9: "Timer0"}
+                if uart1:
+                    handlers[6] = "Uart1Irq"
+                if uart2:
+                    handlers[29] = "Uart2Irq"
                 for irq in range(33):
-                    handler = "Timer0" if irq == 9 else "Uart1Irq" if uart1 and irq == 6 else "Unexpected"
+                    handler = handlers.get(irq, "Unexpected")
                     require(handler in symbols and vectors[irq + 16] == symbols[handler][0]
                             and vectors[irq + 16] & 1,
                             f"Wrong external IRQ {irq}")
@@ -103,6 +108,8 @@ def check_image(image, freertos=False, *, reference=False, uart1=False, verbose=
     require(vectors and end <= bottom, "Missing vectors or static RAM overlaps MSP")
     require(("UART1_PORT" in symbols) == uart1 and ("Uart1Irq" in symbols) == uart1,
             "Unexpected UART1 handler or queues")
+    require(("UART2_PORT" in symbols) == uart2 and ("Uart2Irq" in symbols) == uart2,
+            "Unexpected UART2 handler or queues")
     tasks = []
     for name in ("idle_stack", "heartbeat_stack"):
         require((name in symbols) == freertos, f"Unexpected stack layout for {name}")
@@ -192,9 +199,9 @@ def reference_layout(data, replay):
     start = 0x01001000
     require(("REPLAY_CASE" in symbols) == replay, "Wrong reference/replay binary")
     require(symbols["ReferenceVectors"][0] == start, "Wrong reference VTOR")
-    split = replay and "UART1_PORT" in symbols
+    split = replay and ("UART1_PORT" in symbols or "UART2_PORT" in symbols)
     require(("__sim_start" in symbols) == split and ("__sim_end" in symbols) == split,
-            "Simulator overlay is exclusive to UART1 replay")
+            "Simulator overlay is exclusive to interrupt UART replay")
     if split:
         require(symbols["Reset"][0] == start + 197, "Moved replay reset entry")
     overlay = False
@@ -244,7 +251,8 @@ def rollback_line(fault, code, symbols):
     adc = pwm or fault in (15, 26)
     spi = adc or fault in (12, 18, 28, 29, 31, 34)
     words = (
-        code, cleanup.get(fault, 0) | (0x4000 if "UART1_PORT" in symbols else 0),
+        code, cleanup.get(fault, 0) | (0x4000 if "UART1_PORT" in symbols else 0)
+        | (0x8000 if "UART2_PORT" in symbols else 0),
         int(fault == 25), int(fault in (24, 30, 31, 32)), 8 if spi and "SPI_SAMPLE" in symbols else 0,
         0x5e if fault == 26 else 0x11e if adc and "ADC_SAMPLE" in symbols else 0,
         15 if fault in (20, 21, 30, 33) else 0,
@@ -258,20 +266,23 @@ def rollback_line(fault, code, symbols):
     return "".join(f"{value:08x}" for value in words)
 
 
-def uart1_line(fault, code):
+def uart1_line(fault, code, dual=False):
     """IRQ6 ledger: resets, IRQs, IER, NVIC, mux, gate, RX reads/count/value,
     TX writes/value, first cause, recoveries, cleanup flags and RX FIFO residue."""
     mux = 0xffff_f0ff
     if code in (9, 40):
         words = (0, 0, 0, 0, 0xffff_ffff, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    elif dual and fault in (90, 91):
+        words = (1, 0, 0, 0, mux, 2, 0, 0, 0, 0, 0, 0, 0, 0xc080 if fault == 91 else 0x4000)
     elif fault in (5, 11, 12, 14, 54, 60):
         # No peer handshake. Disable interrupts but hold mux and clock until reset.
-        words = (1, 0, 0, 0, mux, 2, 0, 0, 0, 0, 0, 0, 0, 0x4202 if fault == 12 else 0x4000)
+        words = (1, 0, 0, 0, mux, 2, 0, 0, 0, 0, 0, 0, 0, (0x4202 if fault == 12 else 0x4000) | (0x8000 if dual else 0))
     elif fault == 53:
         words = (1, 10, 5, 64, mux, 2, 120, 120, 0x75767778, 0, 0, 0, 0, 0)
     elif fault in (44, 45):
         dirty = fault == 45
-        words = (1, 0, 0, 0, mux if dirty else 0xffff_ffff, 0, 0, 0, 0, 0, 0, 0, 0,
+        words = (1, 0, 0, 0, mux if dirty else 0xffff_ffff, 0, 0, 0, 0, 0, 0,
+                 int.from_bytes(b"DIVR", "little"), 0,
                  0x4040 if dirty else 0)
     elif fault == 56:
         words = (1, 0, 5, 0, mux, 2, 0, 0, 0, 0, 0, 0, 0, 0x80004040)
@@ -279,6 +290,8 @@ def uart1_line(fault, code):
         retry = int(fault == 51)
         words = (2, 1 + retry, 0, 0, mux, 2, 0, 0, 0, 0, 0, 0x108, retry, 0x4040)
     else:
+        if dual and fault in (94, 95, 97, 104):
+            fault = 0  # UART2-only injection. Demand a clean UART1 trace.
         cause = {0: 0, 46: 0x108, 47: 0x200, 48: 0x302, 49: 0x400, 52: 0x108,
                  55: 0x108, 57: 0x302}[fault]
         retry = int(cause != 0)
@@ -291,10 +304,67 @@ def uart1_line(fault, code):
     return "".join(f"{word:08x}" for word in words)
 
 
+UART2_FAULTS = range(88, 111)
+
+
+def uart2_cases(symbols):
+    """Required fault selectors for this UART2 image, excluding common startup checks."""
+    require("UART2_PORT" in symbols, "Missing UART2 replay observations")
+    if "UART1_MONITOR_STOP" in symbols:
+        return (61,)
+    if "UART1_PORT" in symbols:
+        return (11, 12, 14, 90, 91) if "SHUTDOWNS" in symbols else (46, 47, 49, 94, 95, 97, 104)
+    return (5, *UART2_FAULTS)
+
+
+def uart2_line(fault, code, dual):
+    """IRQ29 ledger, plus delayed reads, receiver busy, uncertain masks and shutdown trace."""
+    initial, mux = 0x2aba_a5a5, 0xea8a_a5a5
+    nvic = 1 << 29
+    peer = 0x4000 if dual else 0
+    stops = 0
+    if code in (9, 40):
+        words = (0, 0, 0, 0, initial, *([0] * 10))
+    elif fault in (88, 89, 90, 91, 92, 109):
+        dirty = fault in (91, 109)
+        tag = {88: b"GATE", 89: b"PMUX", 90: b"DIVR", 91: b"DIVR",
+               92: b"DLAB", 109: b"LS18"}[fault]
+        words = (int(fault >= 90), 0, 0, 0, mux if dirty else initial, 0, *([0] * 5),
+                 int.from_bytes(tag, "little"), 0,
+                 peer | (0x8080 if dirty else 0), 0)
+        stops = 29 if dirty else 0
+    elif fault in (5, 11, 12, 14, 101):
+        words = (1, 0, 0, 0, mux, 4, *([0] * 7), peer | (0x8202 if fault == 12 else 0x8000), 0)
+        stops = 29
+    elif fault in (98, 99, 103, 106, 107, 108, 110):
+        words = (1 if fault == 106 else 2, 1 + int(fault == 99), 0, 0,
+                 mux ^ (1 << 30) if fault == 106 else mux, 4, *([0] * 5), 0x108,
+                 int(fault in (99, 107)), 0x8000 if fault == 107 else 0x8080,
+                 int(fault in (99, 103, 106)))
+        stops = 29
+    elif fault == 104:
+        words = (1, 21, 5, nvic, mux, 4, 244, 244, 0xf1f2f3f4, 0, 0, 0, 0, 0, 0)
+    else:
+        cause = {0: 0, 46: 0, 47: 0, 49: 0, 61: 0, 93: 0, 94: 0x108, 95: 0x200,
+                 96: 0x302, 97: 0x400, 100: 0x108, 102: 0x108, 105: 0x302}[fault]
+        retry = int(cause != 0)
+        words = (1 + retry, 9 if fault == 95 else 4 + retry, 5, nvic, mux, 4,
+                 66 if fault == 95 else 2, 2, 0xd1d2, 3 if fault == 97 else 2,
+                 0xab81fe if fault == 97 else 0x81fe, cause, retry, 0, 0)
+    if dual and code not in (0, 9, 40):
+        stops = (stops << 8) | 6
+    words += (31 if fault == 93 else 0, int(fault == 108), int(fault == 110), stops, fault)
+    return "".join(f"{word:08x}" for word in words)
+
+
 def run_replay(data, expected, fault=0, *, uart_only=True, monitor=None):
     """MPS2 maps 16 KiB at 0x01000000. Bootstrap from two vector words at zero."""
     vector = reference_layout(data, True)
     _, sections, symbols = tables(data)
+    if "UART2_PORT" in symbols or fault >= UART2_FAULTS.start:
+        startup = (fault == 0 and expected in (0, 9)) or (fault == 40 and expected == 40)
+        require(startup or fault in uart2_cases(symbols),
+                f"Unknown UART2 replay case {fault} for this configuration")
     require(symbols["__data_load"][0] + symbols["__data_end"][0] - RAM <= 0x01004000,
             "Replay exceeds MPS2 block RAM")
     blob = bytearray(data)
@@ -325,15 +395,19 @@ def run_replay(data, expected, fault=0, *, uart_only=True, monitor=None):
         if 11 <= fault <= 34:
             require("SHUTDOWNS" in symbols, "Missing rollback observations")
             lines.insert(0, rollback_line(fault, expected, symbols))
+        if "UART2_PORT" in symbols:
+            lines.insert(0, uart2_line(fault, expected, "UART1_PORT" in symbols))
         if monitor is not None:
             stream, ledger = monitor
             require("UART1_MONITOR_STOP" in symbols and not uart_only,
                     "Missing receive-only firmware")
             lines[:0] = [stream.hex(), "".join(f"{word:08x}" for word in ledger)]
         elif "UART1_PORT" in symbols:
-            lines.insert(0, uart1_line(fault, expected))
+            lines.insert(0, uart1_line(fault, expected, "UART2_PORT" in symbols))
         require(result == (int(expected != 0), lines),
                 f"Replay case {fault}: expected {lines}, got {result}")
+        # The UART2 ledger also confirms this byte on the simulated target.
+        return blob[pos]
 
 
 def run_reference(freertos, options=()):
@@ -341,16 +415,19 @@ def run_reference(freertos, options=()):
     for profile in ("sdk-reference", "sdk-replay"):
         image = build(profile, freertos, options)
         print(",".join((profile, *options)), name, end=" ")
-        damaged = check_image(image, freertos, reference=True, uart1="uart1" in options)
+        damaged = check_image(image, freertos, reference=True, uart1="uart1" in options,
+                              uart2="uart2" in options)
         data = image.read_bytes()
         reference_layout(data, profile == "sdk-replay")
         if profile == "sdk-replay":
-            uart_only = not set(options).intersection((*OPTIONS, "uart1"))
+            uart_only = not set(options).intersection((*OPTIONS, "uart1", "uart2"))
             run_replay(data, 0, uart_only=uart_only)
             run_replay(damaged, 9, uart_only=uart_only)
             if "resources" in options:
                 run_replay(data, 40, 40, uart_only=uart_only)
             serial = ", IRQ6 RX/TX" if "uart1" in options else ""
+            if "uart2" in options:
+                serial += ", IRQ29 RX/TX"
             print(f"PASS {name} reference handoff, IRQ9{serial}, three beats and bad init rejection")
 
 
@@ -368,6 +445,11 @@ if __name__ == "__main__":
         run_reference(rtos, ("uart1",))
         run_reference(rtos, ("uart1", *SERVICES))
         run_reference(rtos, ("uart1", *OPTIONS, *SERVICES))
+        run_reference(rtos, ("uart2",))
+        run_reference(rtos, ("uart2", *SERVICES))
+        run_reference(rtos, ("uart2", *OPTIONS, *SERVICES))
+        run_reference(rtos, ("uart1", "uart2"))
+        run_reference(rtos, ("uart1", "uart2", *OPTIONS, *SERVICES))
         run_reference(rtos, OPTIONS + SERVICES)
         for opts in [*((f,) for f in OPTIONS), OPTIONS]:
             run_reference(rtos, opts)

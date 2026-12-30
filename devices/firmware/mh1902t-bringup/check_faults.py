@@ -55,6 +55,110 @@ class ModelFaults(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return self.tmp / "target" / check.TARGET / "release" / name
 
+    def test_uart2_feature(self):
+        for manifest, package, expected in (
+                (self.fw, "mh1902t-bringup", ["mh1902t-chip/uart2"]),
+                (self.tmp / "chips/megahunt/mh1902t", "mh1902t-chip", [])):
+            raw = subprocess.check_output(
+                ["cargo", "metadata", "--no-deps", "--frozen", "--format-version", "1",
+                 "--manifest-path", str(manifest / "Cargo.toml")], env=self.env, text=True)
+            features, = [p["features"] for p in json.loads(raw)["packages"] if p["name"] == package]
+            self.assertEqual(features.get("uart2"), expected)
+            self.assertEqual(features["default"], [])
+        for rtos in (False, True):
+            self.build(rtos, "optional peripherals require", "offline-model,uart2")
+            self.build(rtos, "standalone receiver", "sdk-reference,uart1-rx-diag,uart2")
+        # The newly routed pad must not change exhaustive matches in existing
+        # applications that leave UART2 disabled. Compile a disposable caller.
+        with (self.fw / "src/reference.rs").open("a") as source:
+            source.write("\nconst _: mh1902t_chip::Pad = mh1902t_chip::Pad::Pc10;\n")
+        self.build(False, "error[E0599]", "sdk-reference,uart1")
+        self.build(False, profile="sdk-reference,uart2")
+
+    def test_uart2_vector(self):
+        for rtos in (False, True):
+            for features in ("", ",uart1", ",uart2", ",uart1,uart2", ",uart1-rx-hex,uart2"):
+                with self.subTest(rtos=rtos, features=features):
+                    image = self.build(rtos, profile="sdk-reference" + features)
+                    check.check_image(image, rtos, reference=True, uart1="uart1" in features,
+                                      uart2="uart2" in features, verbose=False)
+                    check.reference_layout(image.read_bytes(), False)
+                    symbols = check.tables(image.read_bytes())[2]
+                    for sym in ("UART2_PORT", "UART2_OWNED", "Uart2Irq"):
+                        self.assertEqual(sym in symbols, "uart2" in features)
+        self.change("src/reference.s", ".word Uart2Irq", ".word Uart1Irq")
+        for rtos in (False, True):
+            wrong = self.build(rtos, profile="sdk-reference,uart1,uart2")
+            with self.assertRaisesRegex(SystemExit, "IRQ 29"):
+                check.check_image(wrong, rtos, reference=True, uart1=True, uart2=True)
+
+    def uart2_matrix(self, rtos, profile, cases):
+        raw = self.build(rtos, profile=profile).read_bytes()
+        observed = []
+        for case, code in cases:
+            with self.subTest(rtos=rtos, fault=case):
+                observed.append(check.run_replay(raw, code, case, uart_only=False))
+        # Count completed runs, not the input list. A repeated passing case
+        # must not replace another selector in this scheduler and image.
+        self.assertCountEqual(observed, check.uart2_cases(check.tables(raw)[2]))
+        return raw
+
+    def test_uart2_faults(self):
+        # Gate, mux, divisor and failed rollback, DLAB stuck/late, RX line,
+        # overflow, TX stall/uncertainty, dirty recovery and rearm, IRQ races,
+        # active receiver, initial read-to-clear status and an uncertain mask.
+        cases = [(5, 18), (88, 49), (89, 49), (90, 49), (91, 49),
+                 (92, 49), (93, 0), (94, 0), (95, 0), (96, 0), (97, 0),
+                 (98, 51), (99, 52), (100, 0), (101, 50), (102, 0),
+                 (103, 51), (104, 0), (105, 0), (106, 51), (107, 50),
+                 (108, 51), (109, 49), (110, 51)]
+        for rtos in (False, True):
+            raw = self.uart2_matrix(rtos, "sdk-replay,uart2", cases)
+            for invalid in (46, 61, 255):
+                with self.assertRaisesRegex(SystemExit, "Unknown UART2 replay"):
+                    check.run_replay(raw, 0, invalid, uart_only=False)
+            wrong = self.build(rtos, profile="sdk-replay,i2c").read_bytes()
+            for invalid in (94, 104, 255):
+                with self.assertRaisesRegex(SystemExit, "Missing UART2"):
+                    check.run_replay(wrong, 0, invalid, uart_only=False)
+
+        # Shortening the quiet interval must fail even on a clean RX line.
+        quiet = "self.quiet_start.load(Relaxed)) >= "
+        self.change("src/serial.rs", quiet + "2", quiet + "1")
+        for rtos in (False, True):
+            early = self.build(rtos, profile="sdk-replay,uart2").read_bytes()
+            for case, code in ((94, 0), (103, 51), (108, 51)):
+                with self.assertRaisesRegex(SystemExit, f"Replay case {case}:"):
+                    check.run_replay(early, code, case, uart_only=False)
+        self.change("src/serial.rs", quiet + "1", quiet + "2")
+        self.change("src/uart2_replay.rs", "LAG.store(31, Relaxed)", "LAG.store(1, Relaxed)")
+        for rtos in (False, True):
+            early = self.build(rtos, profile="sdk-replay,uart2").read_bytes()
+            with self.assertRaisesRegex(SystemExit, "Replay case 93:"):
+                check.run_replay(early, 0, 93, uart_only=False)
+
+    def test_uart2_dual(self):
+        combined = ",".join(("sdk-replay", "uart1", "uart2", *check.OPTIONS, *check.SERVICES))
+        for rtos in (False, True):
+            # Fault only one port. The other must see exactly its own bytes and IRQs.
+            raw = self.uart2_matrix(rtos, "sdk-replay,uart1,uart2",
+                                    [(case, 0) for case in (46, 47, 49, 94, 95, 97, 104)])
+            with self.assertRaisesRegex(SystemExit, "Unknown UART2 replay"):
+                check.run_replay(raw, 0, 93, uart_only=False)
+            self.uart2_matrix(rtos, combined, [(11, 31), (12, 32), (14, 34), (90, 49), (91, 49)])
+
+        # The final retained bits alone cannot establish shutdown order or count.
+        second = "uart2::UART2_PORT.shutdown();"
+        first = "uart1::UART1_PORT.shutdown();"
+        sequence = second + '\n        #[cfg(feature = "uart1")]\n        ' + first
+        for changed in (first + "\n        " + second, sequence + "\n        " + first):
+            self.change("src/reference.rs", sequence, changed)
+            for rtos in (False, True):
+                wrong = self.build(rtos, profile=combined).read_bytes()
+                with self.assertRaisesRegex(SystemExit, "Replay case 11:"):
+                    check.run_replay(wrong, 31, 11, uart_only=False)
+            self.change("src/reference.rs", changed, sequence)
+
     def test_uart1_feature(self):
         metadata = subprocess.check_output(
             ["cargo", "metadata", "--no-deps", "--frozen", "--format-version", "1",
@@ -157,6 +261,10 @@ class ModelFaults(unittest.TestCase):
             # UART0 lost completion after writing CR. Do not retry or echo it.
             check.run_replay(raw, 23, 64, uart_only=False, monitor=(
                 b"U\r", (1, 2, 0, 0, 0xffff_f4ff, 2, 9, 2, 0x2e, 0, 0, 0, 0, 0x4000, 0, 0)))
+            # A passive UART1 stays TX-isolated while IRQ29 is transmitting.
+            both = self.build(rtos, profile="sdk-replay,uart1-rx-hex,uart2").read_bytes()
+            check.run_replay(both, 0, 61, uart_only=False, monitor=(
+                b"U" + trace(sample) + b"...", ledger(2, sample)))
             self.check_rx_diagnostics(rtos, trace(sample), ledger)
 
     def check_rx_diagnostics(self, rtos, sample_trace, ledger):

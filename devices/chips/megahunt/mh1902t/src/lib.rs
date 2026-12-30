@@ -67,6 +67,9 @@ pub enum Pad {
     Pd4,
     /// PD5.
     Pd5,
+    /// PC10.
+    #[cfg(feature = "uart2")]
+    Pc10,
 }
 
 impl Pad {
@@ -99,6 +102,8 @@ impl Pad {
             Self::Pc15 => (35, 48),
             Self::Pd4 => (20, 24),
             Self::Pd5 => (21, 25),
+            #[cfg(feature = "uart2")]
+            Self::Pc10 => (34, 43),
         };
         match package {
             Package::Qfn68 => small,
@@ -107,7 +112,12 @@ impl Pad {
     }
 }
 
-/// A complete mux selection. Debug/download routes also reserve their pads.
+/// UART2 alternative, ordered RX then TX. Each pin needs its own ALT column,
+/// so this pair cannot be represented by a single [`Route::alt`] value.
+#[cfg(feature = "uart2")]
+pub const UART2_PC10: [(Pad, u8); 2] = [(Pad::Pc10, 0), (Pad::Pc15, 3)];
+
+/// A uniform mux selection. Debug/download routes also reserve their pads.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Route {
     /// UART0 RX, TX. Reserve for serial download where required.
@@ -226,6 +236,20 @@ impl PinPlan {
             return Err(Conflict::Pad(pad));
         }
         self.pads |= bit;
+        Ok(())
+    }
+
+    /// Reserve the mixed [`UART2_PC10`] route, leaving PC13 available.
+    ///
+    /// # Errors
+    /// Neither pad is acquired if one conflicts (including SPI1 or [`Route::Uart2`]).
+    #[cfg(feature = "uart2")]
+    pub fn reserve_uart2_pc10(&mut self) -> Result<(), Conflict> {
+        let mut next = Self { ..*self };
+        for (pad, _) in UART2_PC10 {
+            next.reserve_pad(pad)?;
+        }
+        *self = next;
         Ok(())
     }
 

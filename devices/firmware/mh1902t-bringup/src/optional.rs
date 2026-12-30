@@ -114,10 +114,20 @@ static SPI_SAMPLE: AtomicU32 = AtomicU32::new(0);
 static ADC_SAMPLE: AtomicU32 = AtomicU32::new(0);
 
 pub(super) fn start() -> Devices {
-    #[cfg(any(feature = "i2c", feature = "spi", feature = "pwm", feature = "uart1"))]
+    #[cfg(any(
+        feature = "i2c",
+        feature = "spi",
+        feature = "pwm",
+        feature = "uart1",
+        feature = "uart2"
+    ))]
     {
         use mh1902t_chip::{PinPlan, Route};
         let mut pins = PinPlan::default();
+        #[cfg(feature = "uart2")]
+        if pins.reserve_uart2_pc10().is_err() {
+            fail(30)
+        }
         for route in [
             Route::Uart0,
             Route::Jtag,
@@ -148,7 +158,8 @@ pub(super) fn start() -> Devices {
             feature = "spi",
             feature = "pwm",
             feature = "watchdog",
-            feature = "uart1"
+            feature = "uart1",
+            feature = "uart2"
         )
     ))]
     let clocks = hw::Clocks::read(&mut Bus).unwrap_or_else(|_| fail(12));
@@ -159,6 +170,8 @@ pub(super) fn start() -> Devices {
     };
     #[cfg(feature = "uart1")]
     super::uart1::start(clocks);
+    #[cfg(feature = "uart2")]
+    super::uart2::start(clocks);
     #[cfg(feature = "i2c")]
     {
         use hw::i2c::{Controller, I2c, NormalAddress7};

@@ -353,9 +353,10 @@ def peripheral_graph(active, ports):
         spec[name] = {"requires": ["board"], "after": ["board"], "needs": ["routes"], "pins": ROUTES[name]}
         for package in ("mh1902t-bringup", "mh1902t-chip"):
             require(active, package, name, name in ports)
-    # Keep the published M4 profiles comparable. UART1 has its own matrix.
+    # Keep the published M4 profiles comparable. Interrupt UARTs have a separate matrix.
     for package in ("mh1902t-bringup", "mh1902t-chip"):
         require(active, package, "uart1", False)
+        require(active, package, "uart2", False)
     if ("moteframe-i2c" in active) != ("i2c" in ports) or "moteframe-services" in active:
         raise ValueError("unexpected bus or service provider")
     return startup(spec, ["board", *ports])
@@ -368,6 +369,10 @@ def reference_routes(source, chip):
     expected = ('Route::Uart0,Route::Jtag,#[cfg(feature="uart1")]Route::Uart1,'
                 '#[cfg(feature="i2c")]Route::I2c0,'
                 '#[cfg(feature="spi")]Route::Spi0,#[cfg(feature="pwm")]Route::Pwm4Pa4,')
+    mixed = '#[cfg(feature="uart2")]ifpins.reserve_uart2_pc10().is_err(){fail(30)}'
+    if (re.sub(r"\s+", "", source).count(mixed) != 1
+            or re.sub(r"\s+", "", chip).count("UART2_PC10:[(Pad,u8);2]=[(Pad::Pc10,0),(Pad::Pc15,3)]") != 1):
+        raise ValueError("review UART2 RX/TX pad selection")
     if compact != expected:
         raise ValueError("review reference route selection")
     for route, pads in {"Uart0": ["PA0", "PA1"], "Uart1": ["PD4", "PD5"],

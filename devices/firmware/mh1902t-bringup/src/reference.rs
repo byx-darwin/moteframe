@@ -14,10 +14,19 @@ use mh1902t_chip::peripherals::{self as hw, Register, Registers};
     feature = "pwm",
     feature = "watchdog",
     feature = "adc",
-    feature = "uart1"
+    feature = "uart1",
+    feature = "uart2"
 ))]
 #[path = "optional.rs"]
 mod optional;
+
+#[cfg(any(feature = "uart1", feature = "uart2"))]
+#[path = "serial.rs"]
+mod serial;
+
+#[cfg(feature = "uart2")]
+#[path = "uart2.rs"]
+mod uart2;
 
 #[cfg(feature = "uart1")]
 #[path = "uart1.rs"]
@@ -47,7 +56,8 @@ impl Registers for Bus {
             feature = "pwm",
             feature = "watchdog",
             feature = "adc",
-            feature = "uart1"
+            feature = "uart1",
+            feature = "uart2"
         ),
         inline(always)
     )]
@@ -68,13 +78,14 @@ impl Registers for Bus {
             feature = "pwm",
             feature = "watchdog",
             feature = "adc",
-            feature = "uart1"
+            feature = "uart1",
+            feature = "uart2"
         ),
         inline(always)
     )]
     fn write(&mut self, r: Register, v: u32) {
         // SAFETY: startup or the sole task owns these aligned registers.
-        // IRQ6 and its owner serialize UART1 access in uart1::with_port.
+        // Each UART owner serializes its own IRQ in serial::Port::with_port.
         unsafe {
             match r.access() {
                 hw::Access::TrimByte => fail(39),
@@ -91,12 +102,14 @@ const OPTIONAL: bool = cfg!(any(
     feature = "pwm",
     feature = "watchdog",
     feature = "adc",
-    feature = "uart1"
+    feature = "uart1",
+    feature = "uart2"
 ));
 
 // SAFETY: reference.x binds the initial MSP, 49 vectors and RAM initialization.
 global_asm!(include_str!("reference.s"), optional = const OPTIONAL as u32,
-            uart1 = const cfg!(feature="uart1") as u32);
+            uart1 = const cfg!(feature="uart1") as u32,
+            uart2 = const cfg!(feature="uart2") as u32);
 #[unsafe(no_mangle)]
 static INITIALIZED: AtomicU32 = AtomicU32::new(0x1902_0001);
 #[unsafe(no_mangle)]
@@ -121,12 +134,15 @@ fn fail(code: u32) -> ! {
         feature = "pwm",
         feature = "watchdog",
         feature = "adc",
-        feature = "uart1"
+        feature = "uart1",
+        feature = "uart2"
     ))]
     if let Err(first) = DIAGNOSTIC.compare_exchange(0, code, Relaxed, Relaxed) {
         optional::interrupted();
+        #[cfg(feature = "uart2")]
+        uart2::UART2_PORT.interrupted();
         #[cfg(feature = "uart1")]
-        uart1::interrupted();
+        uart1::UART1_PORT.interrupted();
         terminal(first);
     }
     #[cfg(not(any(
@@ -135,7 +151,8 @@ fn fail(code: u32) -> ! {
         feature = "pwm",
         feature = "watchdog",
         feature = "adc",
-        feature = "uart1"
+        feature = "uart1",
+        feature = "uart2"
     )))]
     DIAGNOSTIC.store(code, Relaxed);
     #[cfg(any(feature = "logging", feature = "diagnostics"))]
@@ -146,12 +163,15 @@ fn fail(code: u32) -> ! {
         feature = "pwm",
         feature = "watchdog",
         feature = "adc",
-        feature = "uart1"
+        feature = "uart1",
+        feature = "uart2"
     ))]
     {
         optional::shutdown();
+        #[cfg(feature = "uart2")]
+        uart2::UART2_PORT.shutdown();
         #[cfg(feature = "uart1")]
-        uart1::shutdown();
+        uart1::UART1_PORT.shutdown();
         #[cfg(feature = "sdk-replay")]
         if replay::fault() == 21 {
             optional::shutdown();
@@ -280,6 +300,7 @@ extern "C" fn reference_main() -> ! {
         const ADC: u32 = 64;
         const WATCHDOG: u32 = 128;
         const UART1: u32 = 1 << 9; // Keep bit 8 reserved for the unknown-resource probe.
+        const UART2: u32 = 1 << 10;
         // Only the offline reference wiring. PinPlan separately checks pad aliases.
         const REQUIRED: u32 = UART0
             | TIMM0
@@ -289,7 +310,8 @@ extern "C" fn reference_main() -> ! {
             | PWM_PAD
             | ADC
             | WATCHDOG
-            | if cfg!(feature = "uart1") { UART1 } else { 0 };
+            | if cfg!(feature = "uart1") { UART1 } else { 0 }
+            | if cfg!(feature = "uart2") { UART2 } else { 0 };
         let request = UART0
             | TIMM0
             | SYSTICK
@@ -298,6 +320,7 @@ extern "C" fn reference_main() -> ! {
             | (u32::from(cfg!(feature = "pwm")) * PWM_PAD)
             | (u32::from(cfg!(feature = "adc")) * ADC)
             | (u32::from(cfg!(feature = "uart1")) * UART1)
+            | (u32::from(cfg!(feature = "uart2")) * UART2)
             | (u32::from(cfg!(feature = "watchdog")) * WATCHDOG);
         #[cfg(feature = "sdk-replay")]
         let request = if replay::fault() == 40 {
@@ -367,14 +390,14 @@ fn wait() {
     #[cfg(feature = "uart1-rx-hex")]
     let mut monitor = uart1::RxHex::default();
     let start = ticks();
-    #[cfg(all(feature = "freertos", not(feature = "uart1")))]
+    #[cfg(all(feature = "freertos", not(any(feature = "uart1", feature = "uart2"))))]
     // SAFETY: heartbeat is the only application task and owns no lock.
     unsafe {
         mh1902t_bringup::vTaskDelay(100);
     }
-    // UART1 must drain between beats. 64 bytes last only 5.56 ms at
+    // Each UART must drain between beats. 64 bytes last only 5.56 ms at
     // 115200 8N1. Keep the original beat deadline across IRQ wakeups.
-    #[cfg(any(not(feature = "freertos"), feature = "uart1"))]
+    #[cfg(any(not(feature = "freertos"), feature = "uart1", feature = "uart2"))]
     while ticks().wrapping_sub(start) < 100 {
         #[cfg(not(feature = "freertos"))]
         mh1902t_bringup::wait_for_interrupt();
@@ -386,7 +409,11 @@ fn wait() {
         #[cfg(all(feature = "sdk-replay", feature = "uart1"))]
         replay::serial::timed_input(ticks().wrapping_sub(start));
         #[cfg(all(feature = "uart1", not(feature = "uart1-rx-hex")))]
-        uart1::service();
+        uart1::UART1_PORT.service();
+        #[cfg(all(feature = "sdk-replay", feature = "uart2"))]
+        replay::serial2::timed_input(ticks().wrapping_sub(start));
+        #[cfg(feature = "uart2")]
+        uart2::UART2_PORT.service();
         #[cfg(feature = "uart1-rx-hex")]
         if ticks().wrapping_sub(start) < 99 {
             monitor.service();
@@ -426,7 +453,8 @@ extern "C" fn heartbeat(_: *mut core::ffi::c_void) -> ! {
         feature = "pwm",
         feature = "watchdog",
         feature = "adc",
-        feature = "uart1"
+        feature = "uart1",
+        feature = "uart2"
     ))]
     let _devices = optional::start();
     // The ordinary receiver stays silent until armed. The diagnostic profile

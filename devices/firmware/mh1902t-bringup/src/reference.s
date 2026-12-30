@@ -20,7 +20,15 @@ ReferenceVectors:
 .word Unexpected
 .endr
 .word Timer0
-.rept 23
+.rept 19
+.word Unexpected
+.endr
+.if {uart2}
+.word Uart2Irq
+.else
+.word Unexpected
+.endif
+.rept 3
 .word Unexpected
 .endr
 
@@ -43,6 +51,10 @@ Reset:
     .endif
     .if {uart1}
     ldr r0, =UART1_OWNED
+    str r2, [r0]
+    .endif
+    .if {uart2}
+    ldr r0, =UART2_OWNED
     str r2, [r0]
     .endif
     msr control, r2

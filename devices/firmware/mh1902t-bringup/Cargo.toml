@@ -45,6 +45,7 @@ pwm = ["mh1902t-chip/pwm"]
 watchdog = ["mh1902t-chip/watchdog"]
 adc = ["mh1902t-chip/adc"]
 uart1 = ["mh1902t-chip/uart1"]
+uart2 = ["mh1902t-chip/uart2"]
 uart1-rx-hex = ["uart1"]
 uart1-rx-diag = ["uart1-rx-hex"]
 

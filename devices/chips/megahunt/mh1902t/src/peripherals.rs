@@ -10,8 +10,12 @@ pub mod i2c;
 pub mod pwm;
 #[cfg(feature = "spi")]
 pub mod spi;
+#[cfg(any(feature = "uart1", feature = "uart2"))]
+pub mod uart;
 #[cfg(feature = "uart1")]
 pub mod uart1;
+#[cfg(feature = "uart2")]
+pub mod uart2;
 #[cfg(feature = "watchdog")]
 pub mod watchdog;
 
@@ -25,7 +29,8 @@ pub struct Peripheral(u32);
     feature = "pwm",
     feature = "adc",
     feature = "watchdog",
-    feature = "uart1"
+    feature = "uart1",
+    feature = "uart2"
 ))]
 const fn reg(address: u32) -> Register {
     Register::Extra(Peripheral(address))
@@ -55,7 +60,8 @@ pub enum Register {
         feature = "pwm",
         feature = "watchdog",
         feature = "adc",
-        feature = "uart1"
+        feature = "uart1",
+        feature = "uart2"
     ))]
     Extra(Peripheral),
     /// HCLK cycles per millisecond.
@@ -130,7 +136,8 @@ impl Register {
             feature = "pwm",
             feature = "watchdog",
             feature = "adc",
-            feature = "uart1"
+            feature = "uart1",
+            feature = "uart2"
         ),
         allow(
             clippy::inline_always,
@@ -146,7 +153,8 @@ impl Register {
                 feature = "pwm",
                 feature = "watchdog",
                 feature = "adc",
-                feature = "uart1"
+                feature = "uart1",
+                feature = "uart2"
             ))]
             Self::Extra(p) => p.0,
             Self::CoreCount => 0x4001_f02c,

@@ -243,6 +243,23 @@ UART1 = (
     "uart1_unread_hardware_byte_blocks_stop",
 )
 
+UART2 = (
+    "uart2_bounded_irq_and_rx_overflow_invalidate_stream",
+    "uart2_error_quiet_window_and_first_cause",
+    "uart2_fault_does_not_reset_or_drain_uart1",
+    "uart2_interleaved_ring_wrap_and_physical_idle",
+    "uart2_lost_pin_blocks_release_and_recovery",
+    "uart2_mixed_route_reserves_both_pads_atomically",
+    "uart2_mux_divisor_and_masked_restore",
+    "uart2_preflight_rejects_without_writes",
+    "uart2_recovery_does_not_retry_uncertain_mask",
+    "uart2_rx_only_preserves_parked_pc15",
+    "uart2_setup_alias_and_rollback_faults",
+    "uart2_shared_gpio_owner_must_stop_last",
+    "uart2_start_line_error_survives_failed_rollback",
+    "uart2_timeout_and_invalid_bank_never_replay",
+)
+
 FAULTS = (
     "__main__.ModelFaults.test_hardfault_is_not_bad_data",
     "__main__.ModelFaults.test_kernel",
@@ -265,6 +282,10 @@ FAULTS = (
     "__main__.ModelFaults.test_uart1_overlay",
     "__main__.ModelFaults.test_uart1_rx_hex",
     "__main__.ModelFaults.test_uart1_vector",
+    "__main__.ModelFaults.test_uart2_dual",
+    "__main__.ModelFaults.test_uart2_faults",
+    "__main__.ModelFaults.test_uart2_feature",
+    "__main__.ModelFaults.test_uart2_vector",
     "__main__.ModelFaults.test_wrong_timer_vector",
 )
 
@@ -295,6 +316,9 @@ FLASH = ("Flash ranges, application-before-header order and rollback passed.",
          "34 NOR interruptions recovered and 3 damaged inputs rejected.")
 REPLAY = ("", ",resources,logging,diagnostics", ",uart1", ",uart1,resources,logging,diagnostics",
           ",uart1,i2c,spi,pwm,watchdog,adc,resources,logging,diagnostics",
+          ",uart2", ",uart2,resources,logging,diagnostics",
+          ",uart2,i2c,spi,pwm,watchdog,adc,resources,logging,diagnostics",
+          ",uart1,uart2", ",uart1,uart2,i2c,spi,pwm,watchdog,adc,resources,logging,diagnostics",
           ",i2c,spi,pwm,watchdog,adc,resources,logging,diagnostics",
           ",i2c", ",spi", ",pwm", ",watchdog", ",adc", ",i2c,spi,pwm,watchdog,adc")
 
@@ -368,6 +392,8 @@ def qemu(output):
             elif i and lines[i-1].startswith("sdk-replay") and f" {runtime} mh1902t-replay: " in lines[i-1]:
                 profile = lines[i-1].split()[0]
                 serial = ", IRQ6 RX/TX" if "uart1" in profile.split(",") else ""
+                if "uart2" in profile.split(","):
+                    serial += ", IRQ29 RX/TX"
                 if line != f"PASS {runtime} reference handoff, IRQ9{serial}, three beats and bad init rejection":
                     raise ValueError("missing or mismatched QEMU interrupt coverage")
                 profiles.append((runtime, profile))
@@ -393,7 +419,7 @@ CHECKS = {
                 (rust, RUNNER + RUNNER_SIGNED), (rust, RUNNER + RUNNER_SIGNED),
                 (rust, BOOT + RUNNER + RUNNER_SIGNED + TRACE),
                 (rust, BOOT + AB + AB_SIGNED, SIGNED_IMAGES), (rust, BOOT + RADIO), None, None, None),
-    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + OPTIONS + UART1), None, None, None, None,
+    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + OPTIONS + UART1 + UART2), None, None, None, None,
                 (qemu,), (python_suite, FAULTS)),
     "recovery": ((flash,), (python_suite, RECOVERY)),
 }

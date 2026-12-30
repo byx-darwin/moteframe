@@ -176,8 +176,8 @@ fn enabled() -> u32 {
 
 pub(in super::super) fn on_enable() {
     match fault() {
-        54 | 80 => uart1::disable(),
-        81 if RESETS.load(Relaxed) == 2 => uart1::disable(),
+        54 | 80 => uart1::UART1_PORT.disable(),
+        81 if RESETS.load(Relaxed) == 2 => uart1::UART1_PORT.disable(),
         55 if RESETS.load(Relaxed) == 1 => {
             // Interrupt pending between enabling IRQ6 and reading back ISER.
             ERRORS.store(8, Relaxed);
@@ -214,7 +214,7 @@ fn pend(id: u32) {
 }
 
 fn submit(data: &[u8]) {
-    if uart1::with_port(|p| p.enqueue(&mut Bus, data)) != Some(Ok(())) {
+    if uart1::UART1_PORT.with_port(|p| p.enqueue(&mut Bus, data)) != Some(Ok(())) {
         fail(48)
     }
 }
@@ -264,12 +264,12 @@ pub(super) fn before_wait() {
                 submit(&[0xaa, 0xbb]);
                 SPACE.store(1, Relaxed);
                 pend(2);
-                let result = uart1::with_port(|p| p.expire_tx(&mut Bus));
+                let result = uart1::UART1_PORT.with_port(|p| p.expire_tx(&mut Bus));
                 if result != Some(Err(Error::TxTimeout)) {
                     fail(48)
                 }
-                uart1::disable();
-                uart1::note(Error::TxTimeout);
+                uart1::UART1_PORT.disable();
+                uart1::UART1_PORT.note(Error::TxTimeout);
             }
             _ => {
                 RX.store(1, Relaxed);
@@ -284,18 +284,12 @@ pub(super) fn before_wait() {
         // A stale NVIC pending bit is harmless after the UART reset.
         pend(1);
         submit(&[0x11, 0x22]);
-        SPACE.store(1, Relaxed);
-        pend(2);
-        // The receive timeout interrupts a transfer before its second byte.
-        RX.store(2, Relaxed);
-        pend(12);
-        SPACE.store(1, Relaxed);
-        pend(2);
-        if uart1::with_port(|p| p.tx_idle(&mut Bus)) != Some(Ok(false)) {
+        super::interleave(&SPACE, &RX, pend);
+        if uart1::UART1_PORT.with_port(|p| p.tx_idle(&mut Bus)) != Some(Ok(false)) {
             fail(48)
         }
         BUSY.store(0, Relaxed);
-        if uart1::with_port(|p| p.tx_idle(&mut Bus)) != Some(Ok(true)) {
+        if uart1::UART1_PORT.with_port(|p| p.tx_idle(&mut Bus)) != Some(Ok(true)) {
             fail(48)
         }
     }
@@ -376,19 +370,5 @@ pub(super) fn report() {
         #[cfg(feature = "uart1-rx-hex")]
         uart1::UART1_MONITOR_STOP.load(Relaxed),
     ];
-    let mut text = [0u8; 10];
-    for (index, &word) in words.iter().enumerate() {
-        let mut value = word;
-        for ch in text[..8].iter_mut().rev() {
-            *ch = b"0123456789abcdef"[(value & 15) as usize];
-            value >>= 4;
-        }
-        if index + 1 == words.len() {
-            text[8] = b'\n';
-        }
-        // SAFETY: QEMU SYS_WRITE0 consumes the live, terminated slice synchronously.
-        unsafe {
-            asm!("bkpt #0xab",inout("r0")4u32=>_,inout("r1")text.as_ptr()=>_,options(nostack));
-        }
-    }
+    super::ledger(&words);
 }

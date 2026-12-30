@@ -98,10 +98,11 @@ class Delivery(unittest.TestCase):
         active = {"mh1902t-bringup": {"spi"}, "mh1902t-chip": {"spi"}}
         self.assertEqual(budget.peripheral_graph(active, ["spi"]), ["board", "spi"])
         for name in active:
-            active[name].add("uart1")
-            with self.assertRaises(ValueError):
-                budget.peripheral_graph(active, ["spi"])
-            active[name].remove("uart1")
+            for port in ("uart1", "uart2"):
+                active[name].add(port)
+                with self.assertRaises(ValueError):
+                    budget.peripheral_graph(active, ["spi"])
+                active[name].remove(port)
         active["mh1902t-chip"].add("i2c")
         with self.assertRaises(ValueError):
             budget.peripheral_graph(active, ["spi"])
@@ -170,6 +171,12 @@ class Delivery(unittest.TestCase):
         source = (cases.ROOT / "devices/firmware/mh1902t-bringup/src/optional.rs").read_text()
         chip = (cases.ROOT / "devices/chips/megahunt/mh1902t/src/lib.rs").read_text()
         budget.reference_routes(source, chip)
+        for wrong in ("reserve_uart2_pc13", "reserve"):
+            with self.assertRaises(ValueError):
+                budget.reference_routes(source.replace("reserve_uart2_pc10", wrong), chip)
+        for before, after in (("Pc10, 0", "Pc13, 0"), ("Pc10, 0", "Pc10, 3"), ("Pc15, 3", "Pc15, 0")):
+            with self.assertRaises(ValueError):
+                budget.reference_routes(source, chip.replace(before, after))
         with self.assertRaises(ValueError):
             budget.reference_routes(source.replace("Route::Uart1,", ""), chip)
         with self.assertRaises(ValueError):

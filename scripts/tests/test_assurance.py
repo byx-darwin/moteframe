@@ -32,6 +32,7 @@ def outcomes(check):
                 out += (f"sdk-replay{options} {runtime} mh1902t-replay: load=1234 B static=16 B "
                         f"MSP=2048 B task stacks=0 B sha256={'a'*64}\n")
                 serial = ", IRQ6 RX/TX" if "uart1" in options.split(",") else ""
+                serial += ", IRQ29 RX/TX" if "uart2" in options.split(",") else ""
                 out += f"PASS {runtime} reference handoff, IRQ9{serial}, three beats and bad init rejection\n"
     elif check == (evidence.flash,):
         out = "\n".join(evidence.FLASH)
@@ -668,7 +669,8 @@ class Assurance(unittest.TestCase):
         #define GPIO ((GPIO_MODULE_TypeDef *)GPIO_BASE)
         #define UART0_BASE 0x40016000u
         #define UART1_BASE 0x40017000u
-        enum { UART1_IRQn = 6, UART_FIFO_DEPTH = 16, UART_USR_TFNF = 2, UART_USR_BUSY = 1,
+        #define UART2_BASE 0x40015000u
+        enum { UART1_IRQn = 6, UART2_IRQn = 29, UART_FIFO_DEPTH = 16, UART_USR_TFNF = 2, UART_USR_BUSY = 1,
                UART_LCR_DLAB = 128,
                UART_LSR_DR = 1, UART_LSR_TEMT = 64, UART_LSR_PFE = 128, UART_LSR_OE = 2,
                UART_LSR_PE = 4, UART_LSR_FE = 8, UART_LSR_BI = 16,
@@ -722,6 +724,8 @@ class Assurance(unittest.TestCase):
         for old, new in (
             (b"0x40017000u", b"0x40016000u"),
             (b"UART1_IRQn = 6", b"UART1_IRQn = 5"),
+            (b"0x40015000u", b"0x40017000u"),
+            (b"UART2_IRQn = 29", b"UART2_IRQn = 6"),
             (b"UART_FIFO_DEPTH = 16", b"UART_FIFO_DEPTH = 8"),
             (b"UART_IT_ID_CHAR_TIMEOUT = 12", b"UART_IT_ID_CHAR_TIMEOUT = 4"),
             (b"UART_USR_TFNF = 2", b"UART_USR_TFNF = 1"),
@@ -935,7 +939,8 @@ class Assurance(unittest.TestCase):
         from scripts import assurance
         from unittest.mock import patch
         self.assertEqual(len(set(evidence.UART1)), 26)
-        self.assertEqual((len(evidence.FAULTS), len(evidence.RECOVERY), len(evidence.REPLAY)), (22, 16, 12))
+        self.assertEqual(len(set(evidence.UART2)), 14)
+        self.assertEqual((len(evidence.FAULTS), len(evidence.RECOVERY), len(evidence.REPLAY)), (26, 16, 17))
         self.assertEqual(evidence.CHECKS.keys(), assurance.DEVICE_GROUPS.keys())
         for name, checks in evidence.CHECKS.items():
             results = list(map(outcomes, checks))
@@ -955,13 +960,16 @@ class Assurance(unittest.TestCase):
                                  text.replace("... ok", "... ignored", 1), text.replace(check[1][0], "replacement"),
                                  text.replace("0 filtered", "1 filtered")]
                     if evidence.UART1[0] in check[1]:
-                        variants.extend(text.replace(test, "another_test", 1) for test in evidence.UART1)
+                        variants.extend(text.replace(test, "another_test", 1) for test in evidence.UART1 + evidence.UART2)
                     if len(check) == 3:
                         variants.append(text.replace(check[2][0], "replacement"))
                 if check[0] is evidence.qemu:
                     variants += [text.replace("freertos", "bare"), text.replace("sdk-replay,adc ", "sdk-replay,spi "),
                                  text.replace("IRQ9", "IRQ8", 1), text.replace(", IRQ6 RX/TX", "", 1),
-                                 text.replace("sdk-replay,uart1 ", "sdk-replay ", 1)]
+                                 text.replace("sdk-replay,uart1 ", "sdk-replay ", 1),
+                                 text.replace(", IRQ29 RX/TX", "", 1),
+                                 text.replace("sdk-replay,uart2 ", "sdk-replay,uart1 ", 1),
+                                 text.replace("sdk-replay,uart1,uart2 ", "sdk-replay,uart2 ", 1)]
                 for bad in variants:
                     attempt = copy.deepcopy(results)
                     setattr(attempt[i], channel, bad)

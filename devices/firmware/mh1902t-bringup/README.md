@@ -4,6 +4,8 @@
 
 **[UART1 中断收发](#uart1-中断收发)**　默认关闭，裸机与 FreeRTOS 共用中断收发、环形缓冲和显式恢复。修复[分频寄存器组选择失败](#uart1-只收启动诊断)后，FreeRTOS 已通过[实机冷启动和双向通信](#uart1-实机验收)。裸机 UART1 目前通过[离线验收](#uart1-离线验收)。
 
+**[UART2 中断收发](#uart2-中断收发)**　PC10 接收、PC15 发送，默认关闭。裸机和 FreeRTOS 均通过单开及双路共存的[离线回归与故障注入](#uart2-离线验收)。FreeRTOS 已在 [JP4 实测双向通信](#uart2-实机验收)。
+
 **[外设回滚离线验收](#外设回滚离线验收)** 记录裸机与 FreeRTOS 的故障回放范围及镜像增量。
 
 **历史可选服务验收**（`100ac12` 加当时工作区改动）　裸机和 FreeRTOS 的 release 镜像均通过全关、单开和全开预算。参考启动和 M4 全开均通过 QEMU 回放。故障 40 请求未知资源，确认拒绝时模拟时钟门控值与 UART 发送计数为零，日志与诊断首错一致。另通过 17 项故障回归。[构建配置、资源增量与 ELF SHA-256](../../crates/moteframe-services/README.md)。当时未上板，实际栈水位和时序待测。
@@ -13,14 +15,14 @@
 | 必选配置（三选一） | 产物 | 验证范围 |
 |---|---|---|
 | `offline-model` | `mh1902t-model` | [通用模型](model.x)，零地址启动，64 KiB 镜像、64 KiB RAM、16 个内核向量，QEMU 验证内核调度 |
-| `sdk-reference` | `mh1902t-reference` | [参考布局](reference.x)，访问 MH1902T 真实寄存器地址。各配置均做离线链接检查，最小配置已验实机心跳。FreeRTOS 的 UART1 台架配置见[实机验收](#uart1-实机验收) |
-| `sdk-replay` | `mh1902t-replay` | 保留参考向量和入口，UART1 回放另用模拟代码区。[模拟外设](src/replay.rs)配合 MPS2 Timer1 驱动 IRQ9，QEMU 验证中断和异常 |
+| `sdk-reference` | `mh1902t-reference` | [参考布局](reference.x)，访问 MH1902T 真实寄存器地址。各配置均做离线链接检查，最小配置已验实机心跳。FreeRTOS 台架配置见 [UART1](#uart1-实机验收) 和 [UART2](#uart2-实机验收) 实机验收 |
+| `sdk-replay` | `mh1902t-replay` | 保留参考向量和入口，启用 UART1 或 UART2 的回放另用模拟代码区。[模拟外设](src/replay.rs)配合 MPS2 Timer1 驱动 IRQ9，QEMU 验证中断和异常 |
 
 ## M1～M3 实现与限制
 
 - M1 启动与时钟。参考 SDK 的 `ModuleDemo/Flash` 链接示例、`startup_mhscpu.s`、`mhscpu.h` 和 `mhscpu_sysctrl.c`。假定引导程序以特权线程模式移交，镜像起点 `0x01001000`，映射区起始 4 KiB 留空，镜像预算 32 KiB，RAM 从 `0x20000000` 起取 64 KiB。[复位入口](src/reference.s)设置 MSP、VTOR，清理遗留中断及睡眠状态，复制数据并清零 BSS。16 个内核向量后保留 33 个外部槽至 DAC，未使用槽进入异常处理。沿用移交时的 PLL，复读 HCLK、PCLK 毫秒计数，拒绝不稳定、越界和波特率误差超过 3% 的配置。只打开所需 APB 门控，复位 UART0 和整个 TIMM0，启动必须独占该定时器模块。
 - M2 外设。对照 `mhscpu_gpio.c`、`mhscpu_uart.c`、`mhscpu_timer.c` 与 `ModuleDemo/SysTick`。GPIO 支持输入、上拉、推挽、原子置位和复位。IODR 高 16 位为实际输入，低 16 位为输出锁存。基础配置按 `ModuleDemo/UART/UART_Polling` 先将 PA0、PA1 复用为 UART0 RX、TX，再写入分频值，清除并复核 DLAB，配置 115200 8N1。不驱动未知板级负载。每次心跳尝试接收一个字节并计数，发送一个点号，发送前后分别限时检查 TEMT。写后超时禁止自动重发。当前接收仅供低频验证。TIMM0 通道 0 停用时清 EOI、选周期模式，再装入 PCLK 对应的 100 ms 计数并启动。随后清 NVIC 挂起位、启用 IRQ9，优先级 12。中断内读 EOI 并确认挂起位解除，不调用内核。
-- M3 调度。裸机使用最低优先级的 1 kHz SysTick 和 WFI。FreeRTOS 使用同一 HCLK 计数计算节拍，采用 V11.2.0 GCC/ARM_CM3 和[静态任务桥](../../runtimes/freertos/moteframe_freertos.h)，接管 SVC、PendSV、SysTick，禁用动态分配。心跳周期 100 tick。默认一次延时 100 tick，启用 UART1 时每 tick 唤醒一次以消费数据。空闲任务执行 WFI。若任务连续 6 次定时器中断未推进则终止。两个计时源同时停摆仍需独立看门狗兜底。
+- M3 调度。裸机使用最低优先级的 1 kHz SysTick 和 WFI。FreeRTOS 使用同一 HCLK 计数计算节拍，采用 V11.2.0 GCC/ARM_CM3 和[静态任务桥](../../runtimes/freertos/moteframe_freertos.h)，接管 SVC、PendSV、SysTick，禁用动态分配。心跳周期 100 tick。默认一次延时 100 tick，启用 UART1 或 UART2 时每 tick 唤醒一次以消费数据。空闲任务执行 WFI。若任务连续 6 次定时器中断未推进则终止。两个计时源同时停摆仍需独立看门狗兜底。
 
 参考入口在失败时写入 `DIAGNOSTIC` 并停止，回放以半主机输出相同编号。真实寄存器入口不使用半主机。
 
@@ -28,7 +30,7 @@
 
 `6618a79` 的最小参考镜像在首个 100 tick 等待及一次接收检查之后才发送。模拟首次出现一次接收溢出或线路中断时，旧镜像报 18，发送 0 字节。停掉 SysTick 也能复现无输出。单独屏蔽 IRQ9 时仍发出三个点号，随后报 20。单凭串口无数据无法确定实机停在哪一步。
 
-未启用 M4 五项外设及 UART1 的最小参考入口发送启动标志，裸机与 FreeRTOS 共用。UART0 就绪后、启动 TIMM0 和调度前只发一次 `55`（ASCII `U`），随后每 100 tick 发 `2E`（`.`）。启动标志不计入心跳。接收检查在标志前及首次心跳时合计只容许一次残留线错，`BOOT_RX_ERROR` 保存首次错误位，仅在错误与数据就绪同时出现时读走一个可疑字节。正常字节留给接收计数，不回显。持续、重复或后续检测到的线错仍报 18。常规 UART1 或任一 M4 外设配置省略标志，保留严格接收与初始化失败静默策略。单独选择[只收观察模式](#uart1-只收观察模式)时，启动标志延后至接收端准备完成。
+未启用 M4 五项外设、UART1 和 UART2 的最小参考入口发送启动标志，裸机与 FreeRTOS 共用。UART0 就绪后、启动 TIMM0 和调度前只发一次 `55`（ASCII `U`），随后每 100 tick 发 `2E`（`.`）。启动标志不计入心跳。接收检查在标志前及首次心跳时合计只容许一次残留线错，`BOOT_RX_ERROR` 保存首次错误位，仅在错误与数据就绪同时出现时读走一个可疑字节。正常字节留给接收计数，不回显。持续、重复或后续检测到的线错仍报 18。常规 UART1、UART2 或任一 M4 外设配置省略标志，保留严格接收与初始化失败静默策略。单独选择[只收观察模式](#uart1-只收观察模式)时，启动标志延后至接收端准备完成。
 
 | 只收观察（115200 8N1，无流控） | 如何判读 |
 |---|---|
@@ -78,14 +80,14 @@ FreeRTOS 首次下载在 09:23:19 报固件头发送超时，原因未确定。�
 ### 下游使用
 
 1. 核对封装、引脚占用和 IO 电平。用 `PinPlan` 预留 `Route::Uart1`，PD4 为 RX，PD5 为 TX，ALT0。应用独占 UART1、IRQ6 和所选引脚，协调共享的 APB 门控与复用寄存器。参考启动占用 UART0 与 TIMM0，UART1 只复位自身。波特率按稳定的 PCLK 计算，8N1，无流控，分频须可表示且误差不超过 3%。
-2. 将 `Uart1<RX, TX>::new()` 放在唯一所有者中。两个容量均按字节指定，不使用堆。屏蔽 IRQ6 后调用 `start`，成功再清 NVIC 待决并使能。同一实例的前台与中断访问须互斥，见[两种运行方式共用的适配](src/uart1.rs)。参考配置为 115200、收发各 64 B、优先级 12。临界区保存并恢复 PRIMASK，不改 FreeRTOS 的 BASEPRI，中断中不阻塞、不调用内核。
+2. 将 `Uart1<RX, TX>::new()` 放在唯一所有者中。两个容量均按字节指定，不使用堆。屏蔽 IRQ6 后调用 `start`，成功再清 NVIC 待决并使能。同一实例的前台与中断访问须互斥，见[两种运行方式共用的适配](src/serial.rs)。参考配置为 115200、收发各 64 B、优先级 12。临界区保存并恢复 PRIMASK，不改 FreeRTOS 的 BASEPRI，中断中不阻塞、不调用内核。
 3. IRQ6 调用 `on_interrupt`。每次处理一个中断原因，至多转移 16 B。`enqueue` 整批复制，空间不足返回 `Full`，不接收前缀。发送队列空时只关闭发送中断。`tx_idle` 同时检查队列和硬件 TEMT，入队成功不代表线上发送完成。前台用 `read` 取走已收字节。帧格式、超时策略和业务事件由产品定义。
 4. 线路错误、溢出、无进展中断或调用者通过 `expire_tx` 确认超时后，立即屏蔽 IRQ6。用 `fault` 读取首因、丢弃的缓存量、未提交的 TX 数、已提交字节的不确定性及清理状态。丢弃残帧，绝不自动重发。
 5. 调用 `begin_recovery` 复位 FIFO、重编分频，IRQ6 保持屏蔽。等待对端静默，再用 `finish_recovery` 检查门控、复用、残留字节、线路错误和收发忙状态。成功后清 NVIC 待决并重新使能。等待期间拒绝收发和重复恢复。已独立确认对端静默时可用 `recover` 连续执行两步。产品负责重新同步帧边界。
 6. 正常退出前先停对端，保持 IRQ6 可用，排空收发并确认 `tx_idle`，再屏蔽 IRQ6 调用 `stop`。停止时确认物理空闲后才恢复原引脚和自有门控。若门控或复用已经改变，拒绝覆盖并保留所有权。
 7. 异常停机时若无法确认对端停止，屏蔽 IRQ6 并用 `isolate` 隔离运行中的端口。尝试屏蔽本地中断源一次，保留门控和引脚至复位，记录可能已发出的字节。此路径用于终止运行，`isolated()` 为真时须复位后再用。
 
-常规 `uart1` 参考入口仅统计接收量。裸机每次中断唤醒后消费，FreeRTOS 在原心跳任务每 tick 消费，心跳期限仍为 100 tick。115200 8N1 下，64 B 约可容纳 5.56 ms 的连续输入。产品应按最长调度延迟和突发长度选择容量。参考入口每次启动最多主动恢复一次。两步之间等待计数器前进 2 个 tick，留出至少 1 个完整的毫秒节拍。`UART1_FIRST` 记录首次运行故障，`UART1_RX_BYTES` 与 `UART1_RECOVERIES` 记录已消费字节数和成功恢复次数。`DIAGNOSTIC` 的 44、45、46、47 分别表示启动失败、IRQ6 异常、恢复失败、再次故障，48 表示模拟断言失败。参考固件没有对端停机握手，异常终止时不释放 UART1。`CLEANUP` 的 `0x4000` 表示保留 UART1 至复位，另置 `0x0040` 表示未能确认中断源已安全隔离。
+常规 `uart1` 参考入口仅统计接收量。裸机每次中断唤醒后消费，FreeRTOS 在原心跳任务每 tick 消费，心跳期限仍为 100 tick。115200 8N1 下，64 B 约可容纳 5.56 ms 的连续输入。产品应按最长调度延迟和突发长度选择容量。参考入口每次启动最多主动恢复一次。两步之间等待计数器前进 2 个 tick，留出至少 1 个完整的毫秒节拍。`UART1_FIRST` 记录全双工启动首错或首次运行故障，`UART1_RX_BYTES` 与 `UART1_RECOVERIES` 记录已消费字节数和成功恢复次数。`DIAGNOSTIC` 的 44、45、46、47 分别表示启动失败、IRQ6 异常、恢复失败、再次故障，48 表示模拟断言失败。参考固件没有对端停机握手，异常终止时不释放 UART1。`CLEANUP` 的 `0x4000` 表示保留 UART1 至复位，另置 `0x0040` 表示未能确认中断源已安全隔离。
 
 ### UART1 只收观察模式
 
@@ -181,6 +183,8 @@ U1 !LS18
 
 ### UART1 离线验收
 
+以下为引入 UART2 之前的结果。当前配置数见 [UART2 离线验收](#uart2-离线验收)。
+
 从仓库根运行 `python3 -B scripts/assurance.py device mh1902t`，准备步骤见[离线复现](#离线复现)。裸机和 FreeRTOS 各通过通用模型启动、12 个参考回放，其中 3 个包含 UART1 收发。整组 22 项故障验证通过，其中 5 组针对 UART1。
 
 基线 `a41fc57` 加本次改动，macOS arm64、Rust 1.100.1、Apple Clang 21.0.0、`thumbv7m-none-eabi`、release，内核版本见[离线复现](#离线复现)。下表仅计 `sdk-reference`。增量与同配置关闭 UART1 比较，静态 RAM 已包括 FreeRTOS 的两个静态任务栈。MSP 另预留 2,048 B，未测动态水位。
@@ -196,7 +200,62 @@ U1 !LS18
 
 - 26 项[主机测试](../../chips/megahunt/mh1902t/tests/uart1.rs)覆盖复位等待、回读超时边界、恢复不重发、分频、开关、环形队列回绕、背压、物理空闲、线路错误、超时、故障隔离和只收模式下的 PD5 隔离。使用本地 SDK 头文件离线核对基址、IRQ、FIFO、状态位、寄存器偏移和宽度。
 - [QEMU 回放](src/uart1_replay.rs)在两种运行方式各增加单开、带三项服务、带 M4 五项及三项服务三个配置。通过 NVIC 置待决进入 IRQ6，在两次发送中断之间注入接收超时中断，核对 IPSR、收发顺序、发送完成状态、UART0 心跳和 IRQ9。对照[主机断言](check.py)核对每版 18 个 UART1 单开场景（编号 5、44～60）和 3 个组合故障（编号 11、12、14）。覆盖使能瞬间挂起中断、超时后无重复写、恢复期间再来字节、清理时嵌套异常、隔离瞬间收到字节和其他外设启动失败时的资源保留。连续 10 次模拟输入各 12 B，逐字节核对全部 120 B 的顺序和内容。
-- 仅 `sdk-replay,uart1` 采用[模拟链接补充脚本](uart1_replay.x)。MPS2 的块 RAM 只有 16 KiB，保留前 4 KiB、向量表、复位入口和数据装载区，模拟程序正文在 SSRAM1 的 `0x00100000` 起运行，检查拒绝块 RAM 越界和可写的模拟代码区。实机链接仍用 `reference.x`。QEMU 使用软件寄存器模型，不证明实物引脚、波特率、连续吞吐或中断延迟。
+- `sdk-replay` 启用 UART1 或 UART2 时采用[模拟链接补充脚本](uart1_replay.x)。MPS2 的块 RAM 只有 16 KiB，保留前 4 KiB、向量表、复位入口和数据装载区，模拟程序正文在 SSRAM1 的 `0x00100000` 起运行，检查拒绝块 RAM 越界和可写的模拟代码区。实机链接仍用 `reference.x`。QEMU 使用软件寄存器模型，不证明实物引脚、波特率、连续吞吐或中断延迟。
+
+## UART2 中断收发
+
+芯片包和参考固件都用 `uart2` 开关，默认关闭，无新增依赖。`sdk-reference` 和 `sdk-replay` 均可选裸机或 FreeRTOS，可与 `uart1` 或 `uart1-rx-hex` 同开。`offline-model` 不接外设，`uart1-rx-diag` 只诊断独立接收端，两者均拒绝搭配 `uart2`。
+
+1. 用 `PinPlan::reserve_uart2_pc10` 一次预留 [PC10 RX、PC15 TX](../../chips/megahunt/mh1902t/src/lib.rs)，分别为 ALT0 和 ALT3。冲突时两脚均不新增占用。PC15 与 SPI1 共用。原 `Route::Uart2` 表示 PC13、PC15 同为 ALT3 的候选路线，不能替代这次预留。驱动不改 PC13，板级代码负责排除其他输入复用冲突。仅启用 `uart2` 时新增 `Pad::Pc10`，下游穷举匹配 `Pad` 时需补相应分支。
+2. [UART2](../../chips/megahunt/mh1902t/src/peripherals/uart2.rs) 使用 `0x40015000`、APB 门控和复位位 2、外部 IRQ29。与 UART1 共用[驱动](../../chips/megahunt/mh1902t/src/peripherals/uart.rs)和[中断适配](src/serial.rs)，各自保有队列、占用标志和恢复状态。按[下游使用](#下游使用)的顺序操作 `Uart2<RX, TX>` 和 IRQ29。只收时用 `Uart2<RX, 0>`，先启用 GPIO 并把 PC15 设为无上拉输入。多路共享 GPIO 时建议预先打开门控，若由首个端口打开，须最后停止该端口。
+3. [参考入口](src/uart2.rs)选用 115200 8N1、收发各 64 B、优先级 12。每次中断最多搬运 16 B。前台按字节消费，UART0 保留心跳，UART2 只统计接收量。发送由调用者 `enqueue` 触发，参考镜像不会主动发包或回显。发送队列满时整批拒绝。按 `tx_idle` 确认物理空闲，写入结果不明时不自动重发。应用负责分帧、背压、超时和会话恢复。
+4. `UART2_FIRST`、`UART2_RX_BYTES`、`UART2_RECOVERIES` 分别记录全双工启动首错或首次运行故障、消费量和恢复次数。每路每次启动最多恢复一次，先屏蔽该路中断，作废残帧并复位，等待计数器前进两个 tick 后复核空闲和复用再使能。未恢复或再出错时参考入口终止，产品自行决定降级策略。`DIAGNOSTIC` 的 49～52 依次表示启动、IRQ29、恢复和再次故障，53 只用于模拟断言。
+5. `resources` 的位 10 对应 UART2。先启动 UART1 再启动 UART2，发生终止故障时先清理后启动的其他外设，再隔离 UART2、UART1。`CLEANUP` 的 `0x8000` 表示 UART2 保留至复位，`0x0080` 表示未能确认隔离。终止路径不会为释放资源而重发数据。
+
+两路的 `start` 保持原有错误分类，`start_detailed` 可取得首个 `StartError`。初始化读到的线路错误位只采样一次，`fault().cause` 保留 `Line(bits)`，另查 `cleanup_failed` 和 `isolated()`。全双工参考入口把启动首错按小端四字节标记写入对应的 `UARTn_FIRST`，沿用[诊断表](#uart1-只收启动诊断)，两脚复用失败记 `PMUX`。恢复时若屏蔽中断的写入未获确认，保留原始故障，标记清理失败，不重复写入。
+
+### UART2 离线验收
+
+在仓库根目录快速检查两路主机测试，另可执行完整设备回归。
+
+```sh
+cargo test --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --features uart1,uart2 --test uart2
+python3 -B scripts/assurance.py device mh1902t
+```
+
+基线 `ca90f05` 加本次改动。环境准备见[离线复现](#离线复现)。[主机测试](../../chips/megahunt/mh1902t/tests/uart2.rs)含 12 项 UART2 用例和 2 项双路用例，检查分频寄存器组、环形队列回绕、原子入队、物理空闲、溢出、回滚和共享门控。两种运行方式各 17 个参考回放中，3 个只启用 UART2 作为附加串口，2 个同时启用 UART1 和 UART2。
+
+[UART2 模型](src/uart2_replay.rs)通过 NVIC 置待决进入 IRQ29，检查异常号 45，分别核对两路复位、中断、收发字节、首错和隔离结果。每种运行方式另验 24 个 UART2 单开场景、7 个双路场景和 5 个与 M4 及服务组合的故障场景。覆盖 DLAB 延迟及卡死、清理失败、换脚、线路错误、超时、队列溢出和重启中断失败。恢复前还验证仅接收器忙时拒绝重启，屏蔽中断读回异常时只写一次。
+
+[故障注入脚本](check_faults.py)在临时副本上运行，26 组全部通过，其中 4 组专门检验 UART2 特性开关、IRQ29 向量、单路故障和双路隔离。组数与上述模拟场景数分开统计。回放按运行方式和镜像分别核对实际完成的故障编号及次数。选错镜像、故障号不适用、重复替代其他场景、缩短 DLAB 延迟、交换或重复双路关停均须被拒绝。模拟器以第二次复位为起点独立计时，将两拍等待缩短为一拍时，空闲、残留字节和接收器忙三种反例均应失败。244 B 合成输入按 20 次 12 B 加 1 次 4 B 分批注入并逐字节核对。此结果仅覆盖模拟调度，无法证明实际连续吞吐或对端行为。
+
+下表为 macOS arm64、Rust 1.100.1、Apple Clang 21.0.0、`thumbv7m-none-eabi`、`sdk-reference`、release 默认 `s` 的 ELF。增量与本次同配置关闭 `uart2` 比较。静态 RAM 包括 FreeRTOS 两个 1,024 B 任务栈，MSP 另留 2,048 B。实机波形、并发压力和栈水位未测。
+
+| 配置 | Flash B | 静态 RAM B | ELF SHA-256 |
+|---|---:|---:|---|
+| 裸机单开 UART2 | 5,240（+3,536） | 240（+208） | `38197a8c1fe5584a86569bbc04bdcc03a61f59847367a51dbdd784545195c7ef` |
+| 裸机单开 UART2 加 M4 五项和三项服务 | 8,980（+3,448） | 312（+200） | `10cd3916bd8a2453af02e3359678989f1484c2e66a7383e19201db093c721584` |
+| 裸机双路 | 8,100（+2,956） | 448（+208） | `2e59edd62528e187a64223f5980173d12dcbc1a1ee3506d86028fdf4a77cafe6` |
+| 裸机双路 加 M4 五项和三项服务 | 11,892（+3,052） | 520（+208） | `3923bd8491e9a8533cd9081f6a9dfa91a18221c156af5434b8d41ccacc072ee9` |
+| FreeRTOS 单开 UART2 | 8,140（+3,488） | 2,600（+216） | `ccc7496ed858aa057de1dfef3fd3c6e63b66d12894ab84cfff00c65fe823c415` |
+| FreeRTOS 单开 UART2 加 M4 五项和三项服务 | 11,924（+3,440） | 2,664（+200） | `c9209e1b39228d1b4fd8cd27d9b0863bdeab5e87ae8f1c9f89bcef1ed3488e68` |
+| FreeRTOS 双路 | 10,996（+2,948） | 2,800（+200） | `369475e3efa3bbb7478993f99fa8660b7753994de70625cdf64b954805da4c10` |
+| FreeRTOS 双路 加 M4 五项和三项服务 | 14,816（+3,036） | 2,872（+208） | `ae61101a3a462b9a3fbdf1a835489c428490efbeae7a7301f264e07d00d68b06` |
+
+与 `ca90f05` 在相同目录重建比较，两路均关时，最小、M4 五项、M4 五项加三项服务共 6 份 ELF 逐字节一致。共享驱动改变了 UART1 的代码布局。保留 UART1 且关闭 UART2 的 8 份对照镜像静态 RAM 不变，Flash 变化为 −260 至 +384 B。沿用台架 `z` 优化另测 FreeRTOS 的 `uart1-rx-diag`，从 8,140 B 变为 8,100 B，静态 RAM 仍为 2,736 B。当前 FreeRTOS 单开 UART2 距第三个 4 KiB 应用扇区只剩 52 B，双路会跨入第三个扇区。表中为公开参考配置的离线构建结果，归档编号为 `mh1902t-uart2-offline-ca90f05-20261230-qrpguc45`。
+
+### UART2 实机验收
+
+2026-12-30，在一块 MH1902T 成品主板上验证 JP4，PCB 修订号未核实。两次测试均基于 `ca90f05` 加本次 UART2 驱动，使用仓库外的 FreeRTOS V11.2.0 诊断入口。共同配置为 `thumbv7m-none-eabi`、`sdk-reference,freertos,uart1,uart2`、release、Rust 优化级别 `z`。串口均为 115200 8N1。串口屏独立供电，三线连接 JP4。UART1 保持只收，SSCOM 只监听 UART0。
+
+| 测试 | 台架观测 | 交付 HEX 的 SHA-256 |
+|---|---|---|
+| 只收，PC10 | 启动时 UART1 和 UART2 均初始化成功。UART2 收到通信确认和分段到达的定时上报，重组后校验通过，定时值 60 与操作者确认的屏幕读数一致。 | `7a5af5ef0c66dc3433c81a0dee6c18b89c42c205ea20db92762467b58cf0a36e` |
+| 双向，PC15 发送、PC10 接收 | 启动约 6 秒后主控只尝试写入一次。UART0 报告发送完成，随后 UART2 收到成功应答和后续上报，校验均通过。操作者确认屏幕温度变为 32 ℃，UART0 心跳继续，间隔约 100 ms。 | `3d68ecd344cbc5140655e45bbd95e3e3437fa113b152a6247a608c19f06539c0` |
+
+32 ℃ 是固定的显示测试值，未测传感器，未发送启动或排水指令。**公开参考入口不会自动写屏**。实测记录编号为 `mh1902t-uart2-accept-ca90f05-20261230-8aJ9aA4o`。两端交付文件摘要已核对，未回读 Flash。诊断程序、应用协议、原始观测和实测镜像保留在仓库外。
+
+本次仅验证这块板在 FreeRTOS 下通过 JP4 收发短报文。两路初始化成功不能证明双路同时满载或故障恢复互不影响。裸机 UART2 收发、连续吞吐和故障恢复仍待实测。
 
 ## M4 可选外设
 
@@ -223,7 +282,7 @@ U1 !LS18
 
 - [清理逻辑](src/optional.rs)只处理已进入的阶段。PWM 只停通道 4，独立尝试将参考引脚 PA4 切为无上拉输入。该状态能否使产品负载安全须由产品板确认。SPI 停用控制器，核对空闲、PB3 复用、方向、片选锁存和实际输入。已发出停止请求时仅核对结果。
 - I²C 和 ADC 的一次性操作在返回前请求停止。若异常打断事务，终止路径只核对状态，未确认停止的外设保持隔离。已经运行或可能已启动的看门狗不再喂狗、不尝试关闭。未发生复位时固件停留在终止路径。
-- `CLEANUP` 的位 0～7 记录清理失败，位 8～15 记录残留或不确定状态。两组掩码中 `01` 为 I²C，`02` 为 SPI，`04` 为 ADC，`08` 为 PWM，`10` 为看门狗，`20` 为 PA4。首次清理失败但稍后读回正常时保留低位。清理中再遇异常时置位 31，位 16～23 标出被打断的阶段 1～5（I²C、SPI、ADC、PWM、看门狗），其余位不能证明清理完成。诊断保存在 RAM 中，复位时清空。
+- `CLEANUP` 的位 0～7 记录清理失败，位 8～15 记录残留或不确定状态。两组掩码中 `01` 为 I²C，`02` 为 SPI，`04` 为 ADC，`08` 为 PWM，`10` 为看门狗，`20` 为 PA4，`40` 为 UART1，`80` 为 UART2。首次清理失败但稍后读回正常时保留低位。清理中再遇异常时置位 31，位 16～23 标出被打断的阶段 1～5（I²C、SPI、ADC、PWM、看门狗），其余位不能证明清理完成。诊断保存在 RAM 中，复位时清空。
 
 ## 接线前检查
 
@@ -233,7 +292,8 @@ U1 !LS18
 |---|---|---|---|---|
 | UART0 | PA0、PA1 | 0 | 14、15 | 18、19 |
 | UART1 | PD4、PD5 | 0 | 20、21 | 24、25 |
-| UART2 | PC13、PC15 | 3 | 37、35 | 50、48 |
+| UART2 驱动 | PC10、PC15 | 0、3 | 34、35 | 43、48 |
+| UART2 备选 | PC13、PC15 | 3 | 37、35 | 50、48 |
 | I²C0 SCL、SDA | PB0、PB1 | 0 | 18、19 | 22、23 |
 | SPI0 / SPI3 | PB2–PB5 | 0 / 3 | 22–25 | 26–29 |
 | SPI1 | PC13、PC12、PC14、PC15 | 0 | 37、38、36、35 | 50、51、49、48 |
@@ -242,7 +302,7 @@ U1 !LS18
 | PWM4、PWM5 备选 | PA4、PA5 | 2 | 1、2 | 1、2 |
 | JTAG 时钟、模式、输出、输入、复位 | PC4–PC0 | 0 | 49–53 | 63–67 |
 
-板级代码应创建一个 `PinPlan`，先用 `reserve` 保留下载和调试路线，再申请外设，独立 GPIO 用 `reserve_pad`。每次申请失败都保持原计划。示例见[资源回归](../../chips/megahunt/mh1902t/tests/resources.rs)。同一计划内 SPI0 与 SPI3 互斥，SPI1 与 UART2 互斥，PWM4、PWM5 各只能选一路。预检只处理表中资源，不操作寄存器或检查电气连接。
+板级代码应创建一个 `PinPlan`，先用 `reserve` 保留下载和调试路线，再申请外设，UART2 驱动用 `reserve_uart2_pc10`，独立 GPIO 用 `reserve_pad`。每次申请失败都保持原计划。示例见[资源回归](../../chips/megahunt/mh1902t/tests/resources.rs)。同一计划内 SPI0 与 SPI3 互斥，SPI1 与 UART2 互斥，PWM4、PWM5 各只能选一路。预检只处理表中资源，不操作寄存器或检查电气连接。
 
 保留 PA0、PA1 供核对串口下载，QFN88 的 30 脚 IO_VCC 供 PB2–PB5 使用。区分 JTAG 的 TRST 和芯片 RST_N（QFN68 第 32 脚、QFN88 第 41 脚）。调试接口为受控 JTAG-DP，接板前核对调试开放条件。
 
@@ -257,20 +317,22 @@ export FREERTOS_KERNEL_DIR="${FREERTOS_KERNEL_DIR:-$PWD/devices/target/fr8029d-f
 cargo test --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip
 cargo test --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --all-features
 cargo test --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --features uart1 --test uart1
+cargo test --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --features uart2 --test uart2
+cargo test --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --features uart1,uart2 --test uart2
 python3 -B "$fw/check.py"
 python3 -B "$fw/check_faults.py" -v
 ```
 
-单独链接裸机参考镜像时可省略内核，只需运行以下命令。单开 UART1 用 `--features sdk-reference,uart1`，单开 I²C 用 `--features sdk-reference,i2c`。五项全开并使用 FreeRTOS 时用 `--features sdk-reference,i2c,spi,pwm,watchdog,adc,freertos`。其他配置切换到 FreeRTOS 加 `,freertos`，保留两份 ELF 时分别指定不同的 `CARGO_TARGET_DIR`。
+单独链接裸机参考镜像时可省略内核，只需运行以下命令。单开 UART1 用 `--features sdk-reference,uart1`，单开 UART2 用 `--features sdk-reference,uart2`，双路用 `--features sdk-reference,uart1,uart2`，单开 I²C 用 `--features sdk-reference,i2c`。五项全开并使用 FreeRTOS 时用 `--features sdk-reference,i2c,spi,pwm,watchdog,adc,freertos`。其他配置切换到 FreeRTOS 加 `,freertos`，保留两份 ELF 时分别指定不同的 `CARGO_TARGET_DIR`。
 
 ```sh
 cargo build --frozen --manifest-path devices/firmware/mh1902t-bringup/Cargo.toml \
   --release --target thumbv7m-none-eabi --features sdk-reference
 ```
 
-[芯片回归](../../chips/megahunt/mh1902t/tests/resources.rs)共 8 项。另有 5 项[外设回归](../../chips/megahunt/mh1902t/tests/peripherals.rs)，覆盖时钟、引脚保留、输入与锁存电平相反、UART 失败阶段和定时器清中断。引脚用例核对 17 条路线的信号顺序、ALT 和两种封装脚号，遍历 289 种有序申请组合。冲突时核对第一个冲突资源、原有占用和未申请成功的引脚。PWM4、PWM5 分别从 PA 和 PB 两侧先占用通道，连续两次申请另一条路线都应报同一通道冲突。随后应能将备选引脚单独申请为 GPIO。
+[芯片回归](../../chips/megahunt/mh1902t/tests/resources.rs)共 8 项。另有 5 项[外设回归](../../chips/megahunt/mh1902t/tests/peripherals.rs)，覆盖时钟、引脚保留、输入与锁存电平相反、UART 失败阶段和定时器清中断。引脚用例核对 17 条统一 ALT 路线的信号顺序、ALT 和两种封装脚号，遍历 289 种有序申请组合。冲突时核对第一个冲突资源、原有占用和未申请成功的引脚。PWM4、PWM5 分别从 PA 和 PB 两侧先占用通道，连续两次申请另一条路线都应报同一通道冲突。随后应能将备选引脚单独申请为 GPIO。
 
-[回归入口](check.py)在裸机、FreeRTOS 各验证 1 个通用模型、12 个参考链接和对应的 12 个模拟回放。检查两版均拒绝未选配置的构建，并拒绝配置冲突，逐配置核对运行依赖，执行 Clippy 并核对 ELF 向量、静态 RAM 和栈。MSP 必须在 RAM 顶部、按 8 B 对齐且至少预留 2,048 B。FreeRTOS 的两个静态任务栈各至少 1,024 B，地址按 8 B 对齐且互不重叠。
+[回归入口](check.py)在裸机、FreeRTOS 各验证 1 个通用模型、17 个参考链接和对应的 17 个模拟回放。检查两版均拒绝未选配置的构建，并拒绝配置冲突，逐配置核对运行依赖，执行 Clippy 并核对 ELF 向量、静态 RAM 和栈。MSP 必须在 RAM 顶部、按 8 B 对齐且至少预留 2,048 B。FreeRTOS 的两个静态任务栈各至少 1,024 B，地址按 8 B 对齐且互不重叠。
 
 通用模型的两版均从复位向量执行，复制初始数据，清除预写非零值的 BSS。模拟时钟 25 MHz，SysTick 使用内核时钟，重装值 24,999。连续 3 次心跳每次相隔 100–101 tick，另由 MPS2 的 APB Timer 0 核对每次间隔为 98–102 ms 模拟时间。QEMU 开启 `-icount`，不使用主机墙钟判断。临时 ELF 的 `INITIALIZED` 改错 1 bit 后，仅退出码 1 且只输出 `FAIL INIT_DATA_ERROR` 才算正确拒绝。
 
@@ -278,7 +340,7 @@ FreeRTOS 各配置每次构建都检查固定提交、暂存区、工作区、�
 
 Clang 优先搜索固定内核的 `include` 和 `portable/GCC/ARM_CM3`。为防止带引号的包含语句先选中本地文件，构建前还会检查固件 `freertos/`、共享桥 `devices/runtimes/freertos/` 和 `freertos/freestanding/`。这些目录只要出现与内核或端口同名的头文件，即使内容相同也会被拒绝。
 
-[故障注入](check_faults.py)只改临时副本，共 22 组。其中 UART1 占 5 组，覆盖开关、向量、模拟布局、中断故障及只收观察模式。两版均拦截 16 B MSP、参考计时器停摆、HardFault 和跳过 BSS 清零。裸机拦截 SysTick 周期翻倍。FreeRTOS 拦截错误时钟配置、任务延时翻倍、心跳任务栈减半和内核检出异常。内核组包括源码修改、额外头文件、暂存区异常及被索引标志隐藏的头文件修改。另有两组分别验证保留文件大小和时间戳的修改，以及在上述 3 个目录分别放入 `task.h` 和 `portmacro.h` 的 6 种冲突。恢复干净输入后均能重新构建。
+[故障注入](check_faults.py)只改临时副本，共 26 组。其中 UART2 单开和双路共存占 4 组，UART1 占 5 组，覆盖开关、向量、模拟布局、中断故障及只收观察模式。两版均拦截 16 B MSP、参考计时器停摆、HardFault 和跳过 BSS 清零。裸机拦截 SysTick 周期翻倍。FreeRTOS 拦截错误时钟配置、任务延时翻倍、心跳任务栈减半和内核检出异常。内核组包括源码修改、额外头文件、暂存区异常及被索引标志隐藏的头文件修改。另有两组分别验证保留文件大小和时间戳的修改，以及在上述 3 个目录分别放入 `task.h` 和 `portmacro.h` 的 6 种冲突。恢复干净输入后均能重新构建。
 
 M1～M3 的 5 组参考入口故障覆盖以下情形。两版拦截参考入口侵占启动保留区、遗漏 BSS 清零和 IRQ9 指错，并在各自的回放程序中执行下表 18 个场景。除诊断外，逐次比对启动标志、点号、接收寄存器读取、有效接收计数和启动错误位。FreeRTOS 另测将参考内核时钟错设为 50 MHz，预期诊断 17。每次核对指定故障码和退出状态，超时或其他异常都不能算通过。
 
@@ -419,5 +481,5 @@ shasum -a 256 devices/Cargo.toml devices/runtimes/freertos/moteframe_freertos.h 
 ## 后续实机验证
 
 1. 核实成品封装、板图、PA0/PA1 与串口下载复用、DTR/RTS 是否连接复位、IO 电压和可安全驱动的测试点。确认引导移交状态、实际 SRAM 档位与保留区、QSPI 映射、启动头、签名封装和原厂恢复路径。
-2. 补验裸机 UART1 收发、只收模式下 PD5 的电气隔离、双向回环、满负载、错误注入与恢复后首包。在授权的板卡上补测时钟计数、UART 电平与波形、启动标志、接收和错误处理、GPIO 输入与输出、TIMM0 中断周期、FreeRTOS 上下文切换和运行栈水位。MPS2-AN385 的 Cortex-M3 近似模型无法验证 SC300 实板行为、物理时序或功耗。
+2. 补验裸机 UART2 的 PC10 接收和 PC15 发送，以及两种运行方式下 UART1 与 UART2 的并发负载和恢复隔离。补验裸机 UART1 收发、只收模式下 PD5 的电气隔离、双向回环、满负载、错误注入与恢复后首包。在授权的板卡上补测时钟计数、UART 电平与波形、启动标志、接收和错误处理、GPIO 输入与输出、TIMM0 中断周期、FreeRTOS 上下文切换和运行栈水位。MPS2-AN385 的 Cortex-M3 近似模型无法验证 SC300 实板行为、物理时序或功耗。
 3. 验证 I²C 应答与总线释放、SPI 片选和时序、PWM 频率与占空比、看门狗停喂后的复位原因、ADC 读数与参考仪表。SPI1～3、其他 PWM 输出、外部 ADC 和存储仍按产品需要另接。厂商 SDK、产品原理图、私钥和设备转储保留在公开仓库之外。

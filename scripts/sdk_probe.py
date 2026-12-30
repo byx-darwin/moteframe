@@ -139,6 +139,7 @@ UART_PROBE = rb"""
 #include "mhscpu_uart.h"
 _Static_assert(UART0_BASE == 0x40016000u, "base");
 _Static_assert(UART1_BASE == 0x40017000u && UART1_IRQn == 6, "UART1 route");
+_Static_assert(UART2_BASE == 0x40015000u && UART2_IRQn == 29, "UART2 route");
 _Static_assert(UART_LCR_DLAB == 0x80, "UART divisor bank");
 _Static_assert(UART_FIFO_DEPTH == 16 && UART_USR_TFNF == 2 && UART_USR_BUSY == 1, "UART1 FIFO");
 _Static_assert(UART_LSR_DR == 1 && UART_LSR_TEMT == 64, "line status");
@@ -186,6 +187,9 @@ REG(GPIO_MODULE, GPIO[0].OEN, 8, 4);
 REG(GPIO_MODULE, GPIO[0].PUE, 12, 4);
 REG(GPIO_MODULE, GPIO[3].IODR, 48, 4);
 REG(GPIO_MODULE, ALT[0], 0x180, 4);
+REG(GPIO_MODULE, GPIO[2].OEN, 0x28, 4);
+REG(GPIO_MODULE, GPIO[2].PUE, 0x2c, 4);
+REG(GPIO_MODULE, ALT[2], 0x188, 4);
 REG(GPIO_MODULE, ALT[3], 0x18c, 4);
 
 BASE(TIMM0, 0x40013000u);

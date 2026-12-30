@@ -304,6 +304,7 @@ def device_suite(key):
                     for opts in ev.REPLAY:
                         yield replay_image(opts, runtime)
                         serial = ", IRQ6 RX/TX" if "uart1" in opts.split(",") else ""
+                        serial += ", IRQ29 RX/TX" if "uart2" in opts.split(",") else ""
                         yield f"PASS {runtime} reference handoff, IRQ9{serial}, three beats and bad init rejection"
             else:
                 yield from (f"{c.split('.')[-1]} ({c}) ... ok" for c in check[1])
@@ -762,16 +763,21 @@ class Logs(unittest.TestCase):
             qemu.append(f"PASS {runtime} 3, corrupted startup data rejected")
             for opts in ev.REPLAY:
                 serial = ", IRQ6 RX/TX" if "uart1" in opts.split(",") else ""
+                serial += ", IRQ29 RX/TX" if "uart2" in opts.split(",") else ""
                 qemu.extend([replay_image(opts, runtime),
                              f"PASS {runtime} reference handoff, IRQ9{serial}, three beats and bad init rejection"])
         faults = [f"{case.split('.')[-1]} ({case}) ... ok" for case in ev.FAULTS]
         text = "\n".join([cd.MODEL_COMMAND, *qemu, cd.FAULT_COMMAND, *faults, f"Ran {len(faults)} tests in 0s", "OK"])
-        self.assertIn("22/22", cd.analyze("mh1902t", text))
-        self.assertIn("12/12 SDK replays", cd.analyze("mh1902t", text))
+        self.assertIn("26/26", cd.analyze("mh1902t", text))
+        self.assertIn("17/17 SDK replays", cd.analyze("mh1902t", text))
         for bad in (text.replace(" ... ok", " ... skipped", 1), text.replace(" ... ok", " ... ERROR", 1),
                     text.replace(faults[0], faults[0][:-2]+"skipped\n"+faults[0]),
                     text.replace(", IRQ6 RX/TX", "", 1), text.replace("test_uart1_faults", "test_uart1_vector"),
                     text.replace("test_uart1_rx_hex", "test_uart1_overlay"),
+                    text.replace("test_uart2_faults", "test_uart2_vector"),
+                    text.replace("test_uart2_dual", "test_uart2_feature"),
+                    text.replace(", IRQ29 RX/TX", ", IRQ6 RX/TX", 1),
+                    text.replace("sdk-replay,uart1,uart2 ", "sdk-replay,uart2 ", 1),
                     text.replace(faults[0], faults[1]), text.replace(qemu[0], ""), text.replace(qemu[1], "other")):
             with self.assertRaises(ValueError):
                 cd.analyze("mh1902t", bad)
@@ -1159,6 +1165,6 @@ class Logs(unittest.TestCase):
             text, passed = ar.report(folder, revision, source, budgets=failed_export)
             self.assertFalse(passed)
             self.assertEqual(failed_export, {})
-            self.assertIn("21/22", text)
+            self.assertIn("25/26", text)
             self.assertIn("test_hardfault_is_not_bad_data skipped", text)
             self.assertIn("incomplete or failed · completed/success", text)

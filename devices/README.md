@@ -2,7 +2,7 @@
 
 [可选固件服务](crates/moteframe-services/README.md)提供裸机和 FreeRTOS 共用的硬件资源独占、内存日志、启动与错误诊断。根目录的 `make firmware-budget` 可离线对比四颗芯片的加载量和静态 RAM。
 
-[兆讯 MH1902T 无蓝牙适配](firmware/mh1902t-bringup/README.md)提供 QFN68 / QFN88 引脚冲突检查、GPIO、UART0 和 TIMM0，可按需启用 [UART1 中断收发](firmware/mh1902t-bringup/README.md#uart1-中断收发)、I²C0、SPI0、PWM、看门狗和 ADC。裸机与 FreeRTOS 均可链接参考布局，并用独立 QEMU 镜像回放启动与中断。两版已实测 UART0 心跳，FreeRTOS 另通过 [UART1 冷启动、接收和双向通信验证](firmware/mh1902t-bringup/README.md#uart1-实机验收)。
+[兆讯 MH1902T 无蓝牙适配](firmware/mh1902t-bringup/README.md)提供 QFN68 / QFN88 引脚冲突检查、GPIO、UART0 和 TIMM0，可按需启用 [UART1 中断收发](firmware/mh1902t-bringup/README.md#uart1-中断收发)、[UART2 中断收发](firmware/mh1902t-bringup/README.md#uart2-中断收发)、I²C0、SPI0、PWM、看门狗和 ADC。裸机与 FreeRTOS 均可链接参考布局，并用独立 QEMU 镜像回放启动与中断。UART2 默认关闭，PC10 接收、PC15 发送。两版通过[离线回归与故障注入](firmware/mh1902t-bringup/README.md#uart2-离线验收)，均已实测 UART0 心跳。FreeRTOS 还分别通过 [UART1 冷启动与双向通信](firmware/mh1902t-bringup/README.md#uart1-实机验收)和 [UART2 在 JP4 上的双向通信](firmware/mh1902t-bringup/README.md#uart2-实机验收)验证。双路并发负载和恢复隔离仍待实测。
 
 本目录包含 FR8029D 的 Rust 源码、板级适配和测试，以及 [FR8026D QFN32 的离线移植与构建入口](firmware/fr8026d-bringup/README.md)。FR8029D 固件直接引用仓库根目录的 MoteFrame crates，并使用独立的 Cargo 入口，目标为 Cortex-M33（`thumbv8m.main-none-eabi`）。[FR8029D 板级说明](firmware/fr8029d-bringup/README.md)
 

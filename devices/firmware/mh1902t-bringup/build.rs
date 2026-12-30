@@ -22,7 +22,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err("conflicting MH1902T profiles".into()),
     };
     if script == "model.x"
-        && ["I2C", "SPI", "PWM", "WATCHDOG", "ADC", "UART1"]
+        && ["I2C", "SPI", "PWM", "WATCHDOG", "ADC", "UART1", "UART2"]
             .iter()
             .any(|f| env::var_os(format!("CARGO_FEATURE_{f}")).is_some())
     {
@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     // Only this bench profile may keep running after an optional startup error.
     if env::var_os("CARGO_FEATURE_UART1_RX_DIAG").is_some()
-        && ["I2C", "SPI", "PWM", "WATCHDOG", "ADC"]
+        && ["I2C", "SPI", "PWM", "WATCHDOG", "ADC", "UART2"]
             .iter()
             .any(|f| env::var_os(format!("CARGO_FEATURE_{f}")).is_some())
     {
@@ -42,7 +42,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").ok_or("missing project path")?);
     println!("cargo:rerun-if-changed={script}");
     if env::var_os("CARGO_FEATURE_SDK_REPLAY").is_some()
-        && env::var_os("CARGO_FEATURE_UART1").is_some()
+        && (env::var_os("CARGO_FEATURE_UART1").is_some()
+            || env::var_os("CARGO_FEATURE_UART2").is_some())
     {
         let overlay = root.join("uart1_replay.x");
         println!("cargo:rerun-if-changed=uart1_replay.x");
