@@ -353,6 +353,9 @@ def peripheral_graph(active, ports):
         spec[name] = {"requires": ["board"], "after": ["board"], "needs": ["routes"], "pins": ROUTES[name]}
         for package in ("mh1902t-bringup", "mh1902t-chip"):
             require(active, package, name, name in ports)
+    # Keep the published M4 profiles comparable. UART1 has its own matrix.
+    for package in ("mh1902t-bringup", "mh1902t-chip"):
+        require(active, package, "uart1", False)
     if ("moteframe-i2c" in active) != ("i2c" in ports) or "moteframe-services" in active:
         raise ValueError("unexpected bus or service provider")
     return startup(spec, ["board", *ports])
@@ -362,11 +365,13 @@ def reference_routes(source, chip):
     # Fail closed on reference route or pin-table edits until the profile is reviewed.
     block = source.split("for route in [", 1)[1].split("] {", 1)[0]
     compact = re.sub(r"\s+", "", block)
-    expected = ('Route::Uart0,Route::Jtag,#[cfg(feature="i2c")]Route::I2c0,'
+    expected = ('Route::Uart0,Route::Jtag,#[cfg(feature="uart1")]Route::Uart1,'
+                '#[cfg(feature="i2c")]Route::I2c0,'
                 '#[cfg(feature="spi")]Route::Spi0,#[cfg(feature="pwm")]Route::Pwm4Pa4,')
     if compact != expected:
         raise ValueError("review reference route selection")
-    for route, pads in {"Uart0": ["PA0", "PA1"], "Jtag": ["PC4", "PC3", "PC2", "PC1", "PC0"],
+    for route, pads in {"Uart0": ["PA0", "PA1"], "Uart1": ["PD4", "PD5"],
+                        "Jtag": ["PC4", "PC3", "PC2", "PC1", "PC0"],
                         "I2c0": ROUTES["i2c"], "Spi0": ROUTES["spi"], "Pwm4Pa4": ["PA4"]}.items():
         row = re.findall(rf"^ +Self::{route}(?: \| Self::\w+)* => &\[([^]]+)\]", chip, re.M)
         if len(row) != 1 or [p.upper() for p in re.findall(r"Pad::(P\w+)", row[0])] != pads:

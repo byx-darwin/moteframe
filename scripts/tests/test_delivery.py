@@ -97,6 +97,11 @@ class Delivery(unittest.TestCase):
         from scripts import profile_budget as budget
         active = {"mh1902t-bringup": {"spi"}, "mh1902t-chip": {"spi"}}
         self.assertEqual(budget.peripheral_graph(active, ["spi"]), ["board", "spi"])
+        for name in active:
+            active[name].add("uart1")
+            with self.assertRaises(ValueError):
+                budget.peripheral_graph(active, ["spi"])
+            active[name].remove("uart1")
         active["mh1902t-chip"].add("i2c")
         with self.assertRaises(ValueError):
             budget.peripheral_graph(active, ["spi"])
@@ -165,6 +170,10 @@ class Delivery(unittest.TestCase):
         source = (cases.ROOT / "devices/firmware/mh1902t-bringup/src/optional.rs").read_text()
         chip = (cases.ROOT / "devices/chips/megahunt/mh1902t/src/lib.rs").read_text()
         budget.reference_routes(source, chip)
+        with self.assertRaises(ValueError):
+            budget.reference_routes(source.replace("Route::Uart1,", ""), chip)
+        with self.assertRaises(ValueError):
+            budget.reference_routes(source, chip.replace("Pad::Pd4, Pad::Pd5", "Pad::Pd5, Pad::Pd4"))
         with self.assertRaises(ValueError):
             budget.reference_routes(source.replace("Pwm4Pa4", "Pwm4Pb4"), chip)
 

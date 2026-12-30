@@ -55,14 +55,14 @@ FR8029D 裸机和 FreeRTOS 均可在构建时选择标准短包或最高 251 字
 
 ## 架构范围与平台适配
 
-MoteFrame 通过通用接口与芯片和板级实现衔接。当前固定的嵌入式验证目标为
-FR8029D 使用的 Cortex-M33。
+MoteFrame 通过通用接口与芯片和板级实现衔接。通用库的固定 ARM 验证目标为 Cortex-M33，各设备工程另行验证对应的芯片和运行时。
 
 | 平台范围 | 当前状态 |
 | --- | --- |
 | 主机环境 | 用于单元测试、离线绘图及工具检查 |
 | Cortex-M33（`thumbv8m.main-none-eabi`） | 通用库交叉编译、Clippy、功能组合消费者和内存／链接探针，另有 FR8029D 裸机与 FreeRTOS 构建 |
-| 其他架构，例如 Cortex-M3／M4／M7、RISC-V | 可按通用接口开展适配，尚未纳入当前交叉编译或硬件验证范围 |
+| MH1902T（`thumbv7m-none-eabi`） | 裸机与 FreeRTOS 共用默认关闭的 [UART1 中断驱动](devices/firmware/mh1902t-bringup/README.md#uart1-中断收发)，均有离线回归。两版 UART0 心跳及 FreeRTOS 的 [UART1 双向通信](devices/firmware/mh1902t-bringup/README.md#uart1-实机验收)已在台架验证 |
+| 其他目标 | 交叉编译和实机验证范围以各设备工程的记录为准 |
 
 框架维护通用接口和可复用实现，不预先为每种芯片补齐板级代码。具体适配放在使用
 MoteFrame 的设备工程中；有明确平台需求时，再补充该平台的编译与验证覆盖。

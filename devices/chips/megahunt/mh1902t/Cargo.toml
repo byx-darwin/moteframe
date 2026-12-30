@@ -14,6 +14,7 @@ spi = ["dep:embedded-hal"]
 pwm = []
 watchdog = []
 adc = []
+uart1 = []
 
 [dependencies]
 moteframe-i2c = { path = "../../../../crates/moteframe-i2c", version = "=0.2.0", features = ["controller"], optional = true }

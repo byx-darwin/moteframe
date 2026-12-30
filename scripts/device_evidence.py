@@ -214,6 +214,35 @@ OPTIONS = (
     "watchdog_never_reconfigures_running_device",
 )
 
+UART1 = (
+    "uart1_baud_uses_best_valid_divisor",
+    "uart1_busy_or_unconfirmed_bank_blocks_alias_writes_and_restores_route",
+    "uart1_corrupted_bank_cannot_submit_or_mask_through_dlh",
+    "uart1_each_irq_moves_at_most_one_fifo",
+    "uart1_empty_tx_irq_is_not_progress",
+    "uart1_explicit_recovery_waits_for_idle_without_replaying_tx",
+    "uart1_failed_mask_is_never_retried_on_shutdown",
+    "uart1_failed_start_restores_only_owned_registers",
+    "uart1_gate_mux_divisor_and_stop",
+    "uart1_irq_rx_timeout_and_ring_wrap",
+    "uart1_lost_route_prevents_reset_rearm_and_release",
+    "uart1_lsr_errors_including_idle_poll_are_never_hidden",
+    "uart1_overflow_discards_partial_stream_until_recovery",
+    "uart1_partial_restore_retains_ownership",
+    "uart1_quiet_window_blocks_io_until_clean_commit",
+    "uart1_recovery_failure_does_not_replace_first_cause",
+    "uart1_recovery_rejects_residual_data_and_active_receiver",
+    "uart1_rejects_bad_inputs_before_mmio",
+    "uart1_reset_window_and_late_line_readback_do_not_drop_rx_start",
+    "uart1_rx_only_never_routes_tx_even_during_recovery",
+    "uart1_rx_only_rejects_output_and_lost_isolation",
+    "uart1_stuck_irq_quarantines_without_retry",
+    "uart1_terminal_isolation_never_releases_a_live_route",
+    "uart1_tx_backpressure_and_physical_idle",
+    "uart1_tx_deadline_keeps_unknown_bytes_out_of_next_transfer",
+    "uart1_unread_hardware_byte_blocks_stop",
+)
+
 FAULTS = (
     "__main__.ModelFaults.test_hardfault_is_not_bad_data",
     "__main__.ModelFaults.test_kernel",
@@ -231,6 +260,11 @@ FAULTS = (
     "__main__.ModelFaults.test_skipped_bss",
     "__main__.ModelFaults.test_slow_clock",
     "__main__.ModelFaults.test_task_stack",
+    "__main__.ModelFaults.test_uart1_faults",
+    "__main__.ModelFaults.test_uart1_feature",
+    "__main__.ModelFaults.test_uart1_overlay",
+    "__main__.ModelFaults.test_uart1_rx_hex",
+    "__main__.ModelFaults.test_uart1_vector",
     "__main__.ModelFaults.test_wrong_timer_vector",
 )
 
@@ -259,7 +293,9 @@ SIGNED_IMAGES = IMAGES + ("release_packager_matches_device_layout_for_all_roles_
 FLASH = ("Flash ranges, application-before-header order and rollback passed.",
          "Interrupted restore, idempotence and preflight guards passed.",
          "34 NOR interruptions recovered and 3 damaged inputs rejected.")
-REPLAY = ("", ",resources,logging,diagnostics", ",i2c,spi,pwm,watchdog,adc,resources,logging,diagnostics",
+REPLAY = ("", ",resources,logging,diagnostics", ",uart1", ",uart1,resources,logging,diagnostics",
+          ",uart1,i2c,spi,pwm,watchdog,adc,resources,logging,diagnostics",
+          ",i2c,spi,pwm,watchdog,adc,resources,logging,diagnostics",
           ",i2c", ",spi", ",pwm", ",watchdog", ",adc", ",i2c,spi,pwm,watchdog,adc")
 
 
@@ -329,9 +365,12 @@ def qemu(output):
             runtime = line.split()[1]
             if line == f"PASS {runtime} 3, corrupted startup data rejected":
                 starts.append(runtime)
-            elif (i and line == f"PASS {runtime} reference handoff, IRQ9, three beats and bad init rejection"
-                  and lines[i-1].startswith("sdk-replay") and f" {runtime} mh1902t-replay: " in lines[i-1]):
-                profiles.append((runtime, lines[i-1].split()[0]))
+            elif i and lines[i-1].startswith("sdk-replay") and f" {runtime} mh1902t-replay: " in lines[i-1]:
+                profile = lines[i-1].split()[0]
+                serial = ", IRQ6 RX/TX" if "uart1" in profile.split(",") else ""
+                if line != f"PASS {runtime} reference handoff, IRQ9{serial}, three beats and bad init rejection":
+                    raise ValueError("missing or mismatched QEMU interrupt coverage")
+                profiles.append((runtime, profile))
             else:
                 raise ValueError("invalid QEMU result")
         else:
@@ -354,7 +393,7 @@ CHECKS = {
                 (rust, RUNNER + RUNNER_SIGNED), (rust, RUNNER + RUNNER_SIGNED),
                 (rust, BOOT + RUNNER + RUNNER_SIGNED + TRACE),
                 (rust, BOOT + AB + AB_SIGNED, SIGNED_IMAGES), (rust, BOOT + RADIO), None, None, None),
-    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + OPTIONS), None, None, None, None,
+    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + OPTIONS + UART1), None, None, None, None,
                 (qemu,), (python_suite, FAULTS)),
     "recovery": ((flash,), (python_suite, RECOVERY)),
 }

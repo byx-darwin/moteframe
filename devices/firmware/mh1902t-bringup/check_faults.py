@@ -1,8 +1,10 @@
 """Negative controls for check.py. Change disposable copies only."""
 
+import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -26,7 +28,7 @@ class ModelFaults(unittest.TestCase):
         self.fw = self.tmp / "firmware" / check.ROOT.name
         for part in ("firmware/" + check.ROOT.name, "chips/megahunt/mh1902t",
                      "crates/moteframe-services", "runtimes/freertos"):
-            shutil.copytree(devices / part, self.tmp / part, ignore=shutil.ignore_patterns("target"))
+            shutil.copytree(devices / part, self.tmp / part, ignore=shutil.ignore_patterns("target", "artifacts"))
         workspace = (devices / "Cargo.toml").read_text()
         (self.tmp / "Cargo.toml").write_text(
             '[workspace]\nmembers = ["chips/megahunt/mh1902t", "crates/moteframe-services"]\n' + workspace[workspace.index("resolver ="):])
@@ -52,6 +54,205 @@ class ModelFaults(unittest.TestCase):
             return None
         self.assertEqual(result.returncode, 0, result.stderr)
         return self.tmp / "target" / check.TARGET / "release" / name
+
+    def test_uart1_feature(self):
+        metadata = subprocess.check_output(
+            ["cargo", "metadata", "--no-deps", "--frozen", "--format-version", "1",
+             "--manifest-path", str(self.fw / "Cargo.toml")], env=self.env, text=True)
+        features = json.loads(metadata)["packages"][0]["features"]
+        self.assertEqual(features.get("uart1"), ["mh1902t-chip/uart1"])
+        self.assertEqual(features.get("uart1-rx-hex"), ["uart1"])
+        self.assertEqual(features.get("uart1-rx-diag"), ["uart1-rx-hex"])
+        self.assertNotIn("uart1-rx-diag", features["default"])
+        self.assertNotIn("uart1-rx-hex", features["default"])
+        self.assertNotIn("uart1", features["default"])
+        for rtos in (False, True):
+            self.build(rtos, "optional peripherals require", "offline-model,uart1")
+            self.build(rtos, "optional peripherals require", "offline-model,uart1-rx-hex")
+            self.build(rtos, "optional peripherals require", "offline-model,uart1-rx-diag")
+            self.build(rtos, "standalone receiver", "sdk-reference,uart1-rx-diag,watchdog")
+
+    def test_uart1_vector(self):
+        for rtos in (False, True):
+            enabled = self.build(rtos, profile="sdk-reference,uart1")
+            symbols = check.tables(enabled.read_bytes())[2]
+            self.assertIn("Uart1Irq", symbols, "UART1 not linked")
+            self.assertIn("UART1_PORT", symbols)
+            self.assertNotIn("UART1_MONITOR_STOP", symbols)
+            disabled = self.build(rtos, profile="sdk-reference")
+            symbols = check.tables(disabled.read_bytes())[2]
+            self.assertNotIn("Uart1Irq", symbols)
+            self.assertNotIn("UART1_PORT", symbols)
+
+        self.change("src/reference.s", ".word Uart1Irq", ".word Unexpected")
+        for rtos in (False, True):
+            wrong = self.build(rtos, profile="sdk-reference,uart1")
+            with self.assertRaisesRegex(SystemExit, "IRQ 6"):
+                check.check_image(wrong, rtos, reference=True, uart1=True)
+
+    def test_uart1_overlay(self):
+        for rtos in (False, True):
+            linked = self.build(rtos, profile="sdk-reference,uart1").read_bytes()
+            check.reference_layout(linked, False)
+            replay = self.build(rtos, profile="sdk-replay,uart1").read_bytes()
+            check.reference_layout(replay, True)
+            entry = struct.unpack_from("<I", replay, 28)[0]
+            stride, count = struct.unpack_from("<HH", replay, 42)
+            offsets = [entry + i * stride for i in range(count)]
+            sim, = [p for p in offsets if struct.unpack_from("<I", replay, p + 8)[0] == 0x0010_0000]
+            for field, value in [(12, 0x0100_1000), (24, 7)]:
+                broken = bytearray(replay)
+                struct.pack_into("<I", broken, sim + field, value)
+                with self.assertRaisesRegex(SystemExit, "simulator execution region"):
+                    check.reference_layout(broken, True)
+            with self.assertRaisesRegex(SystemExit, "Wrong reference/replay binary"):
+                check.reference_layout(replay, False)
+
+    def test_uart1_rx_hex(self):
+        # Match the compact two-sector bench build without changing other profiles.
+        self.env["CARGO_PROFILE_RELEASE_OPT_LEVEL"] = "z"
+        sample = bytes.fromhex("00 2E 55 80 A5 FF 0D 0A 01")
+        burst = bytes(range(1, 121))
+
+        def trace(data):
+            rows = [b"RX " + data[i:i+16].hex(" ").upper().encode()
+                    for i in range(0, len(data), 16)]
+            return b"\r\n" + b"\r\n".join(rows) + b"\r\n"
+
+        def ledger(irqs, data=b"", *, resets=1, cause=0, extra=0, stop=0, residue=0):
+            # Independently expect GPIO input on PD5, IRQ6 RX only and zero THR writes.
+            live = not stop
+            return (resets, irqs, 5 if live else 0, 64 if live else 0, 0xffff_f4ff, 2,
+                    len(data) + extra, len(data), int.from_bytes(data[-4:], "big"),
+                    0, 0, cause, int(resets == 2 and stop != 46), 0, residue, stop)
+
+        gap = b"\r\n!GAP\r\n"
+        stopped = b"\r\n!STOP\r\n"
+        for rtos in (False, True):
+            linked = self.build(rtos, profile="sdk-reference,uart1-rx-hex")
+            check.check_image(linked, rtos, reference=True, uart1=True, verbose=False)
+            check.reference_layout(linked.read_bytes(), False)
+            self.assertIn("UART1_MONITOR_STOP", check.tables(linked.read_bytes())[2])
+            raw = self.build(rtos, profile="sdk-replay,uart1-rx-hex").read_bytes()
+            for fault, output, expected in (
+                (0, b"U...", ledger(0)),
+                (61, b"U" + trace(sample) + b"...", ledger(2, sample)),
+                (65, b"U" + trace(sample[:2]) + b"." + trace(sample[2:]) + b"..",
+                 ledger(1, sample)),
+                (53, b"U" + trace(burst) + b"...", ledger(10, burst)),
+                (46, b"U" + gap + b"." + trace(sample) + b"..",
+                 ledger(3, sample, resets=2, cause=0x108)),
+                (62, b"U" + gap + b"." + trace(sample) + b"..",
+                 ledger(19, sample, resets=2, cause=0x200, extra=256)),
+                (51, b"U" + gap + b"." + stopped + b"..",
+                 ledger(2, resets=2, cause=0x108, stop=47, residue=1)),
+                (59, b"U" + gap + stopped + b"...",
+                 ledger(1, resets=2, cause=0x108, stop=46, residue=1)),
+            ):
+                with self.subTest(freertos=rtos, fault=fault):
+                    check.run_replay(raw, 0, fault, uart_only=False, monitor=(output, expected))
+            # PD5 stuck as output must block readiness before UART1 is enabled.
+            check.run_replay(raw, 44, 63, uart_only=False,
+                             monitor=(b"", (0, 0, 0, 0, 0xffff_ffff, *([0] * 11))))
+            # UART0 lost completion after writing CR. Do not retry or echo it.
+            check.run_replay(raw, 23, 64, uart_only=False, monitor=(
+                b"U\r", (1, 2, 0, 0, 0xffff_f4ff, 2, 9, 2, 0x2e, 0, 0, 0, 0, 0x4000, 0, 0)))
+            self.check_rx_diagnostics(rtos, trace(sample), ledger)
+
+    def check_rx_diagnostics(self, rtos, sample_trace, ledger):
+        linked = self.build(rtos, profile="sdk-reference,uart1-rx-diag")
+        check.check_image(linked, rtos, reference=True, uart1=True, verbose=False)
+        check.reference_layout(linked.read_bytes(), False)
+        raw = self.build(rtos, profile="sdk-replay,uart1-rx-diag").read_bytes()
+        prefix = b"U0 T0 " + (b"RT " if rtos else b"BM ") + b"U1 "
+        ok = prefix + b"OK\r\n"
+        empty = (0, 0, 0, 0, 0xffff_ffff, *([0] * 11))
+        # Neither UART nor the scheduler is assumed working before its own marker.
+        for fault, code, output in [(2, 19, b""), (64, 23, b"U0"), (41, 15, b"U0 ")]:
+            check.run_replay(raw, code, fault, uart_only=False, monitor=(output, empty))
+        check.run_replay(raw, 0, uart_only=False, monitor=(ok + b"...", ledger(0)))
+        # Clean, transient BUSY and delayed DLAB must all reach real IRQ6
+        # and reproduce the full sample. A startup banner alone is insufficient.
+        sample = bytes.fromhex("00 2E 55 80 A5 FF 0D 0A 01")
+        for fault in (61, 83, 84):
+            check.run_replay(raw, 0, fault, uart_only=False, monitor=(
+                ok + sample_trace + b"...", ledger(2, sample)))
+        check.run_replay(raw, 0, 87, uart_only=False, monitor=(
+            ok + b"\r\n!GAP\r\n." + sample_trace + b"..",
+            ledger(3, sample, resets=2, cause=0x108)))
+        check.run_replay(raw, 0, 51, uart_only=False, monitor=(
+            ok + b"\r\n!GAP\r\n.\r\n!STOP\r\n..",
+            ledger(2, resets=2, cause=0x108, stop=47, residue=1)))
+        # A late listener sees the same error after 30 beats. Never attempt
+        # a second start or replay the destructive LSR read for diagnostics.
+        check.run_replay(raw, 0, 79, uart_only=False, monitor=(
+            prefix + b"!LS18\r\n" + b"." * 30 + b"\r\nU1 !LS18\r\n",
+            (1, 0, 0, 0, 0xffff_f7ff, 0, *([0] * 9), int.from_bytes(b"LS18", "little"))))
+        # NVIC unavailable and IER masking uncertain: never report ready.
+        check.run_replay(raw, 0, 80, uart_only=False, monitor=(
+            prefix + b"!IRQ6*\r\n...",
+            (1, 0, 5, 0, 0xffff_f4ff, 2, *([0] * 7), 0x4040, 0, int.from_bytes(b"IRQ6", "little"))))
+        # A line failure followed by loss of IRQ6 on rearm must also leave
+        # the independent heartbeat running with no further recovery.
+        check.run_replay(raw, 0, 81, uart_only=False, monitor=(
+            ok + b"\r\n!GAP\r\n\r\n!STOP\r\n...",
+            (2, 1, 0, 0, 0xffff_f4ff, 2, 0, 0, 0, 0, 0, 0x108, 1, 0x4000, 0, 45)))
+        # (fault, reason, reset count, PD mux, gate, retained/uncertain cleanup).
+        # A masked source and three real timer beats are required even on failure.
+        untouched, parked, routed = 0xffff_ffff, 0xffff_f7ff, 0xffff_f4ff
+        for fault, reason, resets, mux, gate, cleanup in (
+            (63, b"GPIO", 0, untouched, 0, 0),
+            (66, b"BUSY", 0, parked, 2, 0),
+            (67, b"FIFO", 1, parked, 0, 0),
+            (68, b"LS18", 1, parked, 0, 0),
+            (69, b"TEMT", 1, parked, 0, 0),
+            (70, b"MUX4", 0, parked, 0, 0),
+            (71, b"GATE", 0, parked, 0, 0),
+            (72, b"DLAB", 1, parked, 0, 0),
+            (73, b"ARM1", 1, parked, 0, 0),
+            (74, b"CLKS", 0, untouched, 0, 0),
+            (75, b"BANK", 1, parked, 0, 0),
+            (76, b"LCR3", 1, parked, 0, 0),
+            (77, b"MASK", 1, parked, 0, 0),
+            (78, b"PAD5", 0, parked, 0, 0),
+            (82, b"BAUD", 0, parked, 0, 0),
+            (85, b"RDY1", 1, parked, 0, 0),
+            (86, b"RDY1", 1, parked, 0, 0),
+            (44, b"DIVR", 1, parked, 0, 0),
+            (45, b"DIVR", 1, routed, 0, 0x4040),
+            (54, b"IRQ6", 1, routed, 2, 0x4000),
+        ):
+            with self.subTest(diagnostic=True, freertos=rtos, fault=fault):
+                output = prefix + b"!" + reason + (b"*" if cleanup & 64 else b"") + b"\r\n..."
+                words = (resets, 0, 0, 0, mux, gate, *([0] * 7), cleanup, 0,
+                         int.from_bytes(reason, "little"))
+                check.run_replay(raw, 0, fault, uart_only=False, monitor=(output, words))
+        # Optional RAM telemetry must not claim that a degraded boot is ready.
+        services = self.build(rtos, profile=",".join(("sdk-replay", "uart1-rx-diag", *check.SERVICES)))
+        check.run_replay(services.read_bytes(), 0, 68, uart_only=False, monitor=(
+            prefix + b"!LS18\r\n...",
+            (1, 0, 0, 0, parked, 0, *([0] * 9), int.from_bytes(b"LS18", "little"))))
+
+    def test_uart1_faults(self):
+        for rtos in (False, True):
+            image = self.build(rtos, profile="sdk-replay,uart1")
+            data = image.read_bytes()
+            # Late UART0 failure, divider/rollback failures, line, overflow,
+            # stalled TX, timeout after THR, failed/repeated recovery, IER stuck,
+            # sustained traffic, failed NVIC enable, pending IRQ, nested stop,
+            # spurious TX, dirty FIFO, late RX and an incoming byte during isolation.
+            for fault, code in [(5, 18), (44, 44), (45, 44), (46, 0), (47, 0),
+                                (48, 0), (49, 0), (50, 46), (51, 47), (52, 0),
+                                (53, 0), (54, 45), (55, 0), (56, 18), (57, 0),
+                                (58, 46), (59, 46), (60, 18)]:
+                with self.subTest(freertos=rtos, fault=fault):
+                    check.run_replay(data, code, fault, uart_only=False)
+
+            image = self.build(rtos, profile=",".join(("sdk-replay", "uart1", *check.OPTIONS, *check.SERVICES)))
+            data = image.read_bytes()
+            for fault, code in [(11, 31), (12, 32), (14, 34)]:
+                with self.subTest(freertos=rtos, upstream=fault):
+                    check.run_replay(data, code, fault, uart_only=False)
 
     def test_optional_faults(self):
         # Each row checks the first failure and the independent APB ledger.

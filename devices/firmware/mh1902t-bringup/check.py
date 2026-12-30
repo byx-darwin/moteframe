@@ -64,7 +64,7 @@ def tables(data):
     return entry, sections, symbols
 
 
-def check_image(image, freertos=False, *, reference=False):
+def check_image(image, freertos=False, *, reference=False, uart1=False, verbose=True):
     data = image.read_bytes()
     entry, sections, symbols = tables(data)
     base_address = 0x01001000 if reference else 0
@@ -92,7 +92,7 @@ def check_image(image, freertos=False, *, reference=False):
                                       (14, "PendSv"), (15, "SysTick")]:
                     require(handler in symbols and vectors[slot] == symbols[handler][0], f"Wrong vector: {handler}")
                 for irq in range(33):
-                    handler = "Timer0" if irq == 9 else "Unexpected"
+                    handler = "Timer0" if irq == 9 else "Uart1Irq" if uart1 and irq == 6 else "Unexpected"
                     require(handler in symbols and vectors[irq + 16] == symbols[handler][0]
                             and vectors[irq + 16] & 1,
                             f"Wrong external IRQ {irq}")
@@ -101,6 +101,8 @@ def check_image(image, freertos=False, *, reference=False):
         if kind != 8:  # SHT_NOBITS has no load bytes
             load += size
     require(vectors and end <= bottom, "Missing vectors or static RAM overlaps MSP")
+    require(("UART1_PORT" in symbols) == uart1 and ("Uart1Irq" in symbols) == uart1,
+            "Unexpected UART1 handler or queues")
     tasks = []
     for name in ("idle_stack", "heartbeat_stack"):
         require((name in symbols) == freertos, f"Unexpected stack layout for {name}")
@@ -118,8 +120,9 @@ def check_image(image, freertos=False, *, reference=False):
             "Missing initialized data probe")
     cookie = offset + address - base
     require(struct.unpack_from("<I", data, cookie)[0] == 0x19020001, "Unexpected startup cookie")
-    print(f"{image.name}: load={load} B static={end - RAM} B MSP={msp} B"
-          f" task stacks={sum(b - a for a, b in tasks)} B sha256={hashlib.sha256(data).hexdigest()}")
+    if verbose:
+        print(f"{image.name}: load={load} B static={end - RAM} B MSP={msp} B"
+              f" task stacks={sum(b - a for a, b in tasks)} B sha256={hashlib.sha256(data).hexdigest()}")
     broken = bytearray(data)
     broken[cookie] ^= 1
     return broken
@@ -189,16 +192,31 @@ def reference_layout(data, replay):
     start = 0x01001000
     require(("REPLAY_CASE" in symbols) == replay, "Wrong reference/replay binary")
     require(symbols["ReferenceVectors"][0] == start, "Wrong reference VTOR")
+    split = replay and "UART1_PORT" in symbols
+    require(("__sim_start" in symbols) == split and ("__sim_end" in symbols) == split,
+            "Simulator overlay is exclusive to UART1 replay")
+    if split:
+        require(symbols["Reset"][0] == start + 197, "Moved replay reset entry")
+    overlay = False
     position = struct.unpack_from("<I", data, 28)[0]
     stride, count = struct.unpack_from("<HH", data, 42)
     vector = None
     for i in range(count):
-        kind, offset, vma, lma, size, memory, _, _ = struct.unpack_from("<8I", data, position + i * stride)
+        kind, offset, vma, lma, size, memory, flags, _ = struct.unpack_from("<8I", data, position + i * stride)
         if kind != 1:
             continue
         require(size <= memory and offset + size <= len(data), "Invalid load size")
+        if split and vma == 0x0010_0000:
+            require(not overlay and vma == lma == symbols["__sim_start"][0]
+                    and 0 < size == memory <= 32768 and vma + size == symbols["__sim_end"][0]
+                    and flags == 5,
+                    "Invalid simulator execution region")
+            overlay = True
+            continue
         if size:
             require(start <= lma < lma + size <= start + 32768, "Reserved or oversized load")
+            if replay:
+                require(lma + size <= 0x01004000, "Replay exceeds MPS2 block RAM")
         if vma < RAM:
             require(vma == lma and start <= vma < vma + memory <= start + 32768,
                     "Invalid execution region")
@@ -210,6 +228,7 @@ def reference_layout(data, replay):
         if vma == start:
             require(size >= 196, "Truncated vector table")
             vector = data[offset:offset + 8]
+    require(overlay == split, "Missing simulator execution region")
     require(vector is not None, "Missing boot segment")
     return vector
 
@@ -225,7 +244,7 @@ def rollback_line(fault, code, symbols):
     adc = pwm or fault in (15, 26)
     spi = adc or fault in (12, 18, 28, 29, 31, 34)
     words = (
-        code, cleanup.get(fault, 0),
+        code, cleanup.get(fault, 0) | (0x4000 if "UART1_PORT" in symbols else 0),
         int(fault == 25), int(fault in (24, 30, 31, 32)), 8 if spi and "SPI_SAMPLE" in symbols else 0,
         0x5e if fault == 26 else 0x11e if adc and "ADC_SAMPLE" in symbols else 0,
         15 if fault in (20, 21, 30, 33) else 0,
@@ -239,7 +258,40 @@ def rollback_line(fault, code, symbols):
     return "".join(f"{value:08x}" for value in words)
 
 
-def run_replay(data, expected, fault=0, *, uart_only=True):
+def uart1_line(fault, code):
+    """IRQ6 ledger: resets, IRQs, IER, NVIC, mux, gate, RX reads/count/value,
+    TX writes/value, first cause, recoveries, cleanup flags and RX FIFO residue."""
+    mux = 0xffff_f0ff
+    if code in (9, 40):
+        words = (0, 0, 0, 0, 0xffff_ffff, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    elif fault in (5, 11, 12, 14, 54, 60):
+        # No peer handshake. Disable interrupts but hold mux and clock until reset.
+        words = (1, 0, 0, 0, mux, 2, 0, 0, 0, 0, 0, 0, 0, 0x4202 if fault == 12 else 0x4000)
+    elif fault == 53:
+        words = (1, 10, 5, 64, mux, 2, 120, 120, 0x75767778, 0, 0, 0, 0, 0)
+    elif fault in (44, 45):
+        dirty = fault == 45
+        words = (1, 0, 0, 0, mux if dirty else 0xffff_ffff, 0, 0, 0, 0, 0, 0, 0, 0,
+                 0x4040 if dirty else 0)
+    elif fault == 56:
+        words = (1, 0, 5, 0, mux, 2, 0, 0, 0, 0, 0, 0, 0, 0x80004040)
+    elif fault in (50, 51, 58, 59):
+        retry = int(fault == 51)
+        words = (2, 1 + retry, 0, 0, mux, 2, 0, 0, 0, 0, 0, 0x108, retry, 0x4040)
+    else:
+        cause = {0: 0, 46: 0x108, 47: 0x200, 48: 0x302, 49: 0x400, 52: 0x108,
+                 55: 0x108, 57: 0x302}[fault]
+        retry = int(cause != 0)
+        # The first THR write before a timeout is uncertain. No replay of it
+        # or of the queued second byte may reach the clean transfer.
+        words = (1 + retry, 9 if fault == 47 else 4 + retry, 5, 64, mux, 2,
+                 66 if fault == 47 else 2, 2, 0x3132, 3 if fault == 49 else 2,
+                 0xaa1122 if fault == 49 else 0x1122, cause, retry, 0)
+    words += (int(fault in (51, 58, 59, 60)),)
+    return "".join(f"{word:08x}" for word in words)
+
+
+def run_replay(data, expected, fault=0, *, uart_only=True, monitor=None):
     """MPS2 maps 16 KiB at 0x01000000. Bootstrap from two vector words at zero."""
     vector = reference_layout(data, True)
     _, sections, symbols = tables(data)
@@ -273,6 +325,13 @@ def run_replay(data, expected, fault=0, *, uart_only=True):
         if 11 <= fault <= 34:
             require("SHUTDOWNS" in symbols, "Missing rollback observations")
             lines.insert(0, rollback_line(fault, expected, symbols))
+        if monitor is not None:
+            stream, ledger = monitor
+            require("UART1_MONITOR_STOP" in symbols and not uart_only,
+                    "Missing receive-only firmware")
+            lines[:0] = [stream.hex(), "".join(f"{word:08x}" for word in ledger)]
+        elif "UART1_PORT" in symbols:
+            lines.insert(0, uart1_line(fault, expected))
         require(result == (int(expected != 0), lines),
                 f"Replay case {fault}: expected {lines}, got {result}")
 
@@ -282,16 +341,17 @@ def run_reference(freertos, options=()):
     for profile in ("sdk-reference", "sdk-replay"):
         image = build(profile, freertos, options)
         print(",".join((profile, *options)), name, end=" ")
-        damaged = check_image(image, freertos, reference=True)
+        damaged = check_image(image, freertos, reference=True, uart1="uart1" in options)
         data = image.read_bytes()
         reference_layout(data, profile == "sdk-replay")
         if profile == "sdk-replay":
-            uart_only = not set(options).intersection(OPTIONS)
+            uart_only = not set(options).intersection((*OPTIONS, "uart1"))
             run_replay(data, 0, uart_only=uart_only)
             run_replay(damaged, 9, uart_only=uart_only)
             if "resources" in options:
                 run_replay(data, 40, 40, uart_only=uart_only)
-            print(f"PASS {name} reference handoff, IRQ9, three beats and bad init rejection")
+            serial = ", IRQ6 RX/TX" if "uart1" in options else ""
+            print(f"PASS {name} reference handoff, IRQ9{serial}, three beats and bad init rejection")
 
 
 if __name__ == "__main__":
@@ -305,6 +365,9 @@ if __name__ == "__main__":
         run_reference(rtos)
         # Verify the recorder and ownership rejection in both schedulers.
         run_reference(rtos, SERVICES)
+        run_reference(rtos, ("uart1",))
+        run_reference(rtos, ("uart1", *SERVICES))
+        run_reference(rtos, ("uart1", *OPTIONS, *SERVICES))
         run_reference(rtos, OPTIONS + SERVICES)
         for opts in [*((f,) for f in OPTIONS), OPTIONS]:
             run_reference(rtos, opts)

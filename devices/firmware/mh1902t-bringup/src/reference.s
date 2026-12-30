@@ -8,7 +8,15 @@ ReferenceVectors:
 .word Svc, Unexpected, 0, PendSv, SysTick
 /* External slots 0..32. USB DMA (2) is reserved in the SDK assembly but
    named in the header. Keep a fault handler even for unused IRQ slots. */
-.rept 9
+.rept 6
+.word Unexpected
+.endr
+.if {uart1}
+.word Uart1Irq
+.else
+.word Unexpected
+.endif
+.rept 2
 .word Unexpected
 .endr
 .word Timer0
@@ -31,6 +39,10 @@ Reset:
     ldr r0, =DIAGNOSTIC
     str r2, [r0]
     ldr r0, =CLEANUP
+    str r2, [r0]
+    .endif
+    .if {uart1}
+    ldr r0, =UART1_OWNED
     str r2, [r0]
     .endif
     msr control, r2

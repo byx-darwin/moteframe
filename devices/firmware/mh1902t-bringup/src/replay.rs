@@ -10,6 +10,9 @@ use super::{AtomicU32, Register as R, Registers, Relaxed, asm};
 ))]
 #[path = "optional_replay.rs"]
 mod extra;
+#[cfg(feature = "uart1")]
+#[path = "uart1_replay.rs"]
+pub(super) mod serial;
 
 pub(super) struct Bus;
 #[unsafe(no_mangle)]
@@ -62,10 +65,24 @@ impl Registers for Bus {
     fn read(&mut self, reg: R) -> u32 {
         match reg {
             R::CoreCount if fault() == 1 => 0,
+            #[cfg(feature = "uart1-rx-diag")]
+            R::CoreCount if fault() == 74 && PERIOD.load(Relaxed) != 0 => 0,
             R::CoreCount => 25_000,
             R::BusCount if fault() == 6 => 6_000,
+            #[cfg(feature = "uart1-rx-diag")]
+            R::BusCount if fault() == 82 && PERIOD.load(Relaxed) != 0 => 1_000,
             R::BusCount => 24_000,
             R::Gate => GATE.load(Relaxed),
+            #[cfg(feature = "uart1-rx-hex")]
+            R::Direction(super::hw::Port::D) | R::Pull(super::hw::Port::D) => {
+                serial::read(reg.address())
+            }
+            #[cfg(feature = "uart1")]
+            R::Alt(super::hw::Port::D) => serial::read(reg.address()),
+            #[cfg(feature = "uart1")]
+            R::Extra(_) if (0x4001_7000..0x4001_7100).contains(&reg.address()) => {
+                serial::read(reg.address())
+            }
             #[cfg(any(
                 feature = "i2c",
                 feature = "spi",
@@ -87,11 +104,13 @@ impl Registers for Bus {
             }
             R::UartHigh => 0,
             R::Status if UART_ONLY => line_status(),
+            #[cfg(feature = "uart1-rx-hex")]
+            R::Status if fault() == 64 && MARKERS.load(Relaxed) > 1 => 0,
             R::Status if fault() == 7 && TX.load(Relaxed) != 0 => 0,
             R::Status if fault() == 2 => 0,
-            R::Status if fault() == 5 => 0x42,
+            R::Status if matches!(fault(), 5 | 56 | 60) => 0x42,
             R::Status => 0x40,
-            R::Load if UART_ONLY && fault() == 41 => 0,
+            R::Load if (UART_ONLY || cfg!(feature = "uart1-rx-diag")) && fault() == 41 => 0,
             R::Load => PERIOD.load(Relaxed),
             R::Control => MODE.load(Relaxed),
             R::Pending => {
@@ -124,8 +143,24 @@ impl Registers for Bus {
             super::fail(38);
         }
         match reg {
+            #[cfg(feature = "uart1-rx-diag")]
+            R::Gate if fault() == 66 => GATE.store(v | 2, Relaxed),
+            #[cfg(feature = "uart1-rx-diag")]
+            R::Gate if fault() == 71 => GATE.store(v & !2, Relaxed),
             R::Gate => GATE.store(v, Relaxed),
             R::Reset if v == 0x20_0001 => {}
+            #[cfg(feature = "uart1-rx-hex")]
+            R::Direction(super::hw::Port::D) | R::Pull(super::hw::Port::D) => {
+                serial::write(reg.address(), v)
+            }
+            #[cfg(feature = "uart1")]
+            R::Alt(super::hw::Port::D) => serial::write(reg.address(), v),
+            #[cfg(feature = "uart1")]
+            R::Reset if v == 2 => serial::write(reg.address(), v),
+            #[cfg(feature = "uart1")]
+            R::Extra(_) if (0x4001_7000..0x4001_7100).contains(&reg.address()) => {
+                serial::write(reg.address(), v)
+            }
             #[cfg(any(
                 feature = "i2c",
                 feature = "spi",
@@ -143,7 +178,25 @@ impl Registers for Bus {
             R::Alt(_) => ALT.store(v, Relaxed),
             R::Line => LINE.store(v, Relaxed),
             R::UartData if LINE.load(Relaxed) == 0x80 => DIV.store(v, Relaxed),
+            #[cfg(feature = "uart1-rx-hex")]
+            R::UartData => {
+                if LINE.load(Relaxed) != 3 || v > 255 {
+                    super::fail(48)
+                }
+                #[cfg(feature = "uart1-rx-diag")]
+                if MARKERS.load(Relaxed) < 3
+                    && (PERIOD.load(Relaxed) != 0 || ALT.load(Relaxed) & 15 != 0)
+                {
+                    super::fail(48)
+                }
+                if v == u32::from(b'.') {
+                    TX.fetch_add(1, Relaxed);
+                }
+                MARKERS.fetch_add(1, Relaxed);
+                serial::console(v as u8);
+            }
             R::UartHigh if v == 0 => {}
+            #[cfg(not(feature = "uart1-rx-hex"))]
             R::UartData if UART_ONLY && v == 0x55 => {
                 if LINE.load(Relaxed) != 3
                     || ALT.load(Relaxed) & 15 != 0
@@ -154,6 +207,7 @@ impl Registers for Bus {
                     super::fail(21);
                 }
             }
+            #[cfg(not(feature = "uart1-rx-hex"))]
             R::UartData if v == 46 => {
                 if UART_ONLY && WAITS.load(Relaxed) != TX.load(Relaxed) + 1 {
                     super::fail(21);
@@ -167,7 +221,11 @@ impl Registers for Bus {
                 unsafe {
                     (TIMER as *mut u32).write_volatile(0);
                     if v == 3 && fault() != 3 {
-                        ((TIMER + 8) as *mut u32).write_volatile(PERIOD.load(Relaxed) / 24 * 25);
+                        // The CMSDK shadow counts through zero. An extra APB
+                        // cycle per period shifts IRQ9 across the SysTick
+                        // boundary in a long replay. Leave TIMM0 unchanged.
+                        ((TIMER + 8) as *mut u32)
+                            .write_volatile(PERIOD.load(Relaxed) / 24 * 25 - 1);
                         (TIMER as *mut u32).write_volatile(9);
                     }
                 }
@@ -181,6 +239,8 @@ impl Registers for Bus {
 #[unsafe(no_mangle)]
 pub(super) static SHUTDOWNS: AtomicU32 = AtomicU32::new(0);
 pub(super) fn before_wait() {
+    #[cfg(feature = "uart1")]
+    serial::before_wait();
     if UART_ONLY {
         WAITS.fetch_add(1, Relaxed);
     }
@@ -190,7 +250,20 @@ pub(super) fn before_wait() {
     }
 }
 
-pub(super) fn done() -> ! {
+pub(super) fn checkpoint() {
+    let beats = if cfg!(feature = "uart1-rx-diag") && fault() == 79 {
+        if ACK.load(Relaxed) < 30 {
+            return;
+        }
+        30
+    } else {
+        3
+    };
+    // A rejected receiver may have restored the gate or left a pre-existing
+    // owner alone. The host also checks this bit in the independent ledger.
+    let uart1_clock = cfg!(feature = "uart1")
+        && !(cfg!(feature = "uart1-rx-diag")
+            && matches!(fault(), 44 | 45 | 63 | 67..=79 | 82 | 85 | 86));
     #[cfg(any(
         feature = "i2c",
         feature = "spi",
@@ -199,7 +272,7 @@ pub(super) fn done() -> ! {
         feature = "adc"
     ))]
     extra::check();
-    if TX.load(Relaxed) != 3
+    if TX.load(Relaxed) != beats
         || DIV.load(Relaxed) != 13
         || LINE.load(Relaxed) != 3
         || ALT.load(Relaxed)
@@ -210,11 +283,12 @@ pub(super) fn done() -> ! {
             }
         || GATE.load(Relaxed)
             != 0x30_0001
+                | (u32::from(uart1_clock) << 1)
                 | (u32::from(cfg!(feature = "i2c")) << 18)
                 | (u32::from(cfg!(feature = "spi")) << 8)
                 | (u32::from(cfg!(feature = "adc")) << 30)
         || PERIOD.load(Relaxed) != 2_400_000
-        || ACK.load(Relaxed) != 3
+        || ACK.load(Relaxed) != beats
     {
         super::fail(21);
     }
@@ -222,6 +296,8 @@ pub(super) fn done() -> ! {
 }
 
 pub(super) fn exit(code: u32) -> ! {
+    #[cfg(feature = "uart1")]
+    serial::report();
     if UART_ONLY {
         // The host compares actual THR and RBR accesses, even on terminal errors.
         let mut line = *b"UART 0 0 0 0 00\n\0";
@@ -244,10 +320,21 @@ pub(super) fn exit(code: u32) -> ! {
             asm!("bkpt #0xab",inout("r0")4u32=>_,inout("r1")line.as_ptr()=>_,options(nostack));
         }
     }
+    // A completed console run can still have a rejected UART1. Verify that
+    // telemetry preserved that failure instead of publishing a ready event.
+    #[cfg(any(feature = "diagnostics", feature = "logging"))]
+    let boot_code = if cfg!(feature = "uart1-rx-diag")
+        && code == 0
+        && matches!(fault(), 44 | 45 | 54 | 63 | 66..=80 | 82 | 85 | 86)
+    {
+        44
+    } else {
+        code
+    };
     #[cfg(feature = "diagnostics")]
     let code = {
         let report = moteframe_services::BOOT.snapshot();
-        if report.first != code || (code == 0 && report.stage != 2) {
+        if report.first != boot_code || (boot_code == 0 && report.stage != 2) {
             41
         } else {
             code
@@ -256,10 +343,10 @@ pub(super) fn exit(code: u32) -> ! {
     #[cfg(feature = "logging")]
     let code = {
         use moteframe_services::logging::Level;
-        let expected = if code == 0 {
+        let expected = if boot_code == 0 {
             (Level::Info, 0, 2)
         } else {
-            (Level::Error, 0, code as u16)
+            (Level::Error, 0, boot_code as u16)
         };
         if moteframe_services::BOOT.recent(0) != Some(expected) {
             42

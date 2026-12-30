@@ -303,7 +303,8 @@ def device_suite(key):
                     yield f"PASS {runtime} 3, corrupted startup data rejected"
                     for opts in ev.REPLAY:
                         yield replay_image(opts, runtime)
-                        yield f"PASS {runtime} reference handoff, IRQ9, three beats and bad init rejection"
+                        serial = ", IRQ6 RX/TX" if "uart1" in opts.split(",") else ""
+                        yield f"PASS {runtime} reference handoff, IRQ9{serial}, three beats and bad init rejection"
             else:
                 yield from (f"{c.split('.')[-1]} ({c}) ... ok" for c in check[1])
                 yield f"Ran {len(check[1])} tests in 1s"
@@ -760,13 +761,17 @@ class Logs(unittest.TestCase):
         for runtime in ("bare", "freertos"):
             qemu.append(f"PASS {runtime} 3, corrupted startup data rejected")
             for opts in ev.REPLAY:
+                serial = ", IRQ6 RX/TX" if "uart1" in opts.split(",") else ""
                 qemu.extend([replay_image(opts, runtime),
-                             f"PASS {runtime} reference handoff, IRQ9, three beats and bad init rejection"])
+                             f"PASS {runtime} reference handoff, IRQ9{serial}, three beats and bad init rejection"])
         faults = [f"{case.split('.')[-1]} ({case}) ... ok" for case in ev.FAULTS]
         text = "\n".join([cd.MODEL_COMMAND, *qemu, cd.FAULT_COMMAND, *faults, f"Ran {len(faults)} tests in 0s", "OK"])
-        self.assertIn("17/17", cd.analyze("mh1902t", text))
+        self.assertIn("22/22", cd.analyze("mh1902t", text))
+        self.assertIn("12/12 SDK replays", cd.analyze("mh1902t", text))
         for bad in (text.replace(" ... ok", " ... skipped", 1), text.replace(" ... ok", " ... ERROR", 1),
                     text.replace(faults[0], faults[0][:-2]+"skipped\n"+faults[0]),
+                    text.replace(", IRQ6 RX/TX", "", 1), text.replace("test_uart1_faults", "test_uart1_vector"),
+                    text.replace("test_uart1_rx_hex", "test_uart1_overlay"),
                     text.replace(faults[0], faults[1]), text.replace(qemu[0], ""), text.replace(qemu[1], "other")):
             with self.assertRaises(ValueError):
                 cd.analyze("mh1902t", bad)
@@ -1029,7 +1034,7 @@ class Logs(unittest.TestCase):
                             "AssertionError: False is not true", "  test_extra (__main__.ModelFaults.test_extra) ... FAIL",
                             "  test_bad (__main__.Tests.test_bad) (freertos=False) ... \x1b[31mFAIL\x1b[0m")
             for marker in (*model_errors, *suite_errors):
-                anchor = "PASS bare 3" if marker in model_errors else "Ran 17 tests"
+                anchor = "PASS bare 3" if marker in model_errors else f"Ran {len(ev.FAULTS)} tests"
                 self.assertIn(anchor, baseline)
                 device_log.write_text(baseline.replace(anchor, marker+"\n"+stamp+" "+anchor, 1))
                 export = {}
@@ -1154,6 +1159,6 @@ class Logs(unittest.TestCase):
             text, passed = ar.report(folder, revision, source, budgets=failed_export)
             self.assertFalse(passed)
             self.assertEqual(failed_export, {})
-            self.assertIn("16/17", text)
+            self.assertIn("21/22", text)
             self.assertIn("test_hardfault_is_not_bad_data skipped", text)
             self.assertIn("incomplete or failed · completed/success", text)

@@ -138,6 +138,15 @@ FLAGS = ("-target", "thumbv7m-none-eabi", "-ffreestanding", "-std=c11",
 UART_PROBE = rb"""
 #include "mhscpu_uart.h"
 _Static_assert(UART0_BASE == 0x40016000u, "base");
+_Static_assert(UART1_BASE == 0x40017000u && UART1_IRQn == 6, "UART1 route");
+_Static_assert(UART_LCR_DLAB == 0x80, "UART divisor bank");
+_Static_assert(UART_FIFO_DEPTH == 16 && UART_USR_TFNF == 2 && UART_USR_BUSY == 1, "UART1 FIFO");
+_Static_assert(UART_LSR_DR == 1 && UART_LSR_TEMT == 64, "line status");
+_Static_assert((UART_LSR_OE | UART_LSR_PE | UART_LSR_FE | UART_LSR_BI | UART_LSR_PFE) == 0x9e,
+    "receive errors");
+_Static_assert(UART_IT_RX_RECVD == 1 && UART_IT_TX_EMPTY == 2 && UART_IT_LINE_STATUS == 4, "IER");
+_Static_assert(UART_IT_ID_NO_INTERRUPT == 1 && UART_IT_ID_TX_EMPTY == 2 &&
+    UART_IT_ID_RX_RECVD == 4 && UART_IT_ID_LINE_STATUS == 6 && UART_IT_ID_CHAR_TIMEOUT == 12, "IIR");
 #define UART_REG(member, offset) _Static_assert(\
     __builtin_offsetof(UART_TypeDef, member) == offset && \
     sizeof(((UART_TypeDef *)0)->member) == 4, #member)
@@ -146,8 +155,12 @@ UART_REG(OFFSET_0.THR, 0);
 UART_REG(OFFSET_0.DLL, 0);
 UART_REG(OFFSET_4.DLH, 4);
 UART_REG(OFFSET_4.IER, 4);
+UART_REG(OFFSET_8.IIR, 8);
+UART_REG(OFFSET_8.FCR, 8);
 UART_REG(LCR, 12);
 UART_REG(LSR, 20);
+UART_REG(USR, 124);
+UART_REG(SFE, 152);
 _Static_assert(_Generic(&UART_SendData, void (*)(UART_TypeDef *, uint8_t): 1, default: 0), "tx");
 _Static_assert(_Generic(&UART_ReceiveData, uint8_t (*)(UART_TypeDef *): 1, default: 0), "rx");
 """

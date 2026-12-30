@@ -31,7 +31,8 @@ def outcomes(check):
             for options in evidence.REPLAY:
                 out += (f"sdk-replay{options} {runtime} mh1902t-replay: load=1234 B static=16 B "
                         f"MSP=2048 B task stacks=0 B sha256={'a'*64}\n")
-                out += f"PASS {runtime} reference handoff, IRQ9, three beats and bad init rejection\n"
+                serial = ", IRQ6 RX/TX" if "uart1" in options.split(",") else ""
+                out += f"PASS {runtime} reference handoff, IRQ9{serial}, three beats and bad init rejection\n"
     elif check == (evidence.flash,):
         out = "\n".join(evidence.FLASH)
     return CompletedProcess([], 0, out, err)
@@ -666,11 +667,21 @@ class Assurance(unittest.TestCase):
         typedef struct { unsigned ADC_CR1, ADC_SR, ADC_FIFO, ADC_DATA, gap[2], ADC_CR2; } ADC_TypeDef;
         #define GPIO ((GPIO_MODULE_TypeDef *)GPIO_BASE)
         #define UART0_BASE 0x40016000u
+        #define UART1_BASE 0x40017000u
+        enum { UART1_IRQn = 6, UART_FIFO_DEPTH = 16, UART_USR_TFNF = 2, UART_USR_BUSY = 1,
+               UART_LCR_DLAB = 128,
+               UART_LSR_DR = 1, UART_LSR_TEMT = 64, UART_LSR_PFE = 128, UART_LSR_OE = 2,
+               UART_LSR_PE = 4, UART_LSR_FE = 8, UART_LSR_BI = 16,
+               UART_IT_RX_RECVD = 1, UART_IT_TX_EMPTY = 2, UART_IT_LINE_STATUS = 4,
+               UART_IT_ID_TX_EMPTY = 2, UART_IT_ID_RX_RECVD = 4, UART_IT_ID_LINE_STATUS = 6,
+               UART_IT_ID_CHAR_TIMEOUT = 12, UART_IT_ID_NO_INTERRUPT = 1 };
         typedef unsigned char uint8_t;
         typedef struct {
             union { unsigned RBR, THR, DLL; } OFFSET_0;
             union { unsigned DLH, IER; } OFFSET_4;
-            unsigned reserved, LCR, pad, LSR;
+            union { unsigned IIR, FCR; } OFFSET_8;
+            unsigned LCR, pad, LSR;
+            unsigned space1[25], USR, space2[6], SFE;
         } UART_TypeDef;
         void UART_SendData(UART_TypeDef *, uint8_t);
         uint8_t UART_ReceiveData(UART_TypeDef *);
@@ -680,9 +691,10 @@ class Assurance(unittest.TestCase):
         from scripts.sdk_probe import compile_headers
         header = self.synthetic_header()
         compile_headers({"mhscpu_uart.h": header})
-        for alias in (b"RBR", b"THR", b"DLL", b"DLH", b"IER"):
+        for alias in (b"RBR", b"THR", b"DLL", b"DLH", b"IER", b"IIR", b"FCR"):
             fields = header.replace(b"unsigned RBR, THR, DLL;", b"unsigned RBR; unsigned THR; unsigned DLL;")
             fields = fields.replace(b"unsigned DLH, IER;", b"unsigned DLH; unsigned IER;")
+            fields = fields.replace(b"unsigned IIR, FCR;", b"unsigned IIR; unsigned FCR;")
             narrow = fields.replace(b"unsigned "+alias+b";", b"unsigned short "+alias+b";")
             with self.subTest(alias=alias, mutation="width"), self.assertRaises(ValueError):
                 compile_headers({"mhscpu_uart.h": narrow})
@@ -690,13 +702,14 @@ class Assurance(unittest.TestCase):
         from scripts import sdk_probe
         from unittest.mock import patch
         for member, offset in (("OFFSET_0.RBR", 0), ("OFFSET_0.THR", 0), ("OFFSET_0.DLL", 0),
-                               ("OFFSET_4.DLH", 4), ("OFFSET_4.IER", 4), ("LCR", 12), ("LSR", 20)):
+                               ("OFFSET_4.DLH", 4), ("OFFSET_4.IER", 4), ("OFFSET_8.IIR", 8),
+                               ("OFFSET_8.FCR", 8), ("LCR", 12), ("LSR", 20), ("USR", 124), ("SFE", 152)):
             wrong = sdk_probe.UART_PROBE.replace(f"UART_REG({member}, {offset})".encode(),
                                                  f"UART_REG({member}, {offset+4})".encode())
             with self.subTest(member=member), patch.object(sdk_probe, "UART_PROBE", wrong), self.assertRaises(ValueError):
                 compile_headers({"mhscpu_uart.h": header})
-        for old, new in ((b"0x40016000", b"0x40016004"), (b"reserved,", b"reserved[2],"),
-                         (b", LCR,", b"; unsigned short LCR, fill; unsigned"),
+        for old, new in ((b"0x40016000", b"0x40016004"), (b"OFFSET_8;", b"OFFSET_8[2];"),
+                         (b"unsigned LCR,", b"unsigned short LCR, fill; unsigned"),
                          (b", LSR;", b"; unsigned short LSR;"),
                          (b"uint8_t UART_ReceiveData", b"unsigned UART_ReceiveData"),
                          (b"void UART_SendData", b"int UART_SendData")):
@@ -707,6 +720,16 @@ class Assurance(unittest.TestCase):
         from scripts.sdk_probe import compile_headers
         header = self.synthetic_header()
         for old, new in (
+            (b"0x40017000u", b"0x40016000u"),
+            (b"UART1_IRQn = 6", b"UART1_IRQn = 5"),
+            (b"UART_FIFO_DEPTH = 16", b"UART_FIFO_DEPTH = 8"),
+            (b"UART_IT_ID_CHAR_TIMEOUT = 12", b"UART_IT_ID_CHAR_TIMEOUT = 4"),
+            (b"UART_USR_TFNF = 2", b"UART_USR_TFNF = 1"),
+            (b"UART_USR_BUSY = 1", b"UART_USR_BUSY = 2"),
+            (b"UART_LCR_DLAB = 128", b"UART_LCR_DLAB = 64"),
+            (b"UART_LSR_TEMT = 64", b"UART_LSR_TEMT = 32"),
+            (b"UART_LSR_PFE = 128", b"UART_LSR_PFE = 0"),
+            (b"UART_IT_LINE_STATUS = 4", b"UART_IT_LINE_STATUS = 8"),
             (b"0x4001d000u", b"0x4001d004u"),
             (b"gap[80]", b"gap[79]"),
             # Padding keeps every later register offset unchanged.
@@ -911,7 +934,8 @@ class Assurance(unittest.TestCase):
     def test_device_outcomes_cannot_be_substituted(self):
         from scripts import assurance
         from unittest.mock import patch
-        self.assertEqual((len(evidence.FAULTS), len(evidence.RECOVERY), len(evidence.REPLAY)), (17, 16, 9))
+        self.assertEqual(len(set(evidence.UART1)), 26)
+        self.assertEqual((len(evidence.FAULTS), len(evidence.RECOVERY), len(evidence.REPLAY)), (22, 16, 12))
         self.assertEqual(evidence.CHECKS.keys(), assurance.DEVICE_GROUPS.keys())
         for name, checks in evidence.CHECKS.items():
             results = list(map(outcomes, checks))
@@ -930,11 +954,14 @@ class Assurance(unittest.TestCase):
                                  text+"test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out;\n",
                                  text.replace("... ok", "... ignored", 1), text.replace(check[1][0], "replacement"),
                                  text.replace("0 filtered", "1 filtered")]
+                    if evidence.UART1[0] in check[1]:
+                        variants.extend(text.replace(test, "another_test", 1) for test in evidence.UART1)
                     if len(check) == 3:
                         variants.append(text.replace(check[2][0], "replacement"))
                 if check[0] is evidence.qemu:
                     variants += [text.replace("freertos", "bare"), text.replace("sdk-replay,adc ", "sdk-replay,spi "),
-                                 text.replace("IRQ9", "IRQ8", 1)]
+                                 text.replace("IRQ9", "IRQ8", 1), text.replace(", IRQ6 RX/TX", "", 1),
+                                 text.replace("sdk-replay,uart1 ", "sdk-replay ", 1)]
                 for bad in variants:
                     attempt = copy.deepcopy(results)
                     setattr(attempt[i], channel, bad)

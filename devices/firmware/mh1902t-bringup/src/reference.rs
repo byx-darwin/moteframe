@@ -13,10 +13,15 @@ use mh1902t_chip::peripherals::{self as hw, Register, Registers};
     feature = "spi",
     feature = "pwm",
     feature = "watchdog",
-    feature = "adc"
+    feature = "adc",
+    feature = "uart1"
 ))]
 #[path = "optional.rs"]
 mod optional;
+
+#[cfg(feature = "uart1")]
+#[path = "uart1.rs"]
+mod uart1;
 
 #[cfg(feature = "sdk-replay")]
 #[path = "replay.rs"]
@@ -41,7 +46,8 @@ impl Registers for Bus {
             feature = "spi",
             feature = "pwm",
             feature = "watchdog",
-            feature = "adc"
+            feature = "adc",
+            feature = "uart1"
         ),
         inline(always)
     )]
@@ -61,12 +67,14 @@ impl Registers for Bus {
             feature = "spi",
             feature = "pwm",
             feature = "watchdog",
-            feature = "adc"
+            feature = "adc",
+            feature = "uart1"
         ),
         inline(always)
     )]
     fn write(&mut self, r: Register, v: u32) {
         // SAFETY: startup or the sole task owns these aligned registers.
+        // IRQ6 and its owner serialize UART1 access in uart1::with_port.
         unsafe {
             match r.access() {
                 hw::Access::TrimByte => fail(39),
@@ -82,11 +90,13 @@ const OPTIONAL: bool = cfg!(any(
     feature = "spi",
     feature = "pwm",
     feature = "watchdog",
-    feature = "adc"
+    feature = "adc",
+    feature = "uart1"
 ));
 
 // SAFETY: reference.x binds the initial MSP, 49 vectors and RAM initialization.
-global_asm!(include_str!("reference.s"), optional = const OPTIONAL as u32);
+global_asm!(include_str!("reference.s"), optional = const OPTIONAL as u32,
+            uart1 = const cfg!(feature="uart1") as u32);
 #[unsafe(no_mangle)]
 static INITIALIZED: AtomicU32 = AtomicU32::new(0x1902_0001);
 #[unsafe(no_mangle)]
@@ -110,10 +120,13 @@ fn fail(code: u32) -> ! {
         feature = "spi",
         feature = "pwm",
         feature = "watchdog",
-        feature = "adc"
+        feature = "adc",
+        feature = "uart1"
     ))]
     if let Err(first) = DIAGNOSTIC.compare_exchange(0, code, Relaxed, Relaxed) {
         optional::interrupted();
+        #[cfg(feature = "uart1")]
+        uart1::interrupted();
         terminal(first);
     }
     #[cfg(not(any(
@@ -121,7 +134,8 @@ fn fail(code: u32) -> ! {
         feature = "spi",
         feature = "pwm",
         feature = "watchdog",
-        feature = "adc"
+        feature = "adc",
+        feature = "uart1"
     )))]
     DIAGNOSTIC.store(code, Relaxed);
     #[cfg(any(feature = "logging", feature = "diagnostics"))]
@@ -131,10 +145,13 @@ fn fail(code: u32) -> ! {
         feature = "spi",
         feature = "pwm",
         feature = "watchdog",
-        feature = "adc"
+        feature = "adc",
+        feature = "uart1"
     ))]
     {
         optional::shutdown();
+        #[cfg(feature = "uart1")]
+        uart1::shutdown();
         #[cfg(feature = "sdk-replay")]
         if replay::fault() == 21 {
             optional::shutdown();
@@ -262,8 +279,17 @@ extern "C" fn reference_main() -> ! {
         const PWM_PAD: u32 = 32;
         const ADC: u32 = 64;
         const WATCHDOG: u32 = 128;
+        const UART1: u32 = 1 << 9; // Keep bit 8 reserved for the unknown-resource probe.
         // Only the offline reference wiring. PinPlan separately checks pad aliases.
-        const REQUIRED: u32 = UART0 | TIMM0 | SYSTICK | I2C | SPI | PWM_PAD | ADC | WATCHDOG;
+        const REQUIRED: u32 = UART0
+            | TIMM0
+            | SYSTICK
+            | I2C
+            | SPI
+            | PWM_PAD
+            | ADC
+            | WATCHDOG
+            | if cfg!(feature = "uart1") { UART1 } else { 0 };
         let request = UART0
             | TIMM0
             | SYSTICK
@@ -271,6 +297,7 @@ extern "C" fn reference_main() -> ! {
             | (u32::from(cfg!(feature = "spi")) * SPI)
             | (u32::from(cfg!(feature = "pwm")) * PWM_PAD)
             | (u32::from(cfg!(feature = "adc")) * ADC)
+            | (u32::from(cfg!(feature = "uart1")) * UART1)
             | (u32::from(cfg!(feature = "watchdog")) * WATCHDOG);
         #[cfg(feature = "sdk-replay")]
         let request = if replay::fault() == 40 {
@@ -291,17 +318,21 @@ extern "C" fn reference_main() -> ! {
         Err(_) => fail(14),
     };
     CORE.store(clocks.core_hz(), Relaxed);
-    if !OPTIONAL {
+    if !OPTIONAL || cfg!(feature = "uart1-rx-diag") {
         // Like UART_Polling, prove TX before relying on the timer or scheduler.
         // A marker is not a beat. M4 must remain silent on failed device startup.
         BOOT_RX_ERROR.store(hw::discard_startup_rx_error(&mut Bus), Relaxed);
         transmit(b'U');
+        #[cfg(feature = "uart1-rx-diag")]
+        uart1::RxHex::print(b"0 ");
     }
     if hw::start_timer(&mut Bus, clocks).is_err() {
         fail(15);
     }
     // Clear stale NVIC pending state only after the peripheral EOI.
     enable_irq();
+    #[cfg(feature = "uart1-rx-diag")]
+    uart1::RxHex::print(b"T0 ");
     #[cfg(feature = "freertos")]
     // SAFETY: interrupts remain masked, port owns SysTick and unmasks on first task.
     unsafe {
@@ -333,16 +364,36 @@ fn ticks() -> u32 {
 }
 
 fn wait() {
+    #[cfg(feature = "uart1-rx-hex")]
+    let mut monitor = uart1::RxHex::default();
     let start = ticks();
-    #[cfg(feature = "freertos")]
+    #[cfg(all(feature = "freertos", not(feature = "uart1")))]
     // SAFETY: heartbeat is the only application task and owns no lock.
     unsafe {
         mh1902t_bringup::vTaskDelay(100);
     }
-    #[cfg(not(feature = "freertos"))]
+    // UART1 must drain between beats. 64 bytes last only 5.56 ms at
+    // 115200 8N1. Keep the original beat deadline across IRQ wakeups.
+    #[cfg(any(not(feature = "freertos"), feature = "uart1"))]
     while ticks().wrapping_sub(start) < 100 {
+        #[cfg(not(feature = "freertos"))]
         mh1902t_bringup::wait_for_interrupt();
+        #[cfg(feature = "freertos")]
+        // SAFETY: task context, no live port borrow or kernel lock.
+        unsafe {
+            mh1902t_bringup::vTaskDelay(1);
+        }
+        #[cfg(all(feature = "sdk-replay", feature = "uart1"))]
+        replay::serial::timed_input(ticks().wrapping_sub(start));
+        #[cfg(all(feature = "uart1", not(feature = "uart1-rx-hex")))]
+        uart1::service();
+        #[cfg(feature = "uart1-rx-hex")]
+        if ticks().wrapping_sub(start) < 99 {
+            monitor.service();
+        }
     }
+    #[cfg(feature = "uart1-rx-hex")]
+    monitor.finish();
     if !(100..=101).contains(&ticks().wrapping_sub(start)) {
         fail(16);
     }
@@ -363,29 +414,64 @@ fn transmit(byte: u8) {
 
 #[unsafe(no_mangle)]
 extern "C" fn heartbeat(_: *mut core::ffi::c_void) -> ! {
+    #[cfg(feature = "uart1-rx-diag")]
+    uart1::RxHex::print(if cfg!(feature = "freertos") {
+        b"RT U1 "
+    } else {
+        b"BM U1 "
+    });
     #[cfg(any(
         feature = "i2c",
         feature = "spi",
         feature = "pwm",
         feature = "watchdog",
-        feature = "adc"
+        feature = "adc",
+        feature = "uart1"
     ))]
     let _devices = optional::start();
+    // The ordinary receiver stays silent until armed. The diagnostic profile
+    // announces each stage and explicitly distinguishes a degraded console.
+    #[cfg(all(feature = "uart1-rx-hex", not(feature = "uart1-rx-diag")))]
+    {
+        BOOT_RX_ERROR.store(hw::discard_startup_rx_error(&mut Bus), Relaxed);
+        transmit(b'U');
+    }
+    #[cfg(feature = "uart1-rx-diag")]
+    uart1::report();
     #[cfg(any(feature = "logging", feature = "diagnostics"))]
-    moteframe_services::BOOT.ready();
-    let mut startup = !OPTIONAL && BOOT_RX_ERROR.load(Relaxed) == 0;
-    #[cfg(not(feature = "sdk-replay"))]
+    {
+        #[cfg(feature = "uart1-rx-diag")]
+        if uart1::UART1_MONITOR_STOP.load(Relaxed) != 0 {
+            moteframe_services::BOOT.fail(44);
+        } else {
+            moteframe_services::BOOT.ready();
+        }
+        #[cfg(not(feature = "uart1-rx-diag"))]
+        moteframe_services::BOOT.ready();
+    }
+    let mut startup =
+        (!OPTIONAL || cfg!(feature = "uart1-rx-hex")) && BOOT_RX_ERROR.load(Relaxed) == 0;
+    #[cfg(feature = "uart1-rx-diag")]
+    let mut groups = 0u8;
     loop {
         observe_three_beats(&mut startup);
+        #[cfg(feature = "uart1-rx-diag")]
+        {
+            groups += 1;
+            if groups == 10 {
+                groups = 0;
+                // A late observer can recover the first failure without resetting
+                // the board. Never retry initialization or read LSR a second time.
+                if uart1::UART1_MONITOR_STOP.load(Relaxed) > u32::from(u8::MAX) {
+                    uart1::RxHex::print(b"\r\nU1 ");
+                    uart1::report();
+                }
+            }
+        }
         #[cfg(feature = "watchdog")]
         _devices.feed();
-    }
-    #[cfg(feature = "sdk-replay")]
-    {
-        observe_three_beats(&mut startup);
-        #[cfg(feature = "watchdog")]
-        _devices.feed();
-        replay::done();
+        #[cfg(feature = "sdk-replay")]
+        replay::checkpoint();
     }
 }
 

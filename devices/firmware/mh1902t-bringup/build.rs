@@ -22,17 +22,32 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err("conflicting MH1902T profiles".into()),
     };
     if script == "model.x"
-        && ["I2C", "SPI", "PWM", "WATCHDOG", "ADC"]
+        && ["I2C", "SPI", "PWM", "WATCHDOG", "ADC", "UART1"]
             .iter()
             .any(|f| env::var_os(format!("CARGO_FEATURE_{f}")).is_some())
     {
         return Err("optional peripherals require sdk-reference or sdk-replay".into());
+    }
+    // Only this bench profile may keep running after an optional startup error.
+    if env::var_os("CARGO_FEATURE_UART1_RX_DIAG").is_some()
+        && ["I2C", "SPI", "PWM", "WATCHDOG", "ADC"]
+            .iter()
+            .any(|f| env::var_os(format!("CARGO_FEATURE_{f}")).is_some())
+    {
+        return Err("uart1-rx-diag requires a standalone receiver".into());
     }
     if env::var("TARGET")? != "thumbv7m-none-eabi" {
         return Err("MH1902T requires thumbv7m-none-eabi".into());
     }
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").ok_or("missing project path")?);
     println!("cargo:rerun-if-changed={script}");
+    if env::var_os("CARGO_FEATURE_SDK_REPLAY").is_some()
+        && env::var_os("CARGO_FEATURE_UART1").is_some()
+    {
+        let overlay = root.join("uart1_replay.x");
+        println!("cargo:rerun-if-changed=uart1_replay.x");
+        println!("cargo:rustc-link-arg=-T{}", overlay.display());
+    }
     println!("cargo:rustc-link-arg=-T{}", root.join(script).display());
     println!("cargo:rustc-link-arg=--nmagic");
     if env::var_os("CARGO_FEATURE_FREERTOS").is_some() {
@@ -88,7 +103,13 @@ fn build_kernel(root: &Path) -> Result<(), Box<dyn Error>> {
                 "-mthumb",
                 "-mfloat-abi=soft",
                 "-std=c11",
-                "-Os",
+                // Keep the stand-alone diagnostic image within two application
+                // sectors without shrinking the RX ring or either task stack.
+                if env::var_os("CARGO_FEATURE_UART1_RX_DIAG").is_some() {
+                    "-Oz"
+                } else {
+                    "-Os"
+                },
                 "-ffreestanding",
                 "-ffunction-sections",
                 "-fdata-sections",

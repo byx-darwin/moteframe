@@ -1,5 +1,7 @@
 //! Reference wiring only. Enabling a feature opts into its startup probe.
-use super::{AtomicU32, Bus, Relaxed, fail, hw};
+#[cfg(not(feature = "uart1-rx-diag"))]
+use super::fail;
+use super::{AtomicU32, Bus, Relaxed, hw};
 
 // Startup has a single owner. A terminal interrupt can preempt any stage.
 // One-shot I2C and ADC already disable themselves on returning from a transfer.
@@ -112,13 +114,15 @@ static SPI_SAMPLE: AtomicU32 = AtomicU32::new(0);
 static ADC_SAMPLE: AtomicU32 = AtomicU32::new(0);
 
 pub(super) fn start() -> Devices {
-    #[cfg(any(feature = "i2c", feature = "spi", feature = "pwm"))]
+    #[cfg(any(feature = "i2c", feature = "spi", feature = "pwm", feature = "uart1"))]
     {
         use mh1902t_chip::{PinPlan, Route};
         let mut pins = PinPlan::default();
         for route in [
             Route::Uart0,
             Route::Jtag,
+            #[cfg(feature = "uart1")]
+            Route::Uart1,
             #[cfg(feature = "i2c")]
             Route::I2c0,
             #[cfg(feature = "spi")]
@@ -127,17 +131,34 @@ pub(super) fn start() -> Devices {
             Route::Pwm4Pa4,
         ] {
             if pins.reserve(route).is_err() {
+                #[cfg(feature = "uart1-rx-diag")]
+                {
+                    super::uart1::stop_start(*b"PINS");
+                    return Devices {};
+                }
+                #[cfg(not(feature = "uart1-rx-diag"))]
                 fail(30)
             }
         }
     }
-    #[cfg(any(
-        feature = "i2c",
-        feature = "spi",
-        feature = "pwm",
-        feature = "watchdog"
+    #[cfg(all(
+        not(feature = "uart1-rx-diag"),
+        any(
+            feature = "i2c",
+            feature = "spi",
+            feature = "pwm",
+            feature = "watchdog",
+            feature = "uart1"
+        )
     ))]
     let clocks = hw::Clocks::read(&mut Bus).unwrap_or_else(|_| fail(12));
+    #[cfg(feature = "uart1-rx-diag")]
+    let Ok(clocks) = hw::Clocks::read(&mut Bus) else {
+        super::uart1::stop_start(*b"CLKS");
+        return Devices {};
+    };
+    #[cfg(feature = "uart1")]
+    super::uart1::start(clocks);
     #[cfg(feature = "i2c")]
     {
         use hw::i2c::{Controller, I2c, NormalAddress7};
@@ -196,7 +217,16 @@ pub(super) fn start() -> Devices {
     }
 }
 
-#[cfg(feature = "sdk-replay")]
+#[cfg(all(
+    feature = "sdk-replay",
+    any(
+        feature = "i2c",
+        feature = "spi",
+        feature = "pwm",
+        feature = "adc",
+        feature = "watchdog"
+    )
+))]
 pub(super) fn check_samples() {
     #[cfg(feature = "i2c")]
     if I2C_SAMPLE.load(Relaxed) != 0x1234 {
