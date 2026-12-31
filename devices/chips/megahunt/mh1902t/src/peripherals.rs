@@ -4,6 +4,8 @@ use crate::systick_reload;
 
 #[cfg(feature = "adc")]
 pub mod adc;
+#[cfg(feature = "gpio")]
+pub mod gpio;
 #[cfg(feature = "i2c")]
 pub mod i2c;
 #[cfg(feature = "pwm")]
@@ -186,6 +188,7 @@ pub trait Registers {
     fn write(&mut self, register: Register, value: u32);
     /// SPI/PWM output switch. An interrupt-aware backend can publish the
     /// intended state before the write, even when the call never returns.
+    /// Inspect enable bit 0. A masked, stopped PWM2 has a nonzero control word.
     #[cfg(any(feature = "spi", feature = "pwm"))]
     fn write_output(&mut self, register: Register, value: u32) {
         self.write(register, value);
@@ -201,7 +204,7 @@ pub enum Error {
     Baud,
     /// Peripheral register did not retain its configuration.
     Readback,
-    /// GPIO number outside the bank.
+    /// GPIO number outside the bank or a protected pad.
     InvalidPin,
     /// Transmitter never became idle. No byte written.
     TxTimeout,
@@ -401,10 +404,32 @@ fn bit(pin: u8) -> Result<u32, Error> {
 fn gpio_mode(io: &mut impl Registers, port: Port, pin: u8) -> Result<(), Error> {
     update(io, R::Alt(port), 3 << (2 * pin), 1 << (2 * pin))
 }
-/// Configure an owned GPIO for input, optionally with pull-up.
+// Only a pin claimed under an explicit debug-reuse plan can remap PC0..4.
+fn application_pin(port: Port, pin: u8) -> Result<(), Error> {
+    // Card supply is unverified. For PD6 require the checked GPIO handoff.
+    if matches!(
+        (port, pin),
+        (Port::C, 0..=4) | (Port::A, 8..=10) | (Port::D, 6..=11)
+    ) {
+        return Err(Error::InvalidPin);
+    }
+    Ok(())
+}
+
+/// Configure an owned non-debug GPIO for input, optionally with pull-up.
 /// # Errors
 /// Rejects invalid pins or failed register updates.
 pub fn gpio_input(
+    io: &mut impl Registers,
+    port: Port,
+    pin: u8,
+    pull_up: bool,
+) -> Result<(), Error> {
+    application_pin(port, pin)?;
+    configure_input(io, port, pin, pull_up)
+}
+
+fn configure_input(
     io: &mut impl Registers,
     port: Port,
     pin: u8,
@@ -416,31 +441,47 @@ pub fn gpio_input(
     gpio_mode(io, port, pin)
 }
 
-/// Configure an owned GPIO for push-pull output with an initial level.
+/// Preload and verify the latch before driving an owned non-debug GPIO.
 /// # Errors
 /// Rejects invalid pins or failed register updates.
 pub fn gpio_output(io: &mut impl Registers, port: Port, pin: u8, high: bool) -> Result<(), Error> {
+    application_pin(port, pin)?;
+    configure_output(io, port, pin, high)
+}
+
+fn configure_output(io: &mut impl Registers, port: Port, pin: u8, high: bool) -> Result<(), Error> {
     let b = bit(pin)?;
     update(io, R::Direction(port), b, b)?;
-    gpio_write(io, port, pin, high)?;
+    write_latch(io, port, pin, high)?;
     update(io, R::Pull(port), b, 0)?;
     gpio_mode(io, port, pin)?;
     update(io, R::Direction(port), b, 0)
 }
 
-/// Set an owned output through the atomic set/reset register.
+/// Set a non-debug output through atomic set/reset and verify the latch.
 /// # Errors
-/// Rejects a pin outside the bank.
+/// Rejects invalid or protected pins and failed latch readback.
 pub fn gpio_write(io: &mut impl Registers, port: Port, pin: u8, high: bool) -> Result<(), Error> {
+    application_pin(port, pin)?;
+    write_latch(io, port, pin, high)
+}
+
+fn write_latch(io: &mut impl Registers, port: Port, pin: u8, high: bool) -> Result<(), Error> {
     let b = bit(pin)?;
     io.write(R::SetReset(port), if high { b } else { b << 16 });
+    if (io.read(R::Data(port)) & b != 0) != high {
+        return Err(Error::Readback);
+    }
     Ok(())
 }
 
 /// Sample an owned pin.
 /// # Errors
-/// Rejects a pin outside the bank.
+/// Rejects a pin outside the bank or on the unmanaged card supply.
 pub fn gpio_read(io: &mut impl Registers, port: Port, pin: u8) -> Result<bool, Error> {
+    if matches!((port, pin), (Port::A, 8..=10)) {
+        return Err(Error::InvalidPin);
+    }
     let b = bit(pin)?;
     // IODR[31:16] samples the pads. IODR[15:0] is the output latch.
     Ok((io.read(R::Data(port)) >> 16) & b != 0)

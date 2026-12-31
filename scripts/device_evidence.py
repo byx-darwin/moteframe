@@ -182,16 +182,43 @@ CHIP = (
     "additional_ports_and_shared_gpio",
     "bad_clock_never_touches_pins",
     "bounded_uart_no_implicit_retry",
+    "debug_pads_are_protected_before_a_jtag_route_is_requested",
     "every_route_matches_signal_order_and_alt",
     "exact_systick_divider_and_24_bit_limit",
+    "explicit_debug_reuse_and_full_jtag_are_mutually_exclusive",
     "failed_readback_stops_initialization",
+    "gpio_banks_and_pin_numbers_are_independent_of_package_numbers",
     "gpio_preserves_neighbors",
     "numbered_pads_are_package_specific",
     "ordered_route_pairs_preserve_resources_on_rejection",
+    "pa2_pwm2_allows_independent_pb2_gpio_and_both_uarts",
     "pwm_cannot_be_claimed_twice_on_different_pads",
     "pwm_conflict_keeps_the_channel_and_releases_the_alternate_pad",
     "reject_conflicts_without_leaking_partial_claims",
     "sdk_clock_gates_mux_and_divisor",
+)
+
+GPIO = (
+    "debug_gpio_rejects_unknown_mux_and_failed_restoration",
+    "debug_gpio_restores_only_its_saved_pad_after_mode_changes",
+    "gpio_clock_loss_prevents_unconfirmed_stop_and_replay",
+    "gpio_fault_allows_only_controlled_shutdown",
+    "gpio_pull_down_is_not_floating",
+    "lost_gpio_config_never_enables_an_unverified_output",
+    "pa2_duty_and_pb2_gpio_run_with_the_monitor_armed",
+    "pb2_inactive_latch_precedes_drive_and_sample_is_independent",
+    "restricted_pads_reject_unpowered_or_foreign_functions",
+)
+
+PWM2 = (
+    "claim_rejects_channel_alias_in_both_orders",
+    "cold_stop_is_verified_without_ever_starting_pwm",
+    "duty_update_stops_on_stale_alias_or_partial_reload",
+    "failed_mux_activation_stops_timer_and_restores_gpio_low",
+    "failed_start_records_residuals_without_repeating_writes",
+    "invalid_requests_and_live_conflicts_never_take_over",
+    "one_khz_updates_while_isolated_and_preserves_neighbors",
+    "stuck_stop_and_lost_gates_leave_independent_diagnostics",
 )
 
 OPTIONS = (
@@ -467,7 +494,7 @@ CHECKS = {
                 (rust, RUNNER + RUNNER_SIGNED), (rust, RUNNER + RUNNER_SIGNED),
                 (rust, BOOT + RUNNER + RUNNER_SIGNED + TRACE),
                 (rust, BOOT + AB + AB_SIGNED, SIGNED_IMAGES), (rust, BOOT + RADIO), None, None, None),
-    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + OPTIONS + UART1 + UART2), None, None, None, None,
+    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + GPIO + PWM2 + OPTIONS + UART1 + UART2), None, None, None, None,
                 None, None, None, None, None, (task_probe,), (uart_probe,), (qemu,), (python_suite, FAULTS)),
     "recovery": ((flash,), (python_suite, RECOVERY)),
 }

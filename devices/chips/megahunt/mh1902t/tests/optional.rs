@@ -282,7 +282,8 @@ fn spi_transaction_owns_cs_until_flush() {
 fn spi_stuck_busy_releases_cs_and_poison() {
     let (mut io, c) = setup();
     io.input.insert(0x4001_a028, [6, 14, 7, 7, 7].into());
-    io.input.insert(0x4001_d010, [0x80008, 0, 8].into());
+    io.input
+        .insert(0x4001_d010, [8, 0x80008, 0, 0, 8, 8].into());
     let mut dev = Spi::new(&mut io, c, 1_000_000, 3, |_| {}).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(dev.write(&[1]), Err(Error::Timeout));
     assert!(dev.release_failed());
@@ -334,7 +335,7 @@ fn maximum_write_has_one_stop() {
 #[test]
 fn spi_errors_keep_first_failure_and_poison() {
     let (mut io, clocks) = setup();
-    io.input.insert(0x4001_d010, [8].into());
+    io.input.insert(0x4001_d010, [8, 8].into());
     assert!(matches!(
         Spi::new(&mut io, clocks, 1_000_000, 2, |_| {}),
         Err(Error::Readback)
@@ -347,7 +348,8 @@ fn spi_errors_keep_first_failure_and_poison() {
 
     for (fault, expected) in [(0x8, Error::Transfer), (0, Error::Readback)] {
         let (mut io, c) = setup();
-        io.input.insert(0x4001_d010, [0x80008, 0, 0].into());
+        io.input
+            .insert(0x4001_d010, [8, 0x80008, 0, 0, 8, 0].into());
         io.mem.insert(0x4001_a034, fault);
         io.input.insert(0x4001_a028, [6, 14, 6].into());
         let mut dev =

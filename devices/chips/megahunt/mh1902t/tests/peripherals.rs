@@ -23,6 +23,10 @@ impl Registers for Fake {
             self.words.insert(R::Status.address(), 0);
         }
         if self.stuck != Some(r.address()) {
+            if let R::SetReset(port) = r {
+                let data = self.words.entry(R::Data(port).address()).or_default();
+                *data = (*data | (value & 0xffff)) & !(value >> 16);
+            }
             self.words.insert(r.address(), value);
         }
     }
@@ -185,6 +189,21 @@ fn gpio_preserves_neighbors() -> Result<(), Error> {
         Err(Error::InvalidPin)
     );
     assert_eq!(io.writes, []);
+    for pin in 0..=4 {
+        assert_eq!(
+            hw::gpio_input(&mut io, Port::C, pin, true),
+            Err(Error::InvalidPin)
+        );
+        assert_eq!(
+            hw::gpio_output(&mut io, Port::C, pin, false),
+            Err(Error::InvalidPin)
+        );
+        assert_eq!(
+            hw::gpio_write(&mut io, Port::C, pin, true),
+            Err(Error::InvalidPin)
+        );
+    }
+    assert!(io.writes.is_empty() && io.reads.is_empty());
     hw::gpio_output(&mut io, Port::B, 3, false)?;
     assert_eq!(io.words[&0x4001_d014], 8 << 16);
     assert_eq!(io.words[&0x4001_d018], 0xfff7);

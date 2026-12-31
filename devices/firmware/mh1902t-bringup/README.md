@@ -219,7 +219,7 @@ U1 !LS18
 
 芯片包和参考固件都用 `uart2` 开关，默认关闭。启用后引入公共中断层的 `uart2` 特性。`sdk-reference` 和 `sdk-replay` 均可选裸机或 FreeRTOS，可与 `uart1` 或 `uart1-rx-hex` 同开。`offline-model` 不接外设，`uart1-rx-diag` 只诊断独立接收端，两者均拒绝搭配 `uart2`。
 
-1. 用 `PinPlan::reserve_uart2_pc10` 一次预留 [PC10 RX、PC15 TX](../../chips/megahunt/mh1902t/src/lib.rs)，分别为 ALT0 和 ALT3。冲突时两脚均不新增占用。PC15 与 SPI1 共用。原 `Route::Uart2` 表示 PC13、PC15 同为 ALT3 的候选路线，不能替代这次预留。驱动不改 PC13，板级代码负责排除其他输入复用冲突。仅启用 `uart2` 时新增 `Pad::Pc10`，下游穷举匹配 `Pad` 时需补相应分支。
+1. 用 `PinPlan::reserve_uart2_pc10` 一次预留 [PC10 RX、PC15 TX](../../chips/megahunt/mh1902t/src/lib.rs)，分别为 ALT0 和 ALT3。冲突时两脚均不新增占用。PC15 与 SPI1 共用。原 `Route::Uart2` 表示 PC13、PC15 同为 ALT3 的候选路线，不能替代这次预留。驱动不改 PC13，板级代码负责排除其他输入复用冲突。启用 `uart2` 或 `gpio` 时提供 `Pad::Pc10`，混合路线申请仍要求 `uart2`，下游穷举匹配 `Pad` 时需补相应分支。
 2. [UART2](../../chips/megahunt/mh1902t/src/peripherals/uart2.rs) 使用 `0x40015000`、APB 门控和复位位 2、外部 IRQ29。与 UART1 共用[驱动](../../chips/megahunt/mh1902t/src/peripherals/uart.rs)和[中断层](../../runtimes/mh1902t-uart-irq/README.md)，各自保有队列、占用标志和恢复状态。按[下游使用](#下游使用)的顺序操作 `Port<hw::uart2::Channel, RX, TX>` 和 IRQ29。只收时用 `Port<hw::uart2::Channel, RX, 0>`，先启用 GPIO 并把 PC15 设为无上拉输入。多路共享 GPIO 时建议预先打开门控，若由首个端口打开，须最后停止该端口。
 3. [参考入口](src/uart2.rs)选用 115200 8N1、收发各 64 B、优先级 12。每次中断最多搬运 16 B。前台按字节消费，UART0 保留心跳，UART2 只统计接收量。发送由调用者 `enqueue` 触发，参考镜像不会主动发包或回显。发送队列满时整批拒绝。按 `tx_idle` 确认物理空闲，写入结果不明时不自动重发。应用负责分帧、背压、超时和会话恢复。
 4. `UART2_FIRST`、`UART2_RX_BYTES`、`UART2_RECOVERIES` 分别记录全双工启动首错或首次运行故障、消费量和恢复次数。每路每次启动最多恢复一次，先屏蔽该路中断，作废残帧并复位，等待计数器前进两个 tick 后复核空闲和复用再使能。未恢复或再出错时参考入口终止，产品自行决定降级策略。`DIAGNOSTIC` 的 49～52 依次表示启动、IRQ29、恢复和再次故障，53 只用于模拟断言。
@@ -327,12 +327,61 @@ python3 -B scripts/assurance.py device mh1902t
 | SPI1 | PC13、PC12、PC14、PC15 | 0 | 37、38、36、35 | 50、51、49、48 |
 | SPI2 | PB12–PB15 | 0 | 27–30 | 31–34 |
 | PWM0–5 | PB0–PB5 | 2 | 18、19、22–25 | 22、23、26–29 |
+| PWM2 备选 | PA2 | 2 | 16 | 20 |
 | PWM4、PWM5 备选 | PA4、PA5 | 2 | 1、2 | 1、2 |
 | JTAG 时钟、模式、输出、输入、复位 | PC4–PC0 | 0 | 49–53 | 63–67 |
 
-板级代码应创建一个 `PinPlan`，先用 `reserve` 保留下载和调试路线，再申请外设，UART2 驱动用 `reserve_uart2_pc10`，独立 GPIO 用 `reserve_pad`。每次申请失败都保持原计划。示例见[资源回归](../../chips/megahunt/mh1902t/tests/resources.rs)。同一计划内 SPI0 与 SPI3 互斥，SPI1 与 UART2 互斥，PWM4、PWM5 各只能选一路。预检只处理表中资源，不操作寄存器或检查电气连接。
+板级代码应创建一个 `PinPlan`，先用 `reserve` 保留下载和调试路线，再申请外设，UART2 驱动用 `reserve_uart2_pc10`，独立 GPIO 用 `reserve_pad`。每次申请失败都保持原计划。示例见[资源回归](../../chips/megahunt/mh1902t/tests/resources.rs)。同一计划内 SPI0 与 SPI3 互斥，SPI1 与 UART2 互斥，PWM2、PWM4、PWM5 各只能选一路。预检只处理表中资源，不操作寄存器或检查电气连接。
 
 保留 PA0、PA1 供核对串口下载，QFN88 的 30 脚 IO_VCC 供 PB2–PB5 使用。区分 JTAG 的 TRST 和芯片 RST_N（QFN68 第 32 脚、QFN88 第 41 脚）。调试接口为受控 JTAG-DP，接板前核对调试开放条件。
+
+### GPIO 与 PA2 PWM2
+
+[芯片库](../../chips/megahunt/mh1902t/Cargo.toml)提供独立的 `gpio` 和 `pwm` 特性，默认均关闭。裸机和 FreeRTOS 共用相同的 `no_std` 接口。参考工程原有 `pwm` 配置仍只驱动 PA4，新增接口不会在启动时自动配置 PA2 或 PB2。
+
+**依据与限制**　《MH1902T 芯片简介 V1.4》表 2-6、2-7 列出 PA2 的 UART0_CTS、GPIO、PWM2 以及 PB2 的 SPI0_SCK、GPIO、PWM2、SPI3_CLK。两路 GPIO 取 ALT1，两路 PWM2 取 ALT2。SDK 的 `mhscpu_gpio.c` 将 `GPIO_Remap_2` 转换到 ALT 编码 2。低有效的输出使能位置位后关闭驱动，`PUE` 只控制上拉，`IODR` 低 16 位是锁存值，高 16 位采样引脚。TIMM0 的通道 2 低计数、控制和高计数寄存器分别在 `0x40013028`、`0x40013030`、`0x400130B8`。分相装载参照 SDK 的 `Timer_PWM` 示例。示例和头文件不能证明板上的波形、负载安全或调试器能重新连接。
+
+**受限引脚与交接**　表中的 ALT1 默认值不能代替 ROM 交接时的读回。SDK 的 `system_mhscpu.c` 在整组外设复位时排除了 GPIO，复位脉冲寄存器为只写。不可依赖复位后的方向、上拉、锁存或引脚电平。下面的脚都可选 ALT1，产品须核对板上占用和电源域。
+
+| 脚 | QFN68 / QFN88 | 其他功能与使用限制 |
+|---|---|---|
+| PA6 | 11 / 11 | ALT0 为 SCI0_DET。 |
+| PA9 | 4 / 4 | ALT0 为 SCI0_RSTN。PA8–PA10 使用 GPIO 前必须先开 IC 卡电源，高电平随卡电源。通用层无法证明供电就绪，只允许规划 PA9，`Pin::claim` 返回 `Conflict::Pad`，低层 GPIO 拒绝访问 PA8–PA10。 |
+| PA13 | 12 / 15 | ALT2 为 CLK_27P12，ALT3 为 UART0_RTS。 |
+| PA15 | 13 / 17 | ALT2 为 UART2_TX，ALT3 为 UART0_TX。 |
+| PD6 | 42 / 56 | ALT0 为 UART1_CTS，ALT2 为 MSR_IN1，ALT3 为 I²C0_SCL。仅当板级确认模拟前端空闲、无接线冲突且读回已为 ALT1 时由 `Pin` 接管。不改 MSR 电源或整组复用。裸 GPIO 配置和写入拒绝 PD6–PD11。 |
+| PC5 | 48 / 62 | ALT2 为 ADC_IN5。本批只提供 GPIO，未实现外部 ADC。 |
+
+**规划和关停**　同一组硬件只建一个计划，所有持有者按同一策略申请，任务与中断间串行化门控和寄存器读改写。先完成所有规划，再由外层开启 GPIO 与 TIMM0 时钟并完成定时器复位和初始化，然后启动各通道。时钟未开时 PWM2 拒绝启动，避免恢复旧波形。禁止在通道运行时重置整个定时器。
+
+- `PinPlan::default()` 保护 PC0–PC4，仍可显式申请一次 `Route::Jtag`。旧的 `gpio_input`、`gpio_output`、`gpio_write` 现在拒绝这五个脚。只有板级确认可恢复调试后，才可用 `PinPlan::with_debug_pad_reuse()` 新建允许复用的计划。借用任一脚都排斥完整 JTAG，顺序相反也一样。首次配置检查 ALT0 并保存该脚的方向、上拉和锁存。关停时先关闭驱动，恢复 ALT0 与原位值并核对。驱动不改调试策略。恢复失败时保留占用并进入板级故障处理。
+- [GPIO](../../chips/megahunt/mh1902t/src/peripherals/gpio.rs) 用 `Pin::claim` 直接申请 `Pad`，无需重复调用 `reserve_pad`。`input` 接受 `Pull::Floating`、`Pull::Up`，`Pull::Down` 返回 `InvalidConfig` 且不写寄存器。需要下拉时由板级提供外部电阻。`output` 在高阻期间预装并核对调用者指定的非激活电平。`write` 核对锁存，`read` 和 `latch` 分别返回采样与锁存。普通脚 `stop` 切回无上拉输入。读回失败后只允许显式关停，关停失败禁止重试。丢弃句柄不会关停硬件或撤销计划，确认全部关停后再换计划。
+- [PWM2](../../chips/megahunt/mh1902t/src/peripherals/pwm.rs) 用 `Pwm2::claim` 同时取得 PA2 和通道 2。PB2 可独立申请 GPIO，若已选 PB2 ALT2 则拒绝启动。频率单位 Hz，须整除 PCLK。高电平占空比为 1–999 千分比，向下取整，两相各至少 1 个时钟，两段装载值各减 1。PCLK 为 60 MHz 时，`start(io, clocks, 1000, 250)` 的低、高装载为 44,999 和 14,999。`set_duty(io, 750)` 先停通道并隔离 PA2，再交换为 14,999 和 44,999。更新会打断周期、重启相位，不保证无毛刺。0 和 1,000 千分比都返回 `InvalidConfig`，不会自动截断。
+- 取得通道所有权后可直接 `stop(io)` 做冷启动隔离，无需先起波。停机写通道 2 控制值 `0x04`，PA2 配置为低电平输出。分相装载失败时保留已停计数并屏蔽中断的 `0x0e`。重复停机只读回，读回失败锁定到复位。`state()` 保留故障时的停机和隔离结果，`readback(io)` 可再次独立读取控制位、PA2 低锁存及 PB2 复用，缺少相应时钟时返回 `None`。若定时器失控或无法确认隔离，产品应保持独立切断，不能将寄存器结果当成已停止的物理反馈。
+- 产品需为 PA2 停低、PB2 初值、切换期间高阻和错误残留选择适合的电路与处置。共享 GPIO 和 TIMM0 时钟由外层管理，关停不切断其他通道的时钟。
+
+下列检查覆盖[GPIO 生命周期与故障](../../chips/megahunt/mh1902t/tests/gpio.rs)、[PWM2 停机与通道冲突](../../chips/megahunt/mh1902t/tests/pwm2.rs)及双 UART 规划。组合测试在寄存器模型中保持通道 0 已启动，检查 PB2 在 PA2 启动、调占空比和关停过程中不变。ARM 命令只编译芯片库。
+
+```sh
+cargo test --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --all-features
+for features in gpio pwm gpio,pwm,uart1,uart2; do
+  cargo build --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip \
+    --no-default-features --features "$features" --target thumbv7m-none-eabi --release
+done
+```
+
+**接入变更**　`Pad` 新增 PA2、PA3、PA6、PA13、PA15、PC5、PC9，启用 `gpio` 时还提供 PA9、PD6、PC10。`Route` 新增 `Pwm2Pa2`。下游穷举匹配需补分支。开启 `gpio` 后可规划 35 个两种封装共有的引脚，其中 PA9 只做资源预留。旧 `gpio_write` 增加一次锁存读回，调用者须处理 `Readback`。未接管的 `Pin` 调用 `stop` 返回 `InvalidConfig`。
+
+**离线记录**　`48d2d359b3f7ef0455e1047107fbe41164e11674` 加本次改动，运行编号 `mh1902t-pins-offline-48d2d35-isoJXXKu`。主机默认 17 项、全特性 91 项。仓库外的合成消费者在启动前统一预留 JTAG、UART0、UART1、UART2（PC10、PC15）、PB2 和 PA2。使用 Rust 1.100.1、`thumbv7m-none-eabi`、Release、`opt-level=s`、LTO、FreeRTOS-Kernel V11.2.0 和 QEMU 11.1.4 MPS2-AN385。模拟 PCLK 为 18.432 MHz。先验证冷启动停低，再在双 UART 收发期间验证 1 kHz、25% 到 75% 更新、停机隔离和 PB2 保持输出。
+
+| 运行时及特性 | 加载区 B | 静态 RAM B | ELF SHA-256 |
+|---|---:|---:|---|
+| 裸机双 UART | 10,008 | 232 | `bfaccc5db73412c1f14fc3beddec36b41c34e1484037e0f1435837b41d17e6fa` |
+| 裸机双 UART 加 gpio、pwm | 15,820 | 232 | `20c6282eadd3a5eb071b6393da21ba497e896b32c2f8bfd6a92466191cc1117b` |
+| FreeRTOS 双 UART | 13,080 | 2,616 | `69c9fba578dbc95a60a0d389c9fcf20eff86c1b7ec73470f02405c218ab6ca8f` |
+| FreeRTOS 双 UART 加 gpio、pwm | 18,892 | 2,616 | `62ddcaf516554099ab36af1d20f2e1335f6b378d4ab63b25c2b8ca599f4b039b` |
+
+各预留 MSP 2,048 B。FreeRTOS 静态 RAM 含两份 1,024 B 任务栈。加载增量 5,812 B 包含模拟器寄存器模型与断言。通道 0 与 PWM2 的共存由主机寄存器测试覆盖，IRQ9 心跳模拟回放另由参考工程执行。本组不测栈水位、真实电平、波形或 JTAG 重连能力。
 
 ## 离线复现
 
@@ -360,7 +409,7 @@ cargo build --frozen --manifest-path devices/firmware/mh1902t-bringup/Cargo.toml
   --release --target thumbv7m-none-eabi --features sdk-reference
 ```
 
-[芯片回归](../../chips/megahunt/mh1902t/tests/resources.rs)共 8 项。另有 5 项[外设回归](../../chips/megahunt/mh1902t/tests/peripherals.rs)，覆盖时钟、引脚保留、输入与锁存电平相反、UART 失败阶段和定时器清中断。引脚用例核对 17 条统一 ALT 路线的信号顺序、ALT 和两种封装脚号，遍历 289 种有序申请组合。冲突时核对第一个冲突资源、原有占用和未申请成功的引脚。PWM4、PWM5 分别从 PA 和 PB 两侧先占用通道，连续两次申请另一条路线都应报同一通道冲突。随后应能将备选引脚单独申请为 GPIO。
+[芯片回归](../../chips/megahunt/mh1902t/tests/resources.rs)共 12 项。另有 5 项[外设回归](../../chips/megahunt/mh1902t/tests/peripherals.rs)，覆盖时钟、引脚保留、输入与锁存电平相反、UART 失败阶段和定时器清中断。引脚用例核对 18 条统一 ALT 路线的信号顺序、ALT 和两种封装脚号，遍历 324 种有序申请组合。冲突时核对第一个冲突资源、原有占用和未申请成功的引脚。PWM2、PWM4、PWM5 分别从 PA 和 PB 两侧先占用通道，连续两次申请另一条路线都应报同一通道冲突。随后应能将备选引脚单独申请为 GPIO。
 
 [回归入口](check.py)在裸机、FreeRTOS 各验证 1 个通用模型、17 个参考链接和对应的 17 个模拟回放。检查两版均拒绝未选配置的构建，并拒绝配置冲突，逐配置核对运行依赖，执行 Clippy 并核对 ELF 向量、静态 RAM 和栈。MSP 必须在 RAM 顶部、按 8 B 对齐且至少预留 2,048 B。FreeRTOS 的两个静态任务栈各至少 1,024 B，地址按 8 B 对齐且互不重叠。
 
