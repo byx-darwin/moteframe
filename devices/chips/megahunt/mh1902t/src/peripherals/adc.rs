@@ -1,4 +1,7 @@
-//! ADC0 internal battery input. No remux of PC0..PC4 (JTAG).
+//! ADC0 battery input and opt-in external loans. VBAT never remaps JTAG.
+#[cfg(feature = "external-adc")]
+pub mod external;
+
 use super::{Error, Register as R, Registers, reg, update};
 const CONTROL: R = reg(0x4001_4000);
 const STATUS: R = reg(0x4001_4004);
@@ -32,11 +35,7 @@ pub fn sample_vbat_tracked(
     }
     update(io, R::Gate, GATE, GATE)?;
     io.write(R::Reset, GATE);
-    let trim = io.read(reg(0x4000_800b)) & 63;
-    let offset = i16::from_le_bytes([
-        io.read(reg(0x4000_800d)).to_le_bytes()[0],
-        io.read(reg(0x4000_800e)).to_le_bytes()[0],
-    ]);
+    let (trim, offset) = calibration(io);
     update(io, REF, 63, trim)?;
     update(io, FIFO, 5, 0)?;
     update(io, CONTROL, 0x17f, STOP | MODE)?;
@@ -46,7 +45,7 @@ pub fn sample_vbat_tracked(
     let base = io.read(CONTROL);
     io.write(CONTROL, base | SAMPLE);
     io.write(CONTROL, (base | SAMPLE) & !STOP);
-    let result = read_sample(io, budget, offset);
+    let result = read_sample(io, budget, offset, MODE);
     io.write(CONTROL, base);
     let stopped = io.read(CONTROL) & (SAMPLE | STOP) == STOP;
     if !stopped {
@@ -55,8 +54,17 @@ pub fn sample_vbat_tracked(
     }
     result
 }
-fn read_sample(io: &mut impl Registers, budget: u32, offset: i16) -> Result<u16, Error> {
-    if io.read(CONTROL) & 0x17f != MODE | SAMPLE {
+fn calibration(io: &mut impl Registers) -> (u32, i16) {
+    let trim = io.read(reg(0x4000_800b)) & 63;
+    let offset = i16::from_le_bytes([
+        io.read(reg(0x4000_800d)).to_le_bytes()[0],
+        io.read(reg(0x4000_800e)).to_le_bytes()[0],
+    ]);
+    (trim, offset)
+}
+
+fn read_sample(io: &mut impl Registers, budget: u32, offset: i16, mode: u32) -> Result<u16, Error> {
+    if io.read(CONTROL) & 0x17f != mode | SAMPLE {
         return Err(Error::Readback);
     }
     for _ in 0..budget {

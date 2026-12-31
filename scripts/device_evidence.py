@@ -198,6 +198,27 @@ CHIP = (
     "sdk_clock_gates_mux_and_divisor",
 )
 
+EXTERNAL_ADC = (
+    "external_adc_acquisition_rolls_back_only_owned_fields",
+    "external_adc_corrupt_trim_or_channel_discards_completed_sample",
+    "external_adc_default_jtag_and_pin_conflicts_are_atomic",
+    "external_adc_failed_gate_or_fifo_setup_is_not_retried",
+    "external_adc_gate_loss_or_stolen_mux_quarantines_instead_of_rewriting",
+    "external_adc_irq_or_fifo_drift_isolated_before_regating",
+    "external_adc_otp_offset_is_signed_and_saturates",
+    "external_adc_pc5_keeps_full_debug_and_prior_gate",
+    "external_adc_refuses_live_or_unknown_handoffs",
+    "external_adc_rejects_configuration_and_start_write_faults",
+    "external_adc_restore_failure_and_abandonment_keep_reservation",
+    "external_adc_rollback_failure_retains_converter_and_pin",
+    "external_adc_stale_and_overflow_never_publish_data",
+    "external_adc_stop_failure_preserves_first_error_and_blocks_both_routes",
+    "external_adc_timeout_requires_release_before_reacquisition",
+    "external_adc_two_routes_preserve_peers_and_release",
+    "external_adc_unstable_trim_prevents_start",
+    "external_adc_zero_and_last_poll_boundary",
+)
+
 EDGES = (
     "a_late_neighbor_is_preserved_and_same_pin_pulses_can_coalesce",
     "ack_losing_an_already_pending_neighbor_faults_the_dispatch",
@@ -514,7 +535,7 @@ CHECKS = {
                 (rust, RUNNER + RUNNER_SIGNED), (rust, RUNNER + RUNNER_SIGNED),
                 (rust, BOOT + RUNNER + RUNNER_SIGNED + TRACE),
                 (rust, BOOT + AB + AB_SIGNED, SIGNED_IMAGES), (rust, BOOT + RADIO), None, None, None),
-    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + EDGES + GPIO + PWM2 + OPTIONS + UART1 + UART2), None, None, None, None,
+    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + EDGES + EXTERNAL_ADC + GPIO + PWM2 + OPTIONS + UART1 + UART2), None, None, None, None,
                 None, None, None, None, None, (task_probe,), (uart_probe,), (qemu,), (python_suite, FAULTS)),
     "recovery": ((flash,), (python_suite, RECOVERY)),
 }

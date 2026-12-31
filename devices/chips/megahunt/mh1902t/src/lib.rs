@@ -314,6 +314,8 @@ pub struct PinPlan {
     pads: u64,
     pwm: u8,
     allow_debug_pad_reuse: bool,
+    #[cfg(feature = "external-adc")]
+    external_adc: bool,
 }
 
 impl PinPlan {
@@ -328,6 +330,8 @@ impl PinPlan {
             pads: 0,
             pwm: 0,
             allow_debug_pad_reuse: true,
+            #[cfg(feature = "external-adc")]
+            external_adc: false,
         }
     }
 

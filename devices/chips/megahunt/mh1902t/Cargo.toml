@@ -16,6 +16,7 @@ gpio = []
 pwm = []
 watchdog = []
 adc = []
+external-adc = ["adc"]
 uart1 = []
 uart2 = []
 

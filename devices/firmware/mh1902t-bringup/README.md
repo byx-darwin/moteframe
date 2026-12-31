@@ -350,7 +350,7 @@ python3 -B scripts/assurance.py device mh1902t
 | PA13 | 12 / 15 | ALT2 为 CLK_27P12，ALT3 为 UART0_RTS。 |
 | PA15 | 13 / 17 | ALT2 为 UART2_TX，ALT3 为 UART0_TX。 |
 | PD6 | 42 / 56 | ALT0 为 UART1_CTS，ALT2 为 MSR_IN1，ALT3 为 I²C0_SCL。仅当板级确认模拟前端空闲、无接线冲突且读回已为 ALT1 时由 `Pin` 接管。不改 MSR 电源或整组复用。裸 GPIO 配置和写入拒绝 PD6–PD11。 |
-| PC5 | 48 / 62 | ALT2 为 ADC_IN5。本批只提供 GPIO，未实现外部 ADC。 |
+| PC5 | 48 / 62 | ALT2 为 ADC_IN5。与 [PC5 外部 ADC](#pc4-与-pc5-外部-adc) 互斥。 |
 
 **规划和关停**　同一组硬件只建一个计划，所有持有者按同一策略申请，任务与中断间串行化门控和寄存器读改写。先完成所有规划，再由外层开启 GPIO 与 TIMM0 时钟并完成定时器复位和初始化，然后启动各通道。时钟未开时 PWM2 拒绝启动，避免恢复旧波形。禁止在通道运行时重置整个定时器。
 
@@ -415,6 +415,39 @@ cargo build --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --featur
 | FreeRTOS 双 UART 加 edges | 18,100 | 2,728 | `c40b914cfee4eb61345893ff9113de6263c0808aa3643b84fc53d475849a6175` |
 
 两种运行时均增加 5,020 B 加载区和 112 B 静态 RAM，增量包含寄存器模型与测试断言。四种配置均预留 2,048 B MSP，FreeRTOS 静态 RAM 含 2,048 B 任务栈。
+
+### PC4 与 PC5 外部 ADC
+
+[芯片库](../../chips/megahunt/mh1902t/src/peripherals/adc/external.rs)可选特性 `external-adc` 只引入 `adc`，裸机与 FreeRTOS 共用 `mh1902t_chip::peripherals::adc::external`。参考固件的 `adc` 仍只测内部通道，默认启动不切换外部引脚。
+
+依据原厂《MH1902T 芯片简介 V1.4》第 1.2 节、表 2-6、2-7 及 SDK 的 `mhscpu.h`、`mhscpu_adc.c`、`mhscpu_gpio.c` 和配套头文件。两路外部输入均为 0～1.2 V、10 位。SDK 的 ADC 示例同时切换多个脚后采样 CHARGE_VBAT。这里仅切换选定的单脚，按寄存器 ALT2 字段编码写入，完成等待有上限。
+
+| 通道 | QFN68 / QFN88 | 接管前提 | 采样路由 |
+|---|---|---|---|
+| `Channel::Pc5` | 48 / 62 | 已为 ALT1 输入，保留完整 JTAG | ALT2 ADC_IN5 |
+| `Channel::Pc4` | 49 / 63 | 已为 ALT0 TCK，默认拒绝 | ALT2 ADC_IN4 |
+
+1. 由裸机主循环或单一 FreeRTOS 任务持有 `PinPlan`，串行管理 GPIOC 配置、ADC0、门控及所有采样入口（含 VBAT）。ISR 不调用采样接口，不改写这些资源。隔离期间禁止其他后端通过 VBAT 等入口使用 ADC0。GPIO 时钟保持开启，本脚 EXTI 关闭。ADC0 须已关钟或已停止且中断和 FIFO 均关闭。每次采样独占并复位 ADC0，不保留其他采样者的寄存器配置。
+2. PC5 可用默认计划。不得抢占未知功能或输出。已确认空闲且归本方所有时，可先用 `peripherals::gpio_input(&mut io, Port::C, 5, false)` 准备输入。PC4 会占用 TCK，只有确认调试恢复途径后才能使用 `PinPlan::with_debug_pad_reuse()`，与 `Route::Jtag` 互斥。恢复 ALT0 不保证调试器重连。
+3. `External::acquire(&mut plan, &mut io, channel)` 保存原方向和上拉，切到无上拉输入并核对路由。失败时 `AcquireError::Setup` 表示未接管或已回滚，`Isolated` 表示无法确认恢复。轮换通道须先成功释放前一路。
+4. `sample(budget)` 按 125K 档轮询单次转换。`budget` 限制完成状态轮询次数，零次返回 `InvalidConfig` 且不访问总线。它不保证墙钟时限。按字节两次核对出厂值，取参考微调低 6 位，原始码减去小端有符号 16 位偏移，饱和至 0～1023。稳定但错误的 OTP 值无法靠重复读取检出。上层负责电压换算和采样周期。
+5. 过期完成或溢出返回 `Transfer`，耗尽预算返回 `Timeout`，读回不符返回 `Readback`。保留首个错误，同时检查 `state()`。确认停机后才恢复本次打开的时钟门控。成功时可再次采样，`Fault` 须先 `release()` 再申请。释放核对路由、恢复复用、上拉及方向，成功才归还两项预留。`Isolated` 时禁止继续写入，交由系统隔离恢复。直接丢弃句柄会保留占用。
+
+```sh
+cargo test --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --no-default-features --features external-adc --test external_adc
+cargo build --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --features external-adc,edges,uart1,uart2,pwm --release --target thumbv7m-none-eabi
+```
+
+**离线记录**　基于 `26c6ccfa6225f43e80a47e4d1a4847b358dc9281` 加本批改动，运行编号 `mh1902t-adc-offline-26c6ccf-JN1udgOA`。[18 项主机测试](../../chips/megahunt/mh1902t/tests/external_adc.rs)覆盖调试互斥、邻脚保护、校准、超时、溢出、门控、停机、FIFO 与中断异常、回滚和再申请。独立合成消费者使用 Rust 1.100.1、`thumbv7m-none-eabi`、Release、优化 s、LTO、单代码生成单元，FreeRTOS V11.2.0 使用 ARM_CM3。QEMU 回放双 UART、PC0 与 PC1 边沿计数，在同一配置下轮换两路 ADC，验证偏移修正、超时和释放。ADC 与 GPIO 使用寄存器模型。
+
+| 运行时及特性 | 加载区 B | 静态 RAM B | ELF SHA-256 |
+|---|---:|---:|---|
+| 裸机 双 UART 加 edges | 15,028 | 344 | `c7f23b5fd293f6fc2d677dd5b5f74655601e635d0106f46401ba0fb35c6ed6dd` |
+| 裸机 双 UART 加 edges 和 external-adc | 19,376 | 344 | `f24a92db00c64cd67f7049cdd791859dfeabb5d641731d6eae10e10d3aa5ce7e` |
+| FreeRTOS 双 UART 加 edges | 18,100 | 2,728 | `6be17bea8cf9a6aa59a4bec4df0c801b1bbd4bf0c4a18140b25a64d3d3c45c47` |
+| FreeRTOS 双 UART 加 edges 和 external-adc | 22,444 | 2,728 | `1ca400ea250276bc9d20bbbc0373928a3c4668e7ab9baf50a5f638823fa2b978` |
+
+两种配置均预留 2,048 B MSP，FreeRTOS 静态 RAM 含 2,048 B 任务栈。加入 ADC 的加载区增量分别为 4,348 B 和 4,344 B，包含模拟寄存器和测试断言，静态 RAM 不变。板上参考精度、源阻抗与稳定时间、转换耗时、停机效果、栈水位和调试恢复尚未实测。
 
 ## 离线复现
 
