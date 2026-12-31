@@ -198,6 +198,31 @@ CHIP = (
     "sdk_clock_gates_mux_and_divisor",
 )
 
+I2C_STEP = (
+    "step_i2c_abandoned_receive_keeps_reservation_until_recovery",
+    "step_i2c_abort_causes_and_fifo_faults_outrank_stop",
+    "step_i2c_cancellation_wins_deadline_and_blocks_late_success",
+    "step_i2c_configuration_drift_blocks_next_target",
+    "step_i2c_conflict_and_invalid_requests_do_no_io",
+    "step_i2c_disable_and_both_lines_must_follow_idle_stop",
+    "step_i2c_early_stop_or_missing_last_byte_never_completes",
+    "step_i2c_enable_tx_capacity_and_rx_data_yield",
+    "step_i2c_first_command_rechecks_idle_and_lines_after_backpressure",
+    "step_i2c_first_error_survives_cancel_and_stuck_disable",
+    "step_i2c_frozen_clock_still_exits_both_windows",
+    "step_i2c_gate_or_mux_loss_never_steals_a_pin",
+    "step_i2c_late_abort_during_release_is_not_success",
+    "step_i2c_late_stop_resamples_last_rx_without_reissuing",
+    "step_i2c_lost_prefix_never_submits_tail_as_new_transaction",
+    "step_i2c_maximum_buffers_remain_bounded_and_private",
+    "step_i2c_partial_rx_cancel_preserves_unread_bytes",
+    "step_i2c_recovery_rejects_late_abort_or_stale_stop",
+    "step_i2c_setup_readback_and_target_failure_block_commands",
+    "step_i2c_stuck_lines_forbid_handoff_and_recovery",
+    "step_i2c_timeout_wrap_and_missing_stop_never_replay_a_write",
+    "step_i2c_two_targets_stagger_after_stop_and_disable",
+)
+
 EXTERNAL_ADC = (
     "external_adc_acquisition_rolls_back_only_owned_fields",
     "external_adc_corrupt_trim_or_channel_discards_completed_sample",
@@ -535,7 +560,7 @@ CHECKS = {
                 (rust, RUNNER + RUNNER_SIGNED), (rust, RUNNER + RUNNER_SIGNED),
                 (rust, BOOT + RUNNER + RUNNER_SIGNED + TRACE),
                 (rust, BOOT + AB + AB_SIGNED, SIGNED_IMAGES), (rust, BOOT + RADIO), None, None, None),
-    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + EDGES + EXTERNAL_ADC + GPIO + PWM2 + OPTIONS + UART1 + UART2), None, None, None, None,
+    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + EDGES + EXTERNAL_ADC + GPIO + I2C_STEP + PWM2 + OPTIONS + UART1 + UART2), None, None, None, None,
                 None, None, None, None, None, (task_probe,), (uart_probe,), (qemu,), (python_suite, FAULTS)),
     "recovery": ((flash,), (python_suite, RECOVERY)),
 }

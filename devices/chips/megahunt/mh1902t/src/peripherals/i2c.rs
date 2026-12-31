@@ -2,6 +2,9 @@
 use super::{Clocks, Port, Register as R, Registers, reg, update};
 use moteframe_i2c::controller::ControllerError as E;
 pub use moteframe_i2c::{NormalAddress7, controller::Controller};
+#[cfg(feature = "i2c-step")]
+pub mod step;
+
 const GATE: u32 = 1 << 18;
 const CON: R = reg(0x4001_1000);
 const TARGET: R = reg(0x4001_1004);
@@ -20,6 +23,42 @@ const SPIKE: R = reg(0x4001_10a0);
 const STOP: u32 = 1 << 9;
 const RESTART: u32 = 1 << 10;
 const READ: u32 = 1 << 8;
+
+fn settings(clocks: Clocks) -> Result<[(R, u32); 6], E> {
+    let half = clocks.bus_ms.div_ceil(200);
+    let spike = clocks.bus_ms.div_ceil(20_000);
+    if half < spike + 6 {
+        return Err(E::BusStuck);
+    }
+    Ok([
+        (MASK, 0),
+        (SPIKE, spike),
+        (HCNT, half - spike),
+        (LCNT, half),
+        (HOLD, 1),
+        (CON, 0x63),
+    ])
+}
+
+fn flags(io: &mut impl Registers) -> Result<u32, E> {
+    let raw = io.read(RAW);
+    if raw & 0x40 != 0 {
+        let why = io.read(ABORT);
+        return Err(if why & 0x1000 != 0 {
+            E::ArbitrationLost
+        } else if why & 1 != 0 {
+            E::AddressNack
+        } else if why & 8 != 0 {
+            E::DataNack
+        } else {
+            E::BusStuck
+        });
+    }
+    if raw & 0xb != 0 {
+        return Err(E::BusStuck);
+    }
+    Ok(raw)
+}
 
 #[derive(Clone, Copy)]
 enum Phase {
@@ -75,23 +114,12 @@ impl<'a, T: Registers> I2c<'a, T> {
     }
 
     fn configure(&mut self) -> Result<(), E> {
-        let half = self.clocks.bus_ms.div_ceil(200);
-        let spike = self.clocks.bus_ms.div_ceil(20_000);
-        if half < spike + 6 {
-            return Err(E::BusStuck);
-        }
+        let config = settings(self.clocks)?;
         let gates = GATE | (1 << 20);
         update(self.io, R::Gate, gates, gates).map_err(|_| E::BusStuck)?;
         self.io.write(R::Reset, GATE);
         self.enable(0)?;
-        for (r, v) in [
-            (MASK, 0),
-            (SPIKE, spike),
-            (HCNT, half - spike),
-            (LCNT, half),
-            (HOLD, 1),
-            (CON, 0x63),
-        ] {
+        for (r, v) in config {
             self.io.write(r, v);
             if self.io.read(r) != v {
                 return Err(E::BusStuck);
@@ -107,25 +135,6 @@ impl<'a, T: Registers> I2c<'a, T> {
             Err(E::Timeout)
         }
     }
-    fn flags(&mut self) -> Result<u32, E> {
-        let raw = self.io.read(RAW);
-        if raw & 0x40 != 0 {
-            let why = self.io.read(ABORT);
-            return Err(if why & 0x1000 != 0 {
-                E::ArbitrationLost
-            } else if why & 1 != 0 {
-                E::AddressNack
-            } else if why & 8 != 0 {
-                E::DataNack
-            } else {
-                E::BusStuck
-            });
-        }
-        if raw & 0xb != 0 {
-            return Err(E::BusStuck);
-        }
-        Ok(raw)
-    }
     fn wait(&mut self, phase: Phase) -> Result<(), E> {
         let (mask, value) = match phase {
             Phase::Idle => (1, 0),
@@ -134,11 +143,11 @@ impl<'a, T: Registers> I2c<'a, T> {
             Phase::Finished => (0xd, 4),
         };
         for _ in 0..self.budget {
-            let raw = self.flags()?;
+            let raw = flags(self.io)?;
             let status = self.io.read(STATUS);
             // Bracket STATUS with error reads. STOP is sticky and must never
             // satisfy a later command if it arrived during an earlier phase.
-            let stopped = (raw | self.flags()?) & STOP != 0;
+            let stopped = (raw | flags(self.io)?) & STOP != 0;
             let ready = status & mask == value;
             match phase {
                 Phase::Finished if !stopped => continue,

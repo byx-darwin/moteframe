@@ -449,6 +449,32 @@ cargo build --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --featur
 
 两种配置均预留 2,048 B MSP，FreeRTOS 静态 RAM 含 2,048 B 任务栈。加入 ADC 的加载区增量分别为 4,348 B 和 4,344 B，包含模拟寄存器和测试断言，静态 RAM 不变。板上参考精度、源阻抗与稳定时间、转换耗时、停机效果、栈水位和调试恢复尚未实测。
 
+### PB0 与 PB1 分步 I²C0
+
+芯片包的可选特性 `i2c-step` 引入 `i2c`，默认关闭。裸机与 FreeRTOS 共用 [合作式接口](../../chips/megahunt/mh1902t/src/peripherals/i2c/step.rs)。旧的同步 `I2c` 和参考固件的一次性探测仍可用。需要分步执行的任务应直接使用新接口。
+
+- 按 MH1902T V1.4 表 2-6、2-7 核对 PB0/SCL、PB1/SDA，均为 ALT0。板级负责外部上拉、电压域、复用交接与物理恢复。只支持单主机和普通 7 位地址，按 PCLK 配置标准模式，目标 100 kHz。SDK 的 `mhscpu_i2c.h` 与 `mhscpu.h` 对仲裁丢失位定义不一致。两种驱动都按芯片寄存器定义将 `0x1000` 判为仲裁丢失，单独的 `0x0800` 归入总线故障。
+- 一个主循环或任务独占控制器及寄存器后端，串行管理所有目标。用 `Clocks::read` 取得稳定时钟，`Bus::claim(&mut plan, &mut io, clocks)` 原子预留 `Route::I2c0`，冲突时无寄存器访问。先用 `recover(now, ticks)` 分步初始化，启用 GPIO 和 I²C0 门控，核对 ALT0，在控制器禁用且无活动后只复位 I²C0。两脚、控制器及必要时钟静态保留至复位，不抢回丢失的复用。
+- `start(address, tx, rx, now, ticks)` 支持写、读、写后重复起始再读。空切片表示省略该方向，至少一个方向非空，每段最多 255 字节。两个入口都返回借用总线的 `Transfer`。每次调度调用一次 `step(now)`，见到 `Pending` 就让出，禁止在 1 ms 任务中循环等结果。每步至多访问一次数据寄存器，无等待循环。读写分属不同调用时，先让 A 完成触发写并释放总线，再服务 B，到 A 的转换期限再发起独立读。不要跨设备等待或拆开需要重复起始的组合事务。
+- 只有末条命令带 STOP。先观察 STOP，再确认无活动、TX 空及 RX 空，请求禁用，核对命令、禁用应答、空闲状态以及两路输入高电平后才允许下一笔。只有 `Done(Ok(()))` 才可消费读缓冲。终态仅报告一次，之后返回 `Retired`。没有 DMA 或回调。丢弃未结束的操作不会停机，会阻止下一笔。
+- 时钟为单调回绕的 `u32`，相邻观测间隔小于半周期。`ticks` 从 1 到 2³¹−1，覆盖整个操作，恰好到期算超时。调用 `cancel()` 后继续推进，已有首错优先，其次是取消、超时、本次硬件结果。清理另给同样长的窗口，每个窗口最多推进 4,096 次，防止时钟停走时一直等待。每次失败都检查 `Failure.cause` 和 `cleanup`，丢弃部分数据，禁止自动重发。即使清理成功也要显式恢复，清理无法确认时继续隔离并保留供电与休眠限制。取消不能撤销已经提交的字节，禁用应答也无法证明故障时实际产生了 STOP。
+
+```sh
+cargo test --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --no-default-features --features i2c-step --test i2c_step
+cargo build --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --features i2c-step,uart1,uart2,edges,external-adc --release --target thumbv7m-none-eabi
+```
+
+**离线记录**　基于 `1c8697f8610a3f603b81c0a7050930bce7099c2b` 加本批改动，运行编号 `mh1902t-i2c-offline-1c8697f-FWR0eW6f`。[22 项主机测试](../../chips/megahunt/mh1902t/tests/i2c_step.rs)覆盖两地址错峰、最大长度、STOP 和末字节竞态、禁用延迟、丢失前缀、取消、时钟回绕与停走、门控和复用丢失、配置读回、卡线及恢复。独立合成消费者使用 Rust 1.100.1、`thumbv7m-none-eabi`、Release、优化 s、LTO、单代码生成单元，FreeRTOS V11.2.0 使用 ARM_CM3。QEMU MPS2-AN385 用 64 KiB 模型布局回放双 UART、IRQ15、外部 ADC 和 I²C0。模拟延迟 SDA 释放、取消及缺失 STOP，等待期间验证 UART1 收发，恢复后换目标读取。模型检查每步寄存器访问不超过 32 次。
+
+| 运行时及特性 | 加载区 B | 静态 RAM B | ELF SHA-256 |
+|---|---:|---:|---|
+| 裸机 双 UART 加 edges 和 external-adc | 19,376 | 344 | `eb24c1e92b9caaab36e380886896f209ef6710d9797662b8cc90440ce436055c` |
+| 裸机 再加 i2c-step | 24,740 | 344 | `7ce2ac0ec2a2dc3e1df75960e7268467a68304cd28331393d90ac68258af90ef` |
+| FreeRTOS 双 UART 加 edges 和 external-adc | 22,444 | 2,728 | `937bec59f76afccbbf8f526f50dc6e246873e9db9f54f69f390e9d4ac548aa8e` |
+| FreeRTOS 再加 i2c-step | 27,808 | 2,728 | `e986997712ad9b84ef2f7020acb3eb5d83f942ad74d622bf81450b3c01ea91d1` |
+
+两种组合均预留 2,048 B MSP，FreeRTOS 静态 RAM 含 2,048 B 任务栈。增加的加载区分别为 5,364 B 和 5,364 B，包含寄存器模型和断言。静态 RAM 不变。寄存器访问次数无法推算实际执行时间。100 kHz 下传输一个字节含应答约需 90 μs。每毫秒只推进一次可能拉长事务，需按设备时限安排更频繁的服务。FIFO 耗尽后的 SCL 行为、取消波形、线路释放、电气时序、任务耗时及栈水位均待实机验证。
+
 ## 离线复现
 
 [独立接入与迁移前对照](../../../examples/external-mh1902t/README.md)记录了 UART 全关、单开和双开时的依赖树、Release 加载区、静态 RAM、任务栈和模拟故障出口。该对照沿用本工程的构建与回放入口，工作区外的正例只使用公开芯片库。

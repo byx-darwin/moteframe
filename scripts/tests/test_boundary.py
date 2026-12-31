@@ -329,11 +329,12 @@ class BoundaryTests(unittest.TestCase):
             fw + "src/uart1.rs", fw + "src/uart1_replay.rs", fw + "uart1_replay.x",
             fw + "src/serial.rs", fw + "src/uart2.rs", fw + "src/uart2_replay.rs",
             chip + "src/peripherals/adc/external.rs", chip + "tests/external_adc.rs",
+            chip + "src/peripherals/i2c/step.rs", chip + "tests/i2c_step.rs",
             chip + "tests/edges.rs", chip + "tests/gpio.rs", chip + "tests/pwm2.rs",
             chip + "tests/optional.rs", chip + "tests/uart1.rs", chip + "tests/uart2.rs",
             *(chip + "src/peripherals/" + module + ".rs" for module in ("edges", "gpio", "i2c", "spi", "pwm", "watchdog", "adc", "uart", "uart1", "uart2")),
         ]), [])
-        for path in ["sdk/driver.c", "target/model.elf", "boot.bin", "chip.pdf", "private.json"]:
+        for path in ["sdk/driver.c", "target/model.elf", "boot.bin", "chip.pdf", "private.json", "src/peripherals/i2c/private.rs"]:
             for prefix in [chip, fw]:
                 self.assertTrue(BOUNDARY.validate_tracked([prefix + path]))
 
