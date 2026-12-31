@@ -1,15 +1,15 @@
-//! One statically owned driver per NVIC line. Both schedulers use the same
-//! critical section, shutdown sequence and foreground recovery policy.
+//! Reference-specific startup, telemetry, quiet time and one-reset policy.
+//! The device runtime owns the byte queues, exclusion, IRQ servicing and NVIC.
 use super::{Bus, fail, hw, optional};
 use core::{
-    arch::asm,
-    cell::UnsafeCell,
+    marker::PhantomData,
     sync::atomic::{
-        AtomicBool, AtomicU32,
+        AtomicU32,
         Ordering::{Acquire, Relaxed, Release},
     },
 };
-use hw::uart::{Error, Instance, Uart};
+use hw::uart::Error;
+use mh1902t_uart_irq::{Error as IrqError, Line, Observer, Port as Irq};
 
 pub(super) const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
@@ -49,7 +49,7 @@ pub(super) fn reason(error: hw::uart::StartError) -> [u8; 4] {
     }
 }
 
-pub(super) trait Channel: Instance {
+pub(super) trait Channel: Line {
     const OWNED: &'static AtomicU32;
     const RX_BYTES: &'static AtomicU32;
     const FIRST: &'static AtomicU32;
@@ -68,127 +68,59 @@ pub(super) trait Channel: Instance {
     fn observe(bytes: &[u8]);
 }
 
-// Keep the claim flag and tick beside the base address for short Thumb
-// accesses, regardless of the queue capacities. No external ABI is exposed.
-#[repr(C)]
-pub(super) struct Port<P: Channel, const RX: usize, const TX: usize> {
-    claimed: AtomicBool,
-    quiet_start: AtomicU32,
-    driver: UnsafeCell<Uart<P, RX, TX>>,
+pub(super) struct Monitor<P>(PhantomData<P>);
+impl<P: Channel> Observer for Monitor<P> {
+    fn on_enable() {
+        #[cfg(feature = "sdk-replay")]
+        P::on_enable();
+    }
 }
 
-// SAFETY: only with_port accesses the driver. It masks interrupts on this
-// single core and uses an atomic claim against terminal exception preemption.
-// No reference escapes. Channel is restricted to stateless chip mappings.
-unsafe impl<P: Channel, const RX: usize, const TX: usize> Sync for Port<P, RX, TX> {}
-
-fn critical<T>(operation: impl FnOnce() -> T) -> T {
-    let saved: u32;
-    // SAFETY: privileged task, foreground or ISR. Preserve PRIMASK and
-    // leave FreeRTOS BASEPRI unchanged. No sleeping or kernel calls inside.
-    unsafe {
-        asm!("mrs {}, PRIMASK","cpsid i",out(reg)saved,options(nostack));
-    }
-    let result = operation();
-    // SAFETY: same execution context as the matching cpsid above.
-    unsafe {
-        asm!("msr PRIMASK, {}", "isb", in(reg)saved,options(nostack));
-    }
-    result
+#[repr(C)]
+pub(super) struct Port<P: Channel, const RX: usize, const TX: usize> {
+    quiet_start: AtomicU32,
+    pub(super) irq: Irq<P, RX, TX, Monitor<P>>,
 }
 
 impl<P: Channel, const RX: usize, const TX: usize> Port<P, RX, TX> {
-    const BIT: u32 = 1 << P::IRQ;
-
-    pub(super) const fn new() -> Self {
+    // SAFETY: one statically allocated endpoint for each bound vector.
+    pub(super) const unsafe fn new() -> Self {
         Self {
-            claimed: AtomicBool::new(false),
             quiet_start: AtomicU32::new(0),
-            driver: UnsafeCell::new(Uart::new()),
+            // SAFETY: the firmware binds one endpoint to its matching line
+            // and reserves its pins before startup in either scheduler.
+            irq: unsafe { Irq::new() },
         }
     }
 
-    pub(super) fn with_port<T>(
-        &self,
-        operation: impl FnOnce(&mut Uart<P, RX, TX>) -> T,
-    ) -> Option<T> {
-        critical(|| {
-            if self.claimed.swap(true, Acquire) {
-                return None;
-            }
-            // SAFETY: unique claim, including terminal preemption. Both profiles
-            // abort on panic and no error path resumes an interrupted owner.
-            let value = operation(unsafe { &mut *self.driver.get() });
-            self.claimed.store(false, Release);
-            Some(value)
-        })
-    }
-
-    // Share this barrier sequence across setup, ISR, recovery and shutdown.
-    // Inlining each copy pushes the size-optimized diagnostic past two sectors.
+    // Publish before touching the hardware. Keep ownership if rollback failed,
+    // including a failed NVIC readback after successful peripheral setup.
     #[inline(never)]
-    pub(super) fn disable(&self) {
-        // SAFETY: NVIC write-one-to-disable, this IRQ only. Do not disturb TIMM0.
-        unsafe {
-            (0xe000_e180 as *mut u32).write_volatile(Self::BIT);
-            asm!("dsb", "isb", options(nostack));
-        }
-    }
-
-    pub(super) fn try_enable(&self) -> bool {
-        // An immediately pending line error may disable this IRQ in the ISR.
-        // Finish readback before restoring PRIMASK to distinguish that from
-        // an actual NVIC failure.
-        critical(|| {
-            // SAFETY: the port is initialized, its owner has released the borrow
-            // and this IRQ is still disabled. Priority 12, no kernel API from the ISR.
-            unsafe {
-                let priority = (0xe000_e400 + P::IRQ) as *mut u8;
-                priority.write_volatile(0xc0);
-                (0xe000_e280 as *mut u32).write_volatile(Self::BIT);
-                (0xe000_e100 as *mut u32).write_volatile(Self::BIT);
-                asm!("dsb", "isb", options(nostack));
-                #[cfg(feature = "sdk-replay")]
-                P::on_enable();
-                let enabled = priority.read_volatile() == 0xc0
-                    && (0xe000_e100 as *const u32).read_volatile() & Self::BIT != 0;
-                if !enabled {
-                    self.disable();
-                }
-                enabled
-            }
-        })
-    }
-
-    // Publish ownership before touching the hardware. A failed rollback must
-    // leave the route retained even if the port never became usable.
-    #[inline(never)]
-    pub(super) fn open<E>(
+    pub(super) fn open(
         &self,
-        start: impl FnOnce(&mut Uart<P, RX, TX>) -> Result<(), E>,
-    ) -> Option<Result<(), E>> {
+        start: impl FnOnce() -> Result<(), IrqError>,
+    ) -> Result<(), IrqError> {
         P::OWNED.store(1, Release);
-        self.with_port(|port| {
-            let result = start(port);
-            if result.is_err() && !port.isolated() {
-                P::OWNED.store(0, Release);
-            }
-            result
-        })
+        let result = start();
+        if matches!(
+            result,
+            Err(IrqError::Start {
+                retained: false,
+                ..
+            })
+        ) {
+            P::OWNED.store(0, Release);
+        }
+        result
     }
 
     #[cfg(any(feature = "uart2", not(feature = "uart1-rx-hex")))]
     pub(super) fn start(&self, clock: hw::Clocks) {
-        self.disable();
-        let tag = match self.open(|p| p.start_detailed(&mut Bus, clock, 115_200)) {
-            Some(Ok(())) => {
-                if !self.try_enable() {
-                    fail(P::IRQ_ERROR)
-                }
-                return;
-            }
-            Some(Err(error)) => reason(error),
-            None => *b"LOCK",
+        let tag = match self.open(|| self.irq.start(&mut Bus, clock, 115_200)) {
+            Ok(()) => return,
+            Err(IrqError::Nvic) => fail(P::IRQ_ERROR),
+            Err(IrqError::Start { cause, .. }) => reason(cause),
+            Err(_) => *b"LOCK",
         };
         P::FIRST.store(u32::from_le_bytes(tag), Relaxed);
         fail(P::START)
@@ -206,13 +138,10 @@ impl<P: Channel, const RX: usize, const TX: usize> Port<P, RX, TX> {
     }
 
     pub(super) fn interrupt(&self) {
-        match self.with_port(|port| port.on_interrupt(&mut Bus)) {
-            Some(Ok(())) => {}
-            Some(Err(error)) => {
-                self.disable();
-                self.note(error);
-            }
-            None => fail(P::IRQ_ERROR),
+        match self.irq.on_interrupt(&mut Bus) {
+            Ok(()) => {}
+            Err(IrqError::Driver(error)) => self.note(error),
+            Err(_) => fail(P::IRQ_ERROR),
         }
     }
 
@@ -228,33 +157,34 @@ impl<P: Channel, const RX: usize, const TX: usize> Port<P, RX, TX> {
     // benefits from inlining its two-byte reads in the compact image.
     #[cfg_attr(not(feature = "uart1-rx-hex"), inline(never))]
     pub(super) fn drain(&self, bytes: &mut [u8]) -> Result<Option<usize>, u32> {
-        match self.with_port(|p| p.read(bytes)) {
-            Some(Ok(n)) => {
+        match self.irq.read(bytes) {
+            Ok(n) => {
                 P::RX_BYTES.fetch_add(n as u32, Relaxed);
                 #[cfg(feature = "sdk-replay")]
                 P::observe(&bytes[..n]);
                 Ok(Some(n))
             }
-            Some(Err(Error::RecoveryRequired)) if P::RECOVERIES.load(Relaxed) == 0 => {
+            Err(IrqError::Driver(Error::RecoveryRequired)) if P::RECOVERIES.load(Relaxed) == 0 => {
                 // One reset per boot. Require at least one full 1 ms tick
                 // without a byte, error or active receiver before rearming.
                 // The 100 tick heartbeat deadline and timer guard stay active.
-                self.disable();
-                let Some(settling) = self.with_port(|p| p.settling()) else {
+                let Ok(settling) = self.irq.settling() else {
                     fail(P::RECOVERY_ERROR)
                 };
                 if !settling {
-                    if self.with_port(|p| p.begin_recovery(&mut Bus)) != Some(Ok(())) {
+                    if self.irq.begin_recovery(&mut Bus).is_err() {
                         return Err(P::RECOVERY_ERROR);
                     }
                     self.quiet_start.store(super::ticks(), Relaxed);
                     return Ok(None);
                 } else if super::ticks().wrapping_sub(self.quiet_start.load(Relaxed)) >= 2 {
-                    if self.with_port(|p| p.finish_recovery(&mut Bus)) != Some(Ok(())) {
-                        return Err(P::RECOVERY_ERROR);
-                    }
+                    let armed = match self.irq.finish_recovery(&mut Bus) {
+                        Ok(()) => true,
+                        Err(IrqError::Nvic) => false,
+                        Err(_) => return Err(P::RECOVERY_ERROR),
+                    };
                     P::RECOVERIES.store(1, Relaxed);
-                    if !self.try_enable() {
+                    if !armed {
                         #[cfg(feature = "uart1-rx-diag")]
                         {
                             self.shutdown();
@@ -266,8 +196,8 @@ impl<P: Channel, const RX: usize, const TX: usize> Port<P, RX, TX> {
                 }
                 Ok(Some(0))
             }
-            Some(Err(_)) => Err(P::REPEATED),
-            None => fail(P::IRQ_ERROR),
+            Err(IrqError::Driver(_)) => Err(P::REPEATED),
+            Err(_) => fail(P::IRQ_ERROR),
         }
     }
 
@@ -283,10 +213,9 @@ impl<P: Channel, const RX: usize, const TX: usize> Port<P, RX, TX> {
         }
         #[cfg(all(feature = "sdk-replay", feature = "uart2"))]
         super::replay::port_shutdown(P::IRQ);
-        self.disable();
         // No sideband handshake in the generic reference. Even an idle UART
         // cannot prove the peer will remain quiet. Keep its route until reset.
-        if self.with_port(|p| p.isolate(&mut Bus)) == Some(Ok(())) {
+        if self.irq.isolate(&mut Bus).is_ok() {
             optional::CLEANUP.fetch_or(P::RETAINED, Relaxed);
         } else {
             self.interrupted();

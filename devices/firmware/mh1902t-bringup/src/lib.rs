@@ -16,10 +16,8 @@ unsafe extern "C" {
     /// # Safety
     /// Requires privileged thread mode, a valid MSP and initialized clocks.
     pub fn start_scheduler() -> !;
-    /// # Safety
-    /// Call from the running task with 32-bit TickType_t.
-    pub fn xTaskGetTickCount() -> u32;
-    /// # Safety
-    /// Only callable from a running task outside critical sections.
-    pub fn vTaskDelay(ticks: u32);
 }
+
+// Preserve the reference API while sharing the verified tick ABI with consumers.
+#[cfg(feature = "freertos")]
+pub use moteframe_runtime_freertos::{delay as vTaskDelay, ticks as xTaskGetTickCount};

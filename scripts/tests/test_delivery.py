@@ -96,16 +96,38 @@ class Delivery(unittest.TestCase):
     def test_disabled_peripheral_and_pin_alias(self):
         from scripts import profile_budget as budget
         active = {"mh1902t-bringup": {"spi"}, "mh1902t-chip": {"spi"}}
-        self.assertEqual(budget.peripheral_graph(active, ["spi"]), ["board", "spi"])
+        self.assertEqual(budget.peripheral_graph(active, ["spi"], False), ["board", "spi"])
         for name in active:
             for port in ("uart1", "uart2"):
                 active[name].add(port)
                 with self.assertRaises(ValueError):
-                    budget.peripheral_graph(active, ["spi"])
+                    budget.peripheral_graph(active, ["spi"], False)
                 active[name].remove(port)
         active["mh1902t-chip"].add("i2c")
         with self.assertRaises(ValueError):
-            budget.peripheral_graph(active, ["spi"])
+            budget.peripheral_graph(active, ["spi"], False)
+
+    def test_peripheral_runtime_follows_selection(self):
+        from scripts import profile_budget as budget
+        name = "moteframe-runtime-freertos"
+        for rtos in (False, True):
+            active = {"mh1902t-bringup": {"freertos"} if rtos else set(), "mh1902t-chip": set()}
+            if rtos:
+                active[name] = set()
+            self.assertEqual(budget.peripheral_graph(active, [], rtos), ["board"])
+            with self.assertRaisesRegex(ValueError, "UART"):
+                budget.peripheral_graph({**active, "mh1902t-uart-irq": set()}, [], rtos)
+            with self.assertRaises(ValueError):
+                budget.peripheral_graph(active, [], not rtos)
+            if rtos:
+                del active[name]
+            else:
+                active[name] = set()
+            with self.assertRaises(ValueError):
+                budget.peripheral_graph(active, [], rtos)
+        for provider in (name, "mh1902t-uart-irq"):
+            with self.assertRaisesRegex(ValueError, "multiple providers"):
+                budget.providers(f"{provider} v0.1.0 (one)|\n{provider} v0.1.0 (two)|")
 
     def test_real_graph_rejects_unexpected_central_and_signature(self):
         from scripts import profile_budget as budget

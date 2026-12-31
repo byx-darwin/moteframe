@@ -85,7 +85,7 @@ impl Registers for Bus {
     )]
     fn write(&mut self, r: Register, v: u32) {
         // SAFETY: startup or the sole task owns these aligned registers.
-        // Each UART owner serializes its own IRQ in serial::Port::with_port.
+        // Each static UART owner serializes access through mh1902t-uart-irq.
         unsafe {
             match r.access() {
                 hw::Access::TrimByte => fail(39),

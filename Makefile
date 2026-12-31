@@ -45,6 +45,9 @@ lint:
 
 test:
 	cargo test --manifest-path devices/runtimes/Cargo.toml --frozen --workspace
+	cargo test --manifest-path devices/runtimes/Cargo.toml --frozen -p moteframe-runtime-freertos --release
+	cargo test --manifest-path devices/runtimes/Cargo.toml --frozen -p mh1902t-uart-irq --all-features
+	cargo test --manifest-path devices/runtimes/Cargo.toml --frozen -p mh1902t-uart-irq --all-features --release
 	cargo test --workspace --all-targets --all-features --offline --locked
 	cargo test --workspace --doc --all-features --offline --locked
 

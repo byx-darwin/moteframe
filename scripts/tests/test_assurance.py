@@ -25,6 +25,16 @@ def outcomes(check):
         cases = check[1]
         err = "".join(f"{case.split('.')[-1]} ({case}) ... ok\n" for case in cases)
         err += f"Ran {len(cases)} tests in 0.123s\n\nOK\n"
+    elif check == (evidence.task_probe,):
+        out = (f"freertos-task: load=4760 B static=2392 B MSP=2048 B task stacks=2048 B sha256={'a'*64}\n"
+               "PASS freertos-task rollover delay timeout IRQ6 rejected notified\n")
+    elif check == (evidence.uart_probe,):
+        for runtime, stacks in (("bare", 0), ("freertos", 2048)):
+            for index, profile in enumerate(("uart1", "uart2", "dual")):
+                digest = str((3 if stacks else 0)+index)*64
+                out += (f"uart-irq {runtime} {profile}: load=5800 B static={512+stacks} B MSP=2048 B "
+                        f"task stacks={stacks} B sha256={digest}\n"
+                        f"PASS uart-irq {runtime} {profile} rx tx masks fault isolated\n")
     elif check == (evidence.qemu,):
         for runtime in ("bare", "freertos"):
             out += f"PASS {runtime} 3, corrupted startup data rejected\n"
@@ -147,7 +157,7 @@ class Assurance(unittest.TestCase):
 
     def test_runtime_is_not_a_device_provider(self):
         from scripts.assurance import device_graph, target_tree
-        for name in ("mh1902t-rt", "moteframe-firmware-build"):
+        for name in ("mh1902t-rt", "moteframe-firmware-build", "moteframe-runtime-freertos", "mh1902t-uart-irq"):
             for kind in (None, "build"):
                 dep = dict(name=name, rename="renamed", kind=kind, source="registry",
                            optional=True, target='cfg(target_os = "none")', features=[])
@@ -172,38 +182,77 @@ class Assurance(unittest.TestCase):
         tool = dict(workspace, name=name, manifest_path=str(build / "Cargo.toml"),
                     targets=[dict(kind=["lib"], src_path=str(build / "src/lib.rs"))])
         helper = dict(edges[1], name=name, optional=True, path=str(build))
-        fw = dict(name="mh1902t-bringup", manifest_path=str(mh / "Cargo.toml"), dependencies=[*edges, helper],
-                  features={"default": [], "freertos": ["dep:" + name]})
+        runtime = "moteframe-runtime-freertos"
+        adapter = rt.parent / "freertos-runtime"
+        library = dict(workspace, name=runtime, manifest_path=str(adapter / "Cargo.toml"),
+                       targets=[dict(kind=["lib"], src_path=str(adapter / "src/lib.rs"))])
+        target = dict(edges[0], name=runtime, optional=True, path=str(adapter))
+        irq = "mh1902t-uart-irq"
+        uart = rt.parent / irq
+        chip = dict(edges[0], name="mh1902t-chip", optional=True, path=str(ROOT / "devices/chips/megahunt/mh1902t"))
+        provider = dict(workspace, name=irq, manifest_path=str(uart / "Cargo.toml"), dependencies=[chip],
+                        targets=[dict(kind=["lib"], src_path=str(uart / "src/lib.rs"))],
+                        features={p: ["dep:mh1902t-chip", "mh1902t-chip/"+p] for p in ("uart1", "uart2")})
+        irq_dep = dict(edges[0], name=irq, optional=True, path=str(uart))
+        ports = {p: ["mh1902t-chip/"+p, "dep:"+irq, irq+"/"+p] for p in ("uart1", "uart2")}
+        fw = dict(name="mh1902t-bringup", manifest_path=str(mh / "Cargo.toml"),
+                  dependencies=[*edges, helper, target, irq_dep],
+                  features={"default": [], "freertos": ["dep:" + name, "dep:" + runtime], **ports,
+                            "uart1-rx-hex": ["uart1"], "uart1-rx-diag": ["uart1-rx-hex"]})
         sample = dict(name="external-mh1902t", manifest_path=str(ROOT / "examples/external-mh1902t/Cargo.toml"),
                       dependencies=[dict(dep, optional=True) for dep in edges])
-        packages = [workspace, tool]
+        packages = [workspace, tool, library, provider]
         runtime_contracts(packages, [fw, sample])
-        for bad in ([workspace], [tool], [workspace, tool, tool]):
+        for bad in ([workspace, tool, library], [workspace, library, provider], [tool, library, provider],
+                    [workspace, tool, tool, provider]):
             with self.assertRaises(ValueError):
                 runtime_contracts(bad, [fw, sample])
+        for deps in ([], [chip, chip], [dict(chip, optional=False)], [dict(chip, kind="build")],
+                     [dict(chip, name="other")], [dict(chip, source="registry")],
+                     [dict(chip, path=str(mh))], [dict(chip, req="*")], [dict(chip, rename="alias")],
+                     [dict(chip, target="cfg(unix)")], [dict(chip, uses_default_features=True)],
+                     [dict(chip, features=["uart1"])]):
+            with self.subTest(deps=deps), self.assertRaises(ValueError):
+                runtime_contracts([*packages[:-1], dict(provider, dependencies=deps)], [fw, sample])
+        for change in (dict(uart1=provider["features"]["uart2"]), dict(default=["uart1"]), dict(other=[])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                runtime_contracts([*packages[:-1], dict(provider, features=provider["features"] | change)], [fw, sample])
         for change in (dict(name="other"), dict(manifest_path=str(mh / "Cargo.toml")),
-                       dict(dependencies=[dict(name="helper", kind="build")]),
+                       dict(dependencies=[dict(name="helper", kind="build")]), dict(features={"default": []}),
                        dict(targets=[dict(kind=["lib"], src_path=str(mh / "src/main.rs"))]),
                        dict(targets=[dict(kind=["lib"]), dict(kind=["custom-build"])])):
-            for index in (0, 1):
+            for index in range(len(packages)):
                 changed = packages.copy()
                 changed[index] = dict(packages[index], **change)
                 with self.subTest(change=change, index=index), self.assertRaises(ValueError):
                     runtime_contracts(changed, [fw, sample])
         for change in (dict(req="*"), dict(rename="alias"), dict(target="cfg(unix)"),
                        dict(source="registry"), dict(uses_default_features=True),
-                       dict(path=str(mh)), dict(features=["extra"]), dict(kind=None)):
-            for index in (1, 2):
+                       dict(path=str(mh)), dict(features=["extra"]), dict(kind="dev")):
+            for index in range(len(fw["dependencies"])):
                 deps = fw["dependencies"].copy()
                 deps[index] = dict(deps[index], **change)
                 with self.subTest(change=change, index=index), self.assertRaises(ValueError):
                     runtime_contracts(packages, [dict(fw, dependencies=deps), sample])
-        for change in (dict(freertos=[]), dict(default=["freertos"]), dict(logging=["dep:" + name])):
+        for change in (dict(freertos=[]), dict(freertos=["dep:" + name]), dict(freertos=["dep:" + runtime]),
+                       dict(default=["freertos"]), dict(logging=["dep:" + name]), dict(uart1=["dep:" + runtime]),
+                       dict(uart1=ports["uart2"]), dict(uart2=["mh1902t-chip/uart2"]), dict(spi=["dep:"+irq]),
+                       dict(logging=["uart1"]), dict(freertos=["dep:"+name, "dep:"+runtime, "dep:"+irq])):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 runtime_contracts(packages, [dict(fw, features=fw["features"] | change), sample])
         for changed in ([fw], [sample], [fw, dict(sample, dependencies=edges)], [dict(fw, dependencies=edges), sample],
-                        [dict(fw, dependencies=[*edges, dict(helper, optional=False)]), sample],
-                        [dict(fw, dependencies=[*edges, helper, helper]), sample],
+                        [dict(fw, dependencies=[*edges, helper, irq_dep]), sample],
+                        [dict(fw, dependencies=[*edges, target, irq_dep]), sample],
+                        [dict(fw, dependencies=[*edges, helper, target]), sample],
+                        [dict(fw, dependencies=[*edges, dict(helper, optional=False), target, irq_dep]), sample],
+                        [dict(fw, dependencies=[*edges, helper, dict(target, optional=False), irq_dep]), sample],
+                        [dict(fw, dependencies=[*edges, helper, target, dict(irq_dep, optional=False)]), sample],
+                        [dict(fw, dependencies=[*edges, dict(helper, kind=None), target, irq_dep]), sample],
+                        [dict(fw, dependencies=[*edges, helper, dict(target, kind="build"), irq_dep]), sample],
+                        [dict(fw, dependencies=[*edges, helper, target, dict(irq_dep, kind="build")]), sample],
+                        [dict(fw, dependencies=[*fw["dependencies"], helper]), sample],
+                        [fw, dict(sample, dependencies=[*sample["dependencies"], irq_dep])],
+                        [fw, dict(sample, dependencies=[*sample["dependencies"], target])],
                         [fw, dict(sample, dependencies=[*sample["dependencies"], helper])],
                         [dict(fw, dependencies=[edges[0], helper]), sample], [fw, sample, dict(fw, name="fr8029d-bringup")]):
             with self.assertRaises(ValueError):
@@ -221,7 +270,7 @@ class Assurance(unittest.TestCase):
         edge = dict(pkg=names[3], name="alias", dep_kinds=[dict(kind="dev")])
         nodes[2]["deps"] = [edge]
         self.assertCountEqual([p["name"] for p in runtime_consumers(meta)], names[:2])
-        for name in ("mh1902t-rt", "moteframe-firmware-build"):
+        for name in ("mh1902t-rt", "moteframe-firmware-build", "moteframe-runtime-freertos", "mh1902t-uart-irq"):
             packages[-1]["name"] = name
             for kind in (None, "build"):
                 edge["dep_kinds"] = [dict(kind="dev"), dict(kind=kind)]
@@ -229,17 +278,87 @@ class Assurance(unittest.TestCase):
                     runtime_consumers(meta)
 
     def test_build_helper_is_activated_only_for_freertos(self):
-        from scripts.assurance import mh_build_tree
+        from scripts.assurance import mh_tree
         template = f"1mh1902t-rt v0.1.0 ({ROOT}/devices/runtimes/mh1902t-rt)|"
         helper = f"1moteframe-firmware-build v0.1.0 ({ROOT}/devices/runtimes/freertos)|"
+        chip = f"1mh1902t-chip v0.1.0 ({ROOT}/devices/chips/megahunt/mh1902t)|default"
+        runtime = f"1moteframe-runtime-freertos v0.1.0 ({ROOT}/devices/runtimes/freertos-runtime)|"
         for rtos in (False, True):
             flags = "default," + ("freertos," if rtos else "") + "sdk-reference"
             header = f"0mh1902t-bringup v0.1.0 ({ROOT}/devices/firmware/mh1902t-bringup)|{flags}"
-            lines = [header, template] + ([helper] if rtos else [])
-            mh_build_tree("\n".join(lines), rtos)
-            for bad in (lines + [helper], lines[:-1], [header, helper], lines + ["2other v1|"]):
-                with self.subTest(rtos=rtos), self.assertRaises(ValueError):
-                    mh_build_tree("\n".join(bad), rtos)
+            for kind, base, dep, wrong in (("build", [header, template], helper, runtime),
+                                           ("normal", [header, chip, template], runtime, helper)):
+                lines = base + ([dep] if rtos else [])
+                mh_tree("\n".join(lines), rtos, kind)
+                for bad in (lines + [dep], lines[:-1], base + [wrong], lines + ["2other v1|"]):
+                    with self.subTest(rtos=rtos, kind=kind, bad=bad), self.assertRaises(ValueError):
+                        mh_tree("\n".join(bad), rtos, kind)
+
+    def test_uart_provider_and_firmware_graphs(self):
+        from scripts.assurance import mh_tree, uart_tree
+        irq = f"mh1902t-uart-irq v0.1.0 ({ROOT}/devices/runtimes/mh1902t-uart-irq)|"
+        chip = f"mh1902t-chip v0.1.0 ({ROOT}/devices/chips/megahunt/mh1902t)|"
+        rt = f"1mh1902t-rt v0.1.0 ({ROOT}/devices/runtimes/mh1902t-rt)|"
+        for ports in ((), ("uart1",), ("uart2",), ("uart1", "uart2")):
+            flags = ",".join(ports)
+            provider = ["0"+irq+flags] + (["1"+chip+flags] if ports else [])
+            uart_tree("\n".join(provider), ports)
+            for bad in (provider[:-1], provider+["1"+chip+flags], [*provider[:-1], provider[-1]+"default"]):
+                with self.subTest(ports=ports, bad=bad), self.assertRaises(ValueError):
+                    uart_tree("\n".join(bad), ports)
+            for rtos in (False, True):
+                root = "default," + ("freertos," if rtos else "") + "sdk-reference"
+                suffix = ","+flags if ports else ""
+                header = f"0mh1902t-bringup v0.1.0 ({ROOT}/devices/firmware/mh1902t-bringup)|{root}{suffix}"
+                normal = [header, "1"+chip+"default"+suffix, rt]
+                if ports:
+                    normal.extend(["1"+irq+flags, "2"+chip+"default"+suffix])
+                build = [header, rt]
+                if rtos:
+                    normal.append(f"1moteframe-runtime-freertos v0.1.0 ({ROOT}/devices/runtimes/freertos-runtime)|")
+                    build.append(f"1moteframe-firmware-build v0.1.0 ({ROOT}/devices/runtimes/freertos)|")
+                for kind, lines in (("normal", normal), ("build", build)):
+                    mh_tree("\n".join(lines), rtos, kind, ports)
+                    for bad in (lines+["1"+irq+flags], [s for s in lines if not s.startswith("2")],
+                                [s.replace("uart1", "uart2") for s in lines], lines+["1"+chip+"default"]):
+                        if bad != lines:
+                            with self.subTest(kind=kind, ports=ports, bad=bad), self.assertRaises(ValueError):
+                                mh_tree("\n".join(bad), rtos, kind, ports)
+
+    def test_uart_provider_in_release_declarations(self):
+        from unittest.mock import patch
+        manifest = ROOT / "devices/firmware/mh1902t-bringup/Cargo.toml"
+        irq, ports = "mh1902t-uart-irq", ["uart1", "uart2"]
+        packages = {"mh1902t-chip": ["default", *ports], "mh1902t-rt": [], irq: ports}
+        record = dict(bin="mh1902t-reference", revision=delivery.git_output(ROOT, "rev-parse", "HEAD").strip(),
+                      profile=dict(target="thumbv7m-none-eabi", features=["sdk-reference", *ports], framework=packages))
+        delivery.resolved(record, manifest)
+        packages[irq] = ["uart1"]
+        with self.assertRaisesRegex(ValueError, "unexpected release dependencies"):
+            delivery.resolved(record, manifest)
+        del packages[irq]
+        providers = delivery.framework_providers(ROOT)
+        del providers[irq]
+        with patch.object(delivery, "framework_providers", return_value=providers), \
+                self.assertRaisesRegex(ValueError, "selected runtime unavailable"):
+            delivery.resolved(record, manifest)
+
+    def test_freertos_provider_in_release_declarations(self):
+        from unittest.mock import patch
+        manifest = ROOT / "devices/firmware/mh1902t-bringup/Cargo.toml"
+        runtime = "moteframe-runtime-freertos"
+        packages = {"mh1902t-chip": ["default"], "mh1902t-rt": [], runtime: []}
+        record = dict(bin="mh1902t-reference", revision=delivery.git_output(ROOT, "rev-parse", "HEAD").strip(),
+                      profile=dict(target="thumbv7m-none-eabi", features=["freertos", "sdk-reference"], framework=packages))
+        delivery.resolved(record, manifest)
+        del packages[runtime]
+        with self.assertRaisesRegex(ValueError, "unexpected release dependencies"):
+            delivery.resolved(record, manifest)
+        providers = delivery.framework_providers(ROOT)
+        del providers[runtime]
+        with patch.object(delivery, "framework_providers", return_value=providers), \
+                self.assertRaisesRegex(ValueError, "selected runtime unavailable"):
+            delivery.resolved(record, manifest)
 
     def test_mh_runtime_in_release_declarations(self):
         from unittest.mock import patch
@@ -685,7 +804,7 @@ class Assurance(unittest.TestCase):
         import subprocess
         from unittest.mock import patch
         from scripts import assurance
-        for name, count in {"admission": 4, "roles": 5, "handoff": 11, "mh1902t": 10, "recovery": 2}.items():
+        for name, count in {"admission": 4, "roles": 5, "handoff": 11, "mh1902t": 17, "recovery": 2}.items():
             with self.subTest(group=name), patch.object(assurance, "receipt") as emit, \
                     patch.object(assurance.subprocess, "run") as run, patch("builtins.print"):
                 valid = list(map(outcomes, evidence.CHECKS[name]))
@@ -904,6 +1023,12 @@ class Assurance(unittest.TestCase):
                               "--frozen -p mh1902t-chip", "mh1902t-chip --all-features",
                               "--all-features --all-targets", "--all-features --target thumbv7m-none-eabi",
                               "mh1902t-chip --all-targets", "mh1902t-chip --target thumbv7m-none-eabi",
+                              "moteframe-runtime-freertos --target thumbv7m-none-eabi",
+                              "mh1902t-uart-irq --target thumbv7m-none-eabi",
+                              "mh1902t-uart-irq --features uart1 --target thumbv7m-none-eabi",
+                              "mh1902t-uart-irq --features uart2 --target thumbv7m-none-eabi",
+                              "mh1902t-uart-irq --all-features --target thumbv7m-none-eabi",
+                              "python3 -B -m scripts.runtime_probe", "python3 -B -m scripts.uart_probe",
                               "mh1902t-bringup/check.py", "mh1902t-bringup/check_faults.py -v"]),
             "recovery": (fw+"/tools", ["tclsh ../../../../scripts/probes/flash-evidence.tcl", "unittest discover -v"]),
         }
@@ -1068,7 +1193,7 @@ class Assurance(unittest.TestCase):
         from unittest.mock import patch
         self.assertEqual(len(set(evidence.UART1)), 26)
         self.assertEqual(len(set(evidence.UART2)), 14)
-        self.assertEqual((len(evidence.FAULTS), len(evidence.RECOVERY), len(evidence.REPLAY)), (36, 16, 17))
+        self.assertEqual((len(evidence.FAULTS), len(evidence.RECOVERY), len(evidence.REPLAY)), (39, 16, 17))
         self.assertEqual(evidence.CHECKS.keys(), assurance.DEVICE_GROUPS.keys())
         for name, checks in evidence.CHECKS.items():
             results = list(map(outcomes, checks))
@@ -1091,6 +1216,18 @@ class Assurance(unittest.TestCase):
                         variants.extend(text.replace(test, "another_test", 1) for test in evidence.UART1 + evidence.UART2)
                     if len(check) == 3:
                         variants.append(text.replace(check[2][0], "replacement"))
+                if check[0] is evidence.task_probe:
+                    variants += [text.replace("2048", "1024"), text.replace("IRQ6", "IRQ9"),
+                                 text.replace("rejected ", ""), text.replace("2392", "128"),
+                                 text.replace("4760", "65537"), text.replace("a"*64, "a"*63),
+                                 text.replace("4760", "1"), text.replace("2392", "2048")]
+                if check[0] is evidence.uart_probe:
+                    variants += [text.replace("uart2", "uart1"), text.replace("freertos", "bare"),
+                                 text.replace("dual rx", "uart2 rx"), text.replace("masks ", "", 1),
+                                 text.replace("fault isolated", "fault"), text.replace("5800", "65537"),
+                                 text.replace("512 B", "1 B"), text.replace("2560 B", "2048 B"),
+                                 text.replace("MSP=2048", "MSP=1024"), text.replace("stacks=0", "stacks=2048"),
+                                 text.replace("5"*64, "4"*64), text.replace("3"*64, "3"*63), text+"FAIL\n"]
                 if check[0] is evidence.qemu:
                     variants += [text.replace("freertos", "bare"), text.replace("sdk-replay,adc ", "sdk-replay,spi "),
                                  text.replace("IRQ9", "IRQ8", 1), text.replace(", IRQ6 RX/TX", "", 1),

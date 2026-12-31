@@ -152,7 +152,8 @@ class MigrationTest(unittest.TestCase):
             root = Path(d)
             (root / "scripts/probes").mkdir(parents=True)
             files = ["chip.rs", "scripts/probes/migration-baseline.json", "scripts/probes/migration-runtime.json",
-                     "scripts/probes/migration-build.json", "embedded-skills.lock.json"]
+                     "scripts/probes/migration-build.json", "scripts/probes/migration-tasks.json",
+                     "scripts/probes/migration-uart.json", "embedded-skills.lock.json"]
             for name in files:
                 (root / name).write_bytes(b"first")
             def git(*args, **kwargs):
@@ -200,7 +201,7 @@ class MigrationTest(unittest.TestCase):
             # Changed sources can still reproduce the historical ELF in the default mode.
             self.m.compare(local, changed)
             with self.subTest(field=field), patch.object(self.m, "collect", return_value=changed), \
-                    patch.object(self.m, "build_reference", return_value=local), \
+                    patch.object(self.m, "uart_reference", return_value=local), \
                     patch("sys.argv", ["probe", "--against", str(self.m.BASE)]), \
                     self.assertRaisesRegex(ValueError, field):
                 self.m.main()
@@ -232,11 +233,133 @@ class MigrationTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 product.check_mh_artifact(json.dumps(item), out)
 
+    def test_uart_delta_only_changes_mh_enabled_ports_and_measured_layout(self):
+        before = self.m.task_reference()
+        after = self.m.uart_reference()
+        self.m.compare(after, after)
+        self.assertEqual(after["inputs"], self.m.inputs())
+        self.assertEqual(after["rejections"], before["rejections"])
+        for name, digest in before["inputs"].items():
+            if name not in self.m.UART_INPUTS:
+                self.assertEqual(after["inputs"][name], digest)
+        selected = {("mh1902t", mode, runtime, ports)
+                    for mode in ("sdk-reference", "sdk-replay") for runtime in ("bare", "freertos")
+                    for ports in ("uart1", "uart2", "uart1+uart2")}
+        # UART1, UART2, both. Replay growth is entirely in the simulator overlay.
+        growth = {("sdk-reference", "bare"): (344, 344, 704), ("sdk-reference", "freertos"): (340, 348, 692),
+                  ("sdk-replay", "bare"): (360, 344, 776), ("sdk-replay", "freertos"): (340, 344, 740)}
+        for old, new in zip(before["rows"], after["rows"], strict=True):
+            key = tuple(old["key"])
+            if key not in selected:
+                self.assertEqual(old, new)
+                continue
+            selected.remove(key)
+            root, chip, rt, *tail = old["tree"]
+            features = key[-1].replace("+", ",")
+            edge = "|--" if key[2] == "freertos" else "`--"
+            child = "|   " if key[2] == "freertos" else "    "
+            self.assertEqual(new["tree"], [
+                root, chip, rt.replace("`--", "|--"),
+                f"{edge} mh1902t-uart-irq v0.1.0 (devices/runtimes/mh1902t-uart-irq)|{features}",
+                f"{child}`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default,{features}",
+                *tail])
+            size = growth[key[1:3]][("uart1", "uart2", "uart1+uart2").index(key[-1])]
+            self.assertEqual(new["load"] - old["load"], size)
+            replay = key[1] == "sdk-replay"
+            self.assertEqual(new["overlay"] - old["overlay"], size if replay else 0)
+            code = ".sim " if replay else ".text "
+            self.assertEqual([s for s in old["sections"] if not s.startswith(code)],
+                             [s for s in new["sections"] if not s.startswith(code)])
+            if replay:
+                self.assertEqual(new["segments"][1:], old["segments"][1:])
+            allowed = {"tree", "elf_sha256", "payload_sha256", "sections", "segments", "load", "overlay"}
+            self.assertEqual(new.keys(), old.keys())
+            self.assertEqual({k: new[k] for k in old.keys() - allowed},
+                             {k: old[k] for k in old.keys() - allowed})
+            self.assertNotEqual(old["elf_sha256"], new["elf_sha256"])
+            self.assertNotEqual(old["payload_sha256"], new["payload_sha256"])
+        self.assertFalse(selected)
+
+    def test_uart_delta_cannot_substitute_evidence_or_expand_to_other_profiles(self):
+        tasks = self.m.TASKS.read_bytes()
+        delta = json.loads(self.m.UART.read_bytes())
+        key = "mh1902t/sdk-replay/freertos/uart1+uart2"
+        off = "mh1902t/sdk-reference/bare/off"
+        fr = "fr8029d/xip/freertos/off"
+        before = {"/".join(row["key"]): row for row in self.m.task_reference()["rows"]}
+        for mutate in (lambda d: d.update(tasks_sha256="0"*64),
+                       lambda d: d["capture"].update(head=self.m.REVISION),
+                       lambda d: d["inputs"].pop("scripts/probes/uart-irq/main.rs"),
+                       lambda d: d["inputs"].update({"devices/runtimes/freertos/verify.rs": "a"*64}),
+                       lambda d: d.update(tree=[]), lambda d: d["elf_sha256"].popitem(),
+                       lambda d: d["payload_sha256"].popitem(),
+                       lambda d: d["elf_sha256"].update({off: "b"*64}),
+                       lambda d: d["payload_sha256"].update({fr: "c"*64}),
+                       lambda d: d["elf_sha256"].update({key: before[key]["elf_sha256"]}),
+                       lambda d: d["payload_sha256"].update({key: "invalid"}),
+                       lambda d: d["layout"].popitem(),
+                       lambda d: d["layout"].update({fr: {"load": 1000}}),
+                       lambda d: d["layout"].update({off: {"load": 1200}}),
+                       lambda d: d["layout"][key].update(load=delta["layout"][key]["load"] + 4),
+                       lambda d: d["layout"][key]["sections"].pop(),
+                       lambda d: d["layout"][key]["segments"].reverse(),
+                       lambda d: d["layout"][key].update(static=1024),
+                       lambda d: d["layout"][key].update(static_limit=65536),
+                       lambda d: d["layout"][key].update(vectors=192),
+                       lambda d: d["layout"][key].update(qemu=[])):
+            changed = copy.deepcopy(delta)
+            mutate(changed)
+            with self.subTest(change=mutate), self.assertRaises(ValueError):
+                self.m.apply_uart_delta(tasks, changed)
+        with self.assertRaises(ValueError):
+            self.m.apply_uart_delta(tasks + b" ", delta)
+
+    def test_task_delta_keeps_fr_bare_and_all_resource_and_replay_records(self):
+        before = self.m.build_reference()
+        after = self.m.task_reference()
+        self.m.compare(after, after)
+        self.assertEqual(self.m.sha(self.m.TASKS.read_bytes()), self.m.TASKS_SHA256)
+        self.assertEqual(after["rejections"], before["rejections"])
+        for name, digest in before["inputs"].items():
+            if name not in self.m.TASK_INPUTS:
+                self.assertEqual(after["inputs"][name], digest)
+        payloads = set()
+        for original, row in zip(before["rows"], after["rows"], strict=True):
+            if row["key"][0] != "mh1902t" or row["key"][2] != "freertos":
+                self.assertEqual(original, row)
+                continue
+            prefix, chip, rt, *build = original["tree"]
+            tree = [prefix, chip, rt.replace("`--", "|--"),
+                    "`-- moteframe-runtime-freertos v0.1.0 (devices/runtimes/freertos-runtime)|", *build]
+            self.assertEqual(row, dict(original, tree=tree, elf_sha256=row["elf_sha256"],
+                                       payload_sha256=row["payload_sha256"]))
+            if original["payload_sha256"] != row["payload_sha256"]:
+                payloads.add("/".join(row["key"]))
+        self.assertEqual(payloads, {"mh1902t/sdk-reference/freertos/uart1",
+                                    "mh1902t/sdk-replay/freertos/uart1+uart2"})
+
+    def test_task_delta_rejects_extra_edges_or_digests_and_missing_evidence(self):
+        build = self.m.BUILD.read_bytes()
+        delta = json.loads(self.m.TASKS.read_bytes())
+        for mutate in (lambda d: d.update(build_sha256="a"*64), lambda d: d.update(tree=[]),
+                       lambda d: d["inputs"].pop("devices/runtimes/freertos/moteframe_freertos.h"),
+                       lambda d: d["inputs"].update({"devices/runtimes/freertos/verify.rs": "a"*64}),
+                       lambda d: d["elf_sha256"].popitem(), lambda d: d["payload_sha256"].popitem(),
+                       lambda d: d["elf_sha256"].update({"fr8029d/xip/freertos/off": "c"*64}),
+                       lambda d: d["elf_sha256"].update({"mh1902t/offline-model/bare/off": "b"*64}),
+                       lambda d: d["payload_sha256"].update({"mh1902t/sdk-reference/freertos/uart2": "b"*64}),
+                       lambda d: d["capture"].update(head=self.m.REVISION)):
+            changed = copy.deepcopy(delta)
+            mutate(changed)
+            with self.subTest(change=mutate), self.assertRaises(ValueError):
+                self.m.apply_task_delta(build, changed)
+        with self.assertRaises(ValueError):
+            self.m.apply_task_delta(build + b" ", delta)
+
     def test_build_delta_only_changes_mh_freertos_host_edges_and_file_identity(self):
         before = self.m.runtime_reference()
         after = self.m.build_reference()
         self.m.compare(after, after)
-        self.assertEqual(after["inputs"], self.m.inputs())
         self.assertEqual(before["rejections"][:-1], after["rejections"][:-1])
         self.assertEqual(after["rejections"][-1], "shadowed-bridge")
         for original, row in zip(before["rows"], after["rows"], strict=True):

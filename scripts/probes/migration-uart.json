@@ -1,0 +1,242 @@
+{
+  "tasks_sha256": "da822bf54e4ab8738958046c71f9e6a519e1e9f65315da4349aa63e1df4e57cc",
+  "capture": {
+    "head": "6742870c8632add72f09e7321ff5c6490d4c1793",
+    "source_sha256": "7e8e50bf4c61e8f786ca8dd8b191ef67c65bc9b07bdc4b0671b79d2a0ca777a8",
+    "collector_sha256": "97e08acb4f188534e98bad0a26e975ecfad45667fc25a9804159d6a72ec68e98"
+  },
+  "inputs": {
+    "devices/firmware/mh1902t-bringup/Cargo.lock": "38e6be747be0022aac97b54b8d9ed27db1e3ca5b3dfb08bed0ecc7a62369c1d8",
+    "devices/firmware/mh1902t-bringup/Cargo.toml": "aeb699741deb66ea49cde4deb3ad5d89060b3c2abe6756d2f64931d4172f0065",
+    "devices/firmware/mh1902t-bringup/src/reference.rs": "ea534827a229d85f6c0d2c4e950645c7e8c868a3f9cb9e248935b9c097bf25b3",
+    "devices/firmware/mh1902t-bringup/src/serial.rs": "9036c35a8c0a12f9afcc874ad7f653eced4466f305262d00aae96a51b1a9a897",
+    "devices/firmware/mh1902t-bringup/src/uart1.rs": "1b3837d68a7f6b8b87e23d261a0c4126962c573942fcbc1b572ed7e7fe827a8d",
+    "devices/firmware/mh1902t-bringup/src/uart1_replay.rs": "45a84408541ed416e162c47c02dd5df813f2d7acee33429c0ec5925cb0e67066",
+    "devices/firmware/mh1902t-bringup/src/uart2.rs": "26828a4696ad5a12fef323e8fdab43ed9ae14acd7eb4e1f6aa4207b4f9f13829",
+    "devices/firmware/mh1902t-bringup/src/uart2_replay.rs": "a4870612aeef697f9fe3fe6314d0b0906939225f70c065c822c2747bf6b7d695",
+    "devices/runtimes/Cargo.lock": "c1d44faf1c5c60858d1b706c758436f69d55f04101f3f00dda5f87a9bd7c4343",
+    "devices/runtimes/Cargo.toml": "a37a8adb7f459f669257d44943538d7b232c3c73333313db53f2be7dce7b3ceb",
+    "devices/runtimes/mh1902t-uart-irq/Cargo.toml": "52af2ca53cefd06ce7d005a1fbbfa26efe039ad98802d0adc46f0642ccc8f760",
+    "devices/runtimes/mh1902t-uart-irq/src/lib.rs": "1b69330d0d582ab8a95e8ce0d2784a116e0afa4182a9fe06c7ec975164b36c43",
+    "scripts/probes/uart-irq/Cargo.lock": "1eb64ed6a46a0ad13dcea7bac56d10367e44908f1c0017ea3c35c9fb874c056e",
+    "scripts/probes/uart-irq/build.rs": "5d97e2dc5d2560c0ebba7404d830f1112812b97d70a7abead4c1b1b0908e173c",
+    "scripts/probes/uart-irq/main.rs": "1e6e435ea3ddd452c07bc13f688d769216f9e87f5407d6323b8543df972d5f14",
+    "scripts/uart_probe.py": "8c82a131f81eb32d1d8d2a683c2a194af043de76b9600087c516e26a8c7ccb02"
+  },
+  "elf_sha256": {
+    "mh1902t/sdk-reference/bare/uart1": "5c3896217d11fc59f3d7a9af865cbe0d8a8e391198603043b3c250338af3cc1a",
+    "mh1902t/sdk-reference/bare/uart2": "8b00dc4a1e212f42ba0dea86fd3913a2abb5ebfb5229409e189cafb3163e56cb",
+    "mh1902t/sdk-reference/bare/uart1+uart2": "4d4d5a954744a63fd024b6f8c234f079b87e44eb394694fece554797ce7c2ede",
+    "mh1902t/sdk-replay/bare/uart1": "ba3dd8da34544dc1d5601f6c821f1c14dc3893a98ae0f0acfab230cab4dc45c6",
+    "mh1902t/sdk-replay/bare/uart2": "87f45a1c3931048165e84874a06d2450d6af6012ab1527790296d178271c54f9",
+    "mh1902t/sdk-replay/bare/uart1+uart2": "dd58226f58eec9025ed540714d5cfddee17942c8db336d4ddd3a9ab0b48b190f",
+    "mh1902t/sdk-reference/freertos/uart1": "c15af12774ae7a86cc49abe1209f4b2531735208a61bf9e5e47caf05fd40281d",
+    "mh1902t/sdk-reference/freertos/uart2": "e3b6d8b7ae1635e5bf4b2a8f86e858abb36d342941e3bcac433f014502008c73",
+    "mh1902t/sdk-reference/freertos/uart1+uart2": "48e297a048449b0d1dab9bff7673ef73f19251ac8a8f165d0dc2d8b27926bd12",
+    "mh1902t/sdk-replay/freertos/uart1": "13cdb345133e5dac50e4369fc86094a8bd591f9d63151e0ee5257c1f7e3afbf1",
+    "mh1902t/sdk-replay/freertos/uart2": "72b6c225935cfd7695f49555a5af34ebafdbe2e1d144a4bfddd7be2c53b7135e",
+    "mh1902t/sdk-replay/freertos/uart1+uart2": "b3ccc55d0d41e706358c4fb1d455ed5a634896b7f8f81f54c4a1a3a80db46e5a"
+  },
+  "payload_sha256": {
+    "mh1902t/sdk-reference/bare/uart1": "e281ea860ad9baaee3a83034ea0d3ac9c405b2481acf632386491d928de4b3ac",
+    "mh1902t/sdk-reference/bare/uart2": "cc5a1b89748270eeb0718bc7bbf8d23f94b0f277515d86e50957baedb9e6aac2",
+    "mh1902t/sdk-reference/bare/uart1+uart2": "0e69682a28dc8c79e51b0b26ef6ef8a5f9026452f25f5234a1bc71c94ae70d94",
+    "mh1902t/sdk-replay/bare/uart1": "a84ca11140ca731ff9c31760771c7a6e752e06dde802803e6d7fdf8b3b77ee5f",
+    "mh1902t/sdk-replay/bare/uart2": "05abcd311c48559528a5464467895c592e3d0ad3d933217a2ae54f9e082cef33",
+    "mh1902t/sdk-replay/bare/uart1+uart2": "8dfa2a043bb9415dda8c0f37f3c5438bf65cb2474b8d46a41d36c691f0ba3f32",
+    "mh1902t/sdk-reference/freertos/uart1": "11a64cd1210310bc43e3477e74257f297f2a39b254e95dec4a04f270a2a44528",
+    "mh1902t/sdk-reference/freertos/uart2": "e8b7451e0166170d3fa86129ddc0fea1ed1c4437dee67b6daa3f3f3e984958f3",
+    "mh1902t/sdk-reference/freertos/uart1+uart2": "f841ce2fdbb19938ccdf777cb76f865dfac8a3415036bfe40b413092ea738713",
+    "mh1902t/sdk-replay/freertos/uart1": "058d9b28de37efa2775bf0431754d867cfbbf95dad45d3fdb79d2bbd03e0f1f4",
+    "mh1902t/sdk-replay/freertos/uart2": "c0483bb7ee72cdd7097aa34d3e22961bef1cec099b1ca57193727749dc717f22",
+    "mh1902t/sdk-replay/freertos/uart1+uart2": "0a1d4f0ecaab8779d9fc85cd199a17153eff5c6b211f06a3db79d21729b516ad"
+  },
+  "layout": {
+    "mh1902t/sdk-reference/bare/uart1": {
+      "load": 5488,
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 5100/5100",
+        "0x010024b0 -> 0x20000000 192/192"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 5100",
+        ".data 0x20000000 192",
+        ".bss 0x200000c0 48"
+      ]
+    },
+    "mh1902t/sdk-reference/bare/uart2": {
+      "load": 5584,
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 5196/5196",
+        "0x01002510 -> 0x20000000 192/192"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 5196",
+        ".data 0x20000000 192",
+        ".bss 0x200000c0 48"
+      ]
+    },
+    "mh1902t/sdk-reference/bare/uart1+uart2": {
+      "load": 8804,
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 8228/8228",
+        "0x010030e8 -> 0x20000000 380/380"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 8228",
+        ".data 0x20000000 380",
+        ".bss 0x2000017c 68"
+      ]
+    },
+    "mh1902t/sdk-replay/bare/uart1": {
+      "load": 11436,
+      "overlay": 10836,
+      "segments": [
+        "0x00100000 -> 0x00100000 10836/10836",
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 196/196",
+        "0x01001188 -> 0x20000000 208/208"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".entry 0x010010c4 196",
+        ".sim 0x00100000 10836",
+        ".data 0x20000000 208",
+        ".bss 0x200000d0 152"
+      ]
+    },
+    "mh1902t/sdk-replay/bare/uart2": {
+      "load": 11492,
+      "overlay": 10892,
+      "segments": [
+        "0x00100000 -> 0x00100000 10892/10892",
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 196/196",
+        "0x01001188 -> 0x20000000 208/208"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".entry 0x010010c4 196",
+        ".sim 0x00100000 10892",
+        ".data 0x20000000 208",
+        ".bss 0x200000d0 176"
+      ]
+    },
+    "mh1902t/sdk-replay/bare/uart1+uart2": {
+      "load": 19148,
+      "overlay": 18344,
+      "segments": [
+        "0x00100000 -> 0x00100000 18344/18344",
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 204/204",
+        "0x01001190 -> 0x20000000 404/404"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".entry 0x010010c4 204",
+        ".sim 0x00100000 18344",
+        ".data 0x20000000 404",
+        ".bss 0x20000194 260"
+      ]
+    },
+    "mh1902t/sdk-reference/freertos/uart1": {
+      "load": 8388,
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 7996/7996",
+        "0x01003000 -> 0x20000000 196/196"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 7996",
+        ".data 0x20000000 196",
+        ".bss 0x200000c8 2400"
+      ]
+    },
+    "mh1902t/sdk-reference/freertos/uart2": {
+      "load": 8488,
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 8096/8096",
+        "0x01003064 -> 0x20000000 196/196"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 8096",
+        ".data 0x20000000 196",
+        ".bss 0x200000c8 2400"
+      ]
+    },
+    "mh1902t/sdk-reference/freertos/uart1+uart2": {
+      "load": 11688,
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 11108/11108",
+        "0x01003c28 -> 0x20000000 384/384"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 11108",
+        ".data 0x20000000 384",
+        ".bss 0x20000180 2416"
+      ]
+    },
+    "mh1902t/sdk-replay/freertos/uart1": {
+      "load": 14336,
+      "overlay": 13732,
+      "segments": [
+        "0x00100000 -> 0x00100000 13732/13732",
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 196/196",
+        "0x01001188 -> 0x20000000 212/212"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".entry 0x010010c4 196",
+        ".sim 0x00100000 13732",
+        ".data 0x20000000 212",
+        ".bss 0x200000d8 2496"
+      ]
+    },
+    "mh1902t/sdk-replay/freertos/uart2": {
+      "load": 14360,
+      "overlay": 13756,
+      "segments": [
+        "0x00100000 -> 0x00100000 13756/13756",
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 196/196",
+        "0x01001188 -> 0x20000000 212/212"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".entry 0x010010c4 196",
+        ".sim 0x00100000 13756",
+        ".data 0x20000000 212",
+        ".bss 0x200000d8 2520"
+      ]
+    },
+    "mh1902t/sdk-replay/freertos/uart1+uart2": {
+      "load": 22040,
+      "overlay": 21232,
+      "segments": [
+        "0x00100000 -> 0x00100000 21232/21232",
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 204/204",
+        "0x01001190 -> 0x20000000 408/408"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".entry 0x010010c4 204",
+        ".sim 0x00100000 21232",
+        ".data 0x20000000 408",
+        ".bss 0x20000198 2608"
+      ]
+    }
+  }
+}

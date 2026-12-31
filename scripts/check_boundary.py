@@ -101,6 +101,12 @@ ROOT_FILES = {
 SCRIPTS = {
     "scripts/migration_baseline.py", "scripts/probes/migration-baseline.json",
     "scripts/probes/migration-runtime.json", "scripts/probes/migration-build.json", "scripts/tests/test_migration.py",
+    "scripts/probes/migration-tasks.json", "scripts/runtime_probe.py",
+    "scripts/probes/migration-uart.json", "scripts/uart_probe.py",
+    "scripts/probes/uart-irq/Cargo.lock", "scripts/probes/uart-irq/build.rs", "scripts/probes/uart-irq/main.rs",
+    "scripts/probes/freertos-task/Cargo.lock", "scripts/probes/freertos-task/build.rs",
+    "scripts/probes/freertos-task/main.rs", "scripts/probes/freertos-task/policy.c",
+    "scripts/probes/freertos-task/FreeRTOSConfig.h",
     "scripts/release_linux.py", "scripts/release_link.py", "scripts/release-linux.lock.json",
     "scripts/tests/test_linux_release.py",
     "scripts/arm_image.py", "scripts/python_cases.py", "scripts/tests/test_maintenance.py",
@@ -135,6 +141,10 @@ SCRIPTS = {
     "devices/scripts/hardware_review.py", "scripts/tests/test_hardware_review.py",
     "devices/scripts/product_spec.py", "scripts/tests/test_product_spec.py",
     "scripts/tests/test_fr8029dp_ble_acceptance.py", "scripts/tests/test_bench.py",
+}
+QEMU_PROBES = {
+    "scripts/probes/freertos-task/main.rs": "9b5693572a2bad506087c849b1797033a2b0b24d2cf8d0fa67929cf702144d35",
+    "scripts/probes/uart-irq/main.rs": "1e6e435ea3ddd452c07bc13f688d769216f9e87f5407d6323b8543df972d5f14",
 }
 REVIEWED_HANDBOOKS = {
     "docs/protocols/wattch/wattch-application-protocol-v0.5.4-command-handbook.pdf":
@@ -324,6 +334,10 @@ DEVICE_TOP_LEVEL = {
     "devices/runtimes/Cargo.toml", "devices/runtimes/Cargo.lock",
     "devices/runtimes/mh1902t-rt/Cargo.toml", "devices/runtimes/mh1902t-rt/src/lib.rs",
     "devices/runtimes/mh1902t-rt/sections.x", "devices/runtimes/mh1902t-rt/README.md",
+    "devices/runtimes/freertos-runtime/Cargo.toml", "devices/runtimes/freertos-runtime/README.md",
+    "devices/runtimes/freertos-runtime/src/lib.rs",
+    "devices/runtimes/mh1902t-uart-irq/Cargo.toml", "devices/runtimes/mh1902t-uart-irq/README.md",
+    "devices/runtimes/mh1902t-uart-irq/src/lib.rs",
     "devices/runtimes/freertos/Cargo.toml", "devices/runtimes/freertos/README.md",
     "devices/runtimes/freertos/src/lib.rs", "devices/runtimes/freertos/src/verify.rs",
     "devices/runtimes/freertos/moteframe_freertos.h", "devices/runtimes/freertos/verify.rs",
@@ -460,14 +474,16 @@ def validate_files(root):
                     errors.append("private/platform identifier: " + relative)
                 if re.search(r"include_(?:bytes|str)!", text):
                     errors.append("embedded resource: " + relative)
-                # Only this exact target binary may instantiate the startup assembly.
-                # Keep the host FFI exception separate and assembly-free.
+                # Only reviewed target binaries may instantiate the startup assembly.
+                # Standalone QEMU probes also use semihosting and the NVIC.
                 startup = (relative == "examples/external-mh1902t/src/standalone.rs"
                            and hashlib.sha256(path.read_bytes()).hexdigest()
                            == "5973acf897a26ab16574902348db6092a982b1dc7e2446e2c960f3e4362c3c09")
+                digest = QEMU_PROBES.get(relative)
+                probe = digest is not None and hashlib.sha256(path.read_bytes()).hexdigest() == digest
                 assembly = re.search(r"\b(?:global_|naked_)?asm\s*!", text)
                 unsafe = re.search(r"\bunsafe\s+(?:\{|impl\b|extern\b|fn\b)", text)
-                if (assembly and not startup) or (unsafe and relative != "scripts/probes/ffi.rs"):
+                if not probe and ((assembly and not startup) or (unsafe and relative != "scripts/probes/ffi.rs")):
                     errors.append("unsafe/platform code: " + relative)
     return errors
 

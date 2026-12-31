@@ -38,14 +38,14 @@ default = []
 offline-model = []
 sdk-reference = []
 sdk-replay = []
-freertos = ["dep:moteframe-firmware-build"]
+freertos = ["dep:moteframe-firmware-build", "dep:moteframe-runtime-freertos"]
 i2c = ["mh1902t-chip/i2c"]
 spi = ["mh1902t-chip/spi"]
 pwm = ["mh1902t-chip/pwm"]
 watchdog = ["mh1902t-chip/watchdog"]
 adc = ["mh1902t-chip/adc"]
-uart1 = ["mh1902t-chip/uart1"]
-uart2 = ["mh1902t-chip/uart2"]
+uart1 = ["mh1902t-chip/uart1", "dep:mh1902t-uart-irq", "mh1902t-uart-irq/uart1"]
+uart2 = ["mh1902t-chip/uart2", "dep:mh1902t-uart-irq", "mh1902t-uart-irq/uart2"]
 uart1-rx-hex = ["uart1"]
 uart1-rx-diag = ["uart1-rx-hex"]
 
@@ -54,6 +54,8 @@ moteframe-firmware-build = { path = "../../runtimes/freertos", version = "=0.1.0
 mh1902t-rt = { path = "../../runtimes/mh1902t-rt", version = "=0.1.0", default-features = false }
 
 [dependencies]
+mh1902t-uart-irq = { path = "../../runtimes/mh1902t-uart-irq", version = "=0.1.0", default-features = false, optional = true }
+moteframe-runtime-freertos = { path = "../../runtimes/freertos-runtime", version = "=0.1.0", optional = true, default-features = false }
 mh1902t-rt = { path = "../../runtimes/mh1902t-rt", version = "=0.1.0", default-features = false }
 moteframe-services = { path = "../../crates/moteframe-services", version = "=0.1.0", optional = true, default-features = false }
 mh1902t-chip = { path = "../../chips/megahunt/mh1902t", version = "=0.1.0" }

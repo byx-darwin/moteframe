@@ -8,6 +8,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import check
 
@@ -56,9 +57,96 @@ class ModelFaults(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return self.tmp / "target" / check.TARGET / "release" / name
 
+    def test_uart_irq_ownership(self):
+        # Constructing an endpoint requires an explicit single-owner contract.
+        self.change("src/uart1.rs", "unsafe { Port::new() }", "Port::new()")
+        self.build(False, "error[E0133]", "sdk-reference,uart1")
+        self.change("src/uart1.rs", "= Port::new();", "= unsafe { Port::new() };")
+
+        item = "type Endpoint = Port<Hardware, 64, 64>;"
+        unchecked = item + "\nconst _: mh1902t_uart_irq::Port<Hardware, 1, 1> = mh1902t_uart_irq::Port::new();"
+        self.change("src/uart2.rs", item, unchecked)
+        self.build(False, "error[E0133]", "sdk-reference,uart2")
+        self.change("src/uart2.rs", unchecked, item)
+
+        # A second start must leave the first route and its live IRQ intact.
+        first = "UART2_PORT.start(clock);"
+        self.change("src/uart2.rs", first, first + """
+    if !matches!(UART2_PORT.irq.start(&mut super::Bus, clock, 115_200),
+        Err(mh1902t_uart_irq::Error::Start {
+            cause: hw::uart::StartError::Running, retained: true
+        })) { super::fail(49) }
+""")
+        for rtos in (False, True):
+            raw = self.build(rtos, profile="sdk-replay,uart1,uart2").read_bytes()
+            check.run_replay(raw, 0, 94, uart_only=False)
+
+        # A route stays owned across a stream gap. Only a running port may
+        # report Running. The normal ledger must still match after each attempt.
+        self.change("src/serial.rs", "    pub(super) fn note(", """
+    fn retry(&self, expected: hw::uart::StartError) {
+        let Ok(clock) = hw::Clocks::read(&mut Bus) else { fail(49) };
+        if !matches!(self.irq.start(&mut Bus, clock, 115_200),
+            Err(IrqError::Start { cause, retained: true }) if cause == expected) {
+            fail(49)
+        }
+    }
+    pub(super) fn note(""")
+        for line, state in (("if !settling {", "RecoveryRequired"),
+                            ("self.quiet_start.store(super::ticks(), Relaxed);", "RecoveryRequired"),
+                            ("P::RECOVERIES.store(1, Relaxed);", "Running")):
+            self.change("src/serial.rs", line, line + f" self.retry(hw::uart::StartError::{state});")
+        for rtos in (False, True):
+            raw = self.build(rtos, profile="sdk-replay,uart2").read_bytes()
+            check.run_replay(raw, 0, 94, uart_only=False)
+
+        end = "            96 => {"
+        self.change("src/uart2_replay.rs", "            }\n" + end, """
+                if !matches!(PORT.irq.counters(), Ok(c) if c.overflows == 1 && c.rejected == 0) {
+                    fail(53)
+                }
+            }
+""" + end)
+        for rtos in (False, True):
+            raw = self.build(rtos, profile="sdk-replay,uart2").read_bytes()
+            check.run_replay(raw, 0, 95, uart_only=False)
+
+    def test_uart_irq_vectors(self):
+        original = self.runtime.read_text()
+        # The vectors are supplied by the binary, never implicitly replaced by the port.
+        self.change(self.runtime, ".word Uart1Irq", ".word Uart2Irq")
+        for rtos in (False, True):
+            wrong = self.build(rtos, profile="sdk-reference,uart1,uart2")
+            with self.assertRaisesRegex(SystemExit, "IRQ 6"):
+                check.check_image(wrong, rtos, reference=True, uart1=True, uart2=True)
+        self.runtime.write_text(original)
+        # Interrupt a claimed port before enable readback. Terminal shutdown
+        # masks IRQ29, marks incomplete retention and never borrows the UART
+        # again (IER remains 5). Compare all words, including the stop order.
+        hook = "(101, _) | (107, 2) => PORT.irq.disable(),"
+        trap = "(101, _) => fail(3), (107, 2) => PORT.irq.disable(),"
+        self.change("src/uart2_replay.rs", hook, trap)
+        words = (1, 0, 5, 0, 0xea8a_a5a5, 4, *([0] * 7), 0x8080, 0, 0, 0, 0, 29, 101)
+        with mock.patch.object(check, "uart2_line", return_value="".join(f"{n:08x}" for n in words)):
+            for rtos in (False, True):
+                raw = self.build(rtos, profile="sdk-replay,uart2").read_bytes()
+                check.run_replay(raw, 3, 101, uart_only=False)
+        self.change("src/uart2_replay.rs", trap, hook)
+
+        # Simulate a priority write that did not stick, even with ISER set.
+        source = self.tmp / "runtimes/mh1902t-uart-irq/src/lib.rs"
+        self.change(source, "priority.write_volatile(0xc0)", "priority.write_volatile(0x80)")
+        # Before the stream fault can fire, fail at startup like a bad ISER
+        # readback (case 101). Only the recorded selector differs.
+        ledger = check.uart2_line(101, 50, False)[:-8] + f"{94:08x}"
+        with mock.patch.object(check, "uart2_line", return_value=ledger):
+            for rtos in (False, True):
+                raw = self.build(rtos, profile="sdk-replay,uart2").read_bytes()
+                check.run_replay(raw, 50, 94, uart_only=False)
+
     def test_uart2_feature(self):
         for manifest, package, expected in (
-                (self.fw, "mh1902t-bringup", ["mh1902t-chip/uart2"]),
+                (self.fw, "mh1902t-bringup", ["mh1902t-chip/uart2", "dep:mh1902t-uart-irq", "mh1902t-uart-irq/uart2"]),
                 (self.tmp / "chips/megahunt/mh1902t", "mh1902t-chip", [])):
             raw = subprocess.check_output(
                 ["cargo", "metadata", "--no-deps", "--frozen", "--format-version", "1",
@@ -165,7 +253,7 @@ class ModelFaults(unittest.TestCase):
             ["cargo", "metadata", "--no-deps", "--frozen", "--format-version", "1",
              "--manifest-path", str(self.fw / "Cargo.toml")], env=self.env, text=True)
         features = json.loads(metadata)["packages"][0]["features"]
-        self.assertEqual(features.get("uart1"), ["mh1902t-chip/uart1"])
+        self.assertEqual(features.get("uart1"), ["mh1902t-chip/uart1", "dep:mh1902t-uart-irq", "mh1902t-uart-irq/uart1"])
         self.assertEqual(features.get("uart1-rx-hex"), ["uart1"])
         self.assertEqual(features.get("uart1-rx-diag"), ["uart1-rx-hex"])
         self.assertNotIn("uart1-rx-diag", features["default"])
@@ -563,6 +651,35 @@ class ModelFaults(unittest.TestCase):
         extra.write_text("/* unexpected */\n")
         self.build(True, "dirty FreeRTOS")
         extra.unlink()
+        self.build(True)
+
+    def test_static_task_contract(self):
+        config = self.fw / "freertos/FreeRTOSConfig.h"
+        adapter = config.with_name("heartbeat.c")
+        original, policy = config.read_text(), adapter.read_text()
+        kernel = Path(self.env["FREERTOS_KERNEL_DIR"]).resolve()
+        # The builder intentionally redacts Clang stderr. Independently require
+        # the named diagnostic on the synthetic policy, then the actual rejection.
+        def reject(reason):
+            result = subprocess.run(
+                [self.env.get("FREERTOS_CLANG", "clang"), "--no-default-config", "--target=thumbv7m-none-eabi",
+                 "-mcpu=cortex-m3", "-mthumb", "-ffreestanding", "-std=c11", "-fsyntax-only",
+                 "-I", kernel / "include", "-I", kernel / "portable/GCC/ARM_CM3", "-I", config.parent,
+                 "-I", self.tmp / "runtimes/freertos", "-isystem", config.parent / "freestanding", adapter],
+                capture_output=True, text=True, env=self.env, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(any("error:" in line and reason in line for line in result.stderr.splitlines()), reason)
+            self.build(True, "Clang failed building adapter.o")
+
+        self.change("freertos/FreeRTOSConfig.h", "TICK_TYPE_WIDTH_32_BITS", "TICK_TYPE_WIDTH_16_BITS")
+        reject("32-bit ticks required")
+        config.write_text(original + "\n#define INCLUDE_vTaskDelete 1\n")
+        reject("permanent static tasks required")
+        config.write_text(original)
+        for priority, depth, message in ((2, 256, "invalid task priority"), (1, 16, "invalid stack depth")):
+            adapter.write_text(policy + f"\nMOTEFRAME_STATIC_TASK(probe, heartbeat, NULL, {priority}, {depth})\n")
+            reject(message)
+        adapter.write_text(policy)
         self.build(True)
 
     def test_kernel_owner(self):

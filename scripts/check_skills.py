@@ -340,9 +340,19 @@ def verify_lock(root, expected):
 
 
 RESOURCES = (
+    "scripts/probes/migration-uart.json", "scripts/uart_probe.py",
+    "scripts/probes/uart-irq/Cargo.lock", "scripts/probes/uart-irq/build.rs", "scripts/probes/uart-irq/main.rs",
+    "scripts/probes/migration-tasks.json", "scripts/runtime_probe.py",
+    "scripts/probes/freertos-task/Cargo.lock", "scripts/probes/freertos-task/build.rs",
+    "scripts/probes/freertos-task/main.rs", "scripts/probes/freertos-task/policy.c",
+    "scripts/probes/freertos-task/FreeRTOSConfig.h",
     "scripts/release_linux.py", "scripts/release_link.py", "scripts/release-linux.lock.json",
     "scripts/tests/test_linux_release.py",
     ".github/workflows/check.yml", ".gitleaks.toml", "Makefile", "devices/crates/moteframe-services/src/resources.rs",
+    "devices/runtimes/freertos-runtime/Cargo.toml", "devices/runtimes/freertos-runtime/README.md",
+    "devices/runtimes/freertos-runtime/src/lib.rs",
+    "devices/runtimes/mh1902t-uart-irq/Cargo.toml", "devices/runtimes/mh1902t-uart-irq/README.md",
+    "devices/runtimes/mh1902t-uart-irq/src/lib.rs",
     "devices/runtimes/freertos/Cargo.toml", "devices/runtimes/freertos/README.md",
     "devices/runtimes/freertos/src/lib.rs", "devices/runtimes/freertos/src/verify.rs",
     "devices/runtimes/freertos/moteframe_freertos.h", "devices/runtimes/freertos/verify.rs",

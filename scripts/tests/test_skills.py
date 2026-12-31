@@ -30,8 +30,23 @@ class GuideTests(unittest.TestCase):
         base = "devices/runtimes/freertos/"
         names = ("Cargo.toml", "README.md", "src/lib.rs", "src/verify.rs", "verify.rs", "moteframe_freertos.h")
         self.assertEqual({path for path in check.RESOURCES if path.startswith(base)}, {base + n for n in names})
+        base = "devices/runtimes/freertos-runtime/"
+        self.assertEqual({path for path in check.RESOURCES if path.startswith(base)},
+                         {base + n for n in ("Cargo.toml", "README.md", "src/lib.rs")})
+        base = "scripts/probes/freertos-task/"
+        self.assertEqual({path for path in check.RESOURCES if path.startswith(base)},
+                         {base + n for n in ("Cargo.lock", "build.rs", "main.rs", "policy.c", "FreeRTOSConfig.h")})
+        self.assertIn("scripts/runtime_probe.py", check.RESOURCES)
+        self.assertIn("scripts/probes/migration-tasks.json", check.RESOURCES)
         for name in ("Cargo.toml", "Cargo.lock", "build.rs", "check.py", "check_faults.py"):
             self.assertIn("devices/firmware/mh1902t-bringup/" + name, check.RESOURCES)
+
+    def test_uart_irq_build_inputs_are_locked(self):
+        for base, names in (("devices/runtimes/mh1902t-uart-irq/", ("Cargo.toml", "README.md", "src/lib.rs")),
+                            ("scripts/probes/uart-irq/", ("Cargo.lock", "build.rs", "main.rs"))):
+            self.assertEqual({path for path in check.RESOURCES if path.startswith(base)}, {base+n for n in names})
+        self.assertIn("scripts/uart_probe.py", check.RESOURCES)
+        self.assertIn("scripts/probes/migration-uart.json", check.RESOURCES)
 
     def test_only_visible_guide_entries_count(self):
         entry = self.index.read_text().strip()

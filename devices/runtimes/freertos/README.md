@@ -4,6 +4,9 @@
 [参考入口](../../firmware/mh1902t-bringup/build.rs)继续选择模型、参考和离线回放配置。
 FR8026D、FR8029D 和 FR8029DP 仍通过各自入口和原 [CM33 校验器](verify.rs)构建。
 
+需要静态任务启动和通知时，最终固件另选[设备运行时](../freertos-runtime/README.md)。
+仅在唯一的 C 适配文件中定义 `MOTEFRAME_FREERTOS_RUNTIME`，再包含 `moteframe_freertos.h`。
+
 ## 接入
 
 将本包声明为可选的 `[build-dependencies]`，版本固定为 `=0.1.0`，关闭默认特性。

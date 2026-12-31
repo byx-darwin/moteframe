@@ -998,7 +998,7 @@ def resolved(record, manifest, framework=ROOT):
         name = pkg["name"]
         if key == root:
             continue
-        if name == "mh1902t-rt" and name not in providers:
+        if name in ("mh1902t-rt", "moteframe-runtime-freertos", "mh1902t-uart-irq") and name not in providers:
             raise ValueError("selected runtime unavailable in the reviewed framework")
         if name not in providers:
             continue

@@ -19,7 +19,8 @@ type Endpoint = Port<Hardware, 256, 0>;
 type Endpoint = Port<Hardware, 64, 64>;
 
 #[unsafe(no_mangle)]
-pub(super) static UART1_PORT: Endpoint = Port::new();
+// SAFETY: this is the sole static owner for its assigned vector and chip mapping.
+pub(super) static UART1_PORT: Endpoint = unsafe { Port::new() };
 #[unsafe(no_mangle)]
 static UART1_OWNED: AtomicU32 = AtomicU32::new(0);
 #[unsafe(no_mangle)]
@@ -60,7 +61,7 @@ pub(super) fn start(clock: hw::Clocks) {
 
 #[cfg(feature = "uart1-rx-hex")]
 pub(super) fn start(clock: hw::Clocks) {
-    UART1_PORT.disable();
+    UART1_PORT.irq.disable();
     // PinPlan reserved both pads. Park TX before enabling the UART clock
     // and retain this input even if the receiver fails to start.
     if hw::gpio_input(&mut Bus, hw::Port::D, 5, false).is_err() {
@@ -69,28 +70,20 @@ pub(super) fn start(clock: hw::Clocks) {
         #[cfg(not(feature = "uart1-rx-diag"))]
         fail(44)
     }
+    use mh1902t_uart_irq::Error as IrqError;
+    let started = UART1_PORT.open(|| UART1_PORT.irq.start_rx_only(&mut Bus, clock, 115_200));
     #[cfg(not(feature = "uart1-rx-diag"))]
-    let started = UART1_PORT.open(|p| p.start_rx_only(&mut Bus, clock, 115_200));
-    #[cfg(feature = "uart1-rx-diag")]
-    let started = UART1_PORT.open(|p| p.start_rx_only_detailed(&mut Bus, clock, 115_200));
-    #[cfg(not(feature = "uart1-rx-diag"))]
-    {
-        if started != Some(Ok(())) {
-            fail(44)
-        }
-        if !UART1_PORT.try_enable() {
-            fail(45)
-        }
+    match started {
+        Ok(()) => {}
+        Err(IrqError::Nvic) => fail(45),
+        Err(_) => fail(44),
     }
     #[cfg(feature = "uart1-rx-diag")]
     match started {
-        Some(Ok(())) => {
-            if !UART1_PORT.try_enable() {
-                stop_start(*b"IRQ6");
-            }
-        }
-        Some(Err(error)) => stop_start(super::serial::reason(error)),
-        None => stop_start(*b"LOCK"),
+        Ok(()) => {}
+        Err(IrqError::Nvic) => stop_start(*b"IRQ6"),
+        Err(IrqError::Start { cause, .. }) => stop_start(super::serial::reason(cause)),
+        Err(_) => stop_start(*b"LOCK"),
     }
 }
 
@@ -102,7 +95,7 @@ pub(super) static UART1_MONITOR_STOP: AtomicU32 = AtomicU32::new(0);
 // one-byte runtime stop codes. Never resume or service a rejected receiver.
 #[cfg(feature = "uart1-rx-diag")]
 pub(super) fn stop_start(reason: [u8; 4]) {
-    UART1_PORT.disable();
+    UART1_PORT.irq.disable();
     UART1_PORT.shutdown();
     UART1_MONITOR_STOP.store(u32::from_le_bytes(reason), Relaxed);
 }
@@ -175,7 +168,7 @@ impl RxHex {
             Err(code) => {
                 // No further rearm. Keep the faulted route exclusively held
                 // and the separate heartbeat alive for the operator.
-                UART1_PORT.disable();
+                UART1_PORT.irq.disable();
                 UART1_MONITOR_STOP.store(code, Relaxed);
                 self.column = 0;
                 Self::print(b"\r\n!STOP\r\n");

@@ -82,6 +82,12 @@ class BoundaryTests(unittest.TestCase):
             "examples/external-mh1902t/Cargo.toml", "examples/external-mh1902t/Cargo.lock",
             "examples/external-mh1902t/src/standalone.rs", "examples/external-mh1902t/build.rs",
             "scripts/probes/migration-runtime.json", "scripts/probes/migration-build.json",
+            "scripts/probes/migration-tasks.json", "scripts/runtime_probe.py",
+            "scripts/probes/migration-uart.json", "scripts/uart_probe.py",
+            "scripts/probes/uart-irq/Cargo.lock", "scripts/probes/uart-irq/build.rs", "scripts/probes/uart-irq/main.rs",
+            "scripts/probes/freertos-task/Cargo.lock", "scripts/probes/freertos-task/build.rs",
+            "scripts/probes/freertos-task/main.rs", "scripts/probes/freertos-task/policy.c",
+            "scripts/probes/freertos-task/FreeRTOSConfig.h",
             "examples/external-mh1902t/src/lib.rs", "examples/external-mh1902t/README.md",
             "scripts/migration_baseline.py", "scripts/probes/migration-baseline.json", "scripts/tests/test_migration.py",
             "examples/external-services/Cargo.toml", "examples/external-services/Cargo.lock",
@@ -118,7 +124,9 @@ class BoundaryTests(unittest.TestCase):
             "docs/standards/history.local.md", "docs/standards/verification.raw.md",
             "docs/standards/private.md", "scripts/probes/sdk-private.json",
             "examples/external-mh1902t/src/local.rs", "examples/external-mh1902t/build.local.rs",
-            "scripts/probes/migration.hex",
+            "scripts/probes/migration.hex", "scripts/probes/freertos-task/tasks.c",
+            "scripts/probes/freertos-task/local.rs", "scripts/probes/freertos-task/firmware.elf",
+            "scripts/probes/uart-irq/Cargo.toml", "scripts/probes/uart-irq/local.rs", "scripts/probes/uart-irq/image.elf",
             "examples/external-services/src/local.rs", "scripts/other_review.py",
             "scripts/probes/ffi-copy.rs", "scripts/probes/ffi.h", "scripts/probes/sdk-private.c",
             "embedded-skills.local.json", "scripts/probes/private-policy.json", "scripts/private_sdk.h",
@@ -290,10 +298,14 @@ class BoundaryTests(unittest.TestCase):
         files = ["Cargo.toml", "Cargo.lock", "mh1902t-rt/Cargo.toml", "mh1902t-rt/src/lib.rs",
                  "mh1902t-rt/sections.x", "mh1902t-rt/README.md", "freertos/Cargo.toml",
                  "freertos/src/lib.rs", "freertos/src/verify.rs", "freertos/README.md",
-                 "freertos/verify.rs", "freertos/moteframe_freertos.h"]
+                 "freertos/verify.rs", "freertos/moteframe_freertos.h",
+                 "freertos-runtime/Cargo.toml", "freertos-runtime/README.md", "freertos-runtime/src/lib.rs",
+                 "mh1902t-uart-irq/Cargo.toml", "mh1902t-uart-irq/README.md", "mh1902t-uart-irq/src/lib.rs"]
         self.assertEqual(BOUNDARY.validate_tracked([base + path for path in files]), [])
         for path in ("target/probe.elf", "mh1902t-rt/build.rs", "mh1902t-rt/src/extra.rs",
                      "mh1902t-rt/real.ld", "other-runtime/Cargo.toml", "mh1902t-rt/target/a.bin",
+                     "freertos-runtime/build.rs", "freertos-runtime/src/private.rs", "freertos-runtime/kernel/tasks.c",
+                     "mh1902t-uart-irq/build.rs", "mh1902t-uart-irq/src/private.rs", "mh1902t-uart-irq/Cargo.lock",
                      "freertos/build.rs", "freertos/Cargo.lock", "freertos/src/private.rs",
                      "freertos/kernel/tasks.c", "freertos/FreeRTOSConfig.h", "freertos/target/lib.a"):
             self.assertTrue(BOUNDARY.validate_tracked([base + path]), path)
@@ -452,6 +464,28 @@ class BoundaryTests(unittest.TestCase):
         library = "examples/external-mh1902t/src/lib.rs"
         self.write(library, code)
         self.assertEqual(BOUNDARY.validate_files(self.root), ["unsafe/platform code: " + library])
+
+    def test_task_probe_limits_unsafe_and_assembly_to_reviewed_source(self):
+        path = "scripts/probes/freertos-task/main.rs"
+        code = (SCRIPT.parents[1] / path).read_text()
+        self.write(path, code)
+        self.assertEqual(BOUNDARY.validate_files(self.root), [])
+        for changed in ('global_asm!("nop");', 'unsafe extern "C" { fn other(); }'):
+            self.write(path, code + "\n" + changed)
+            self.assertEqual(BOUNDARY.validate_files(self.root), ["unsafe/platform code: " + path])
+
+    def test_uart_probe_unsafe_does_not_extend_to_build_script_or_edits(self):
+        path = "scripts/probes/uart-irq/main.rs"
+        code = (SCRIPT.parents[1] / path).read_text()
+        self.write(path, code)
+        self.assertEqual(BOUNDARY.validate_files(self.root), [])
+        for changed in ('global_asm!("nop");', 'unsafe extern "C" { fn other(); }'):
+            self.write(path, code + "\n" + changed)
+            self.assertEqual(BOUNDARY.validate_files(self.root), ["unsafe/platform code: " + path])
+        self.write(path, code)
+        build = "scripts/probes/uart-irq/build.rs"
+        self.write(build, code)
+        self.assertEqual(BOUNDARY.validate_files(self.root), ["unsafe/platform code: " + build])
 
     def test_host_probe_exception_excludes_assembly(self):
         path = "scripts/probes/ffi.rs"

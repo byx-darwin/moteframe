@@ -68,7 +68,11 @@ MoteFrame 通过通用接口与芯片和板级实现衔接。通用库的固定 
 [独立消费者](examples/external-mh1902t/README.md)在四种 UART 组合下分别构建芯片库和裸机 ELF。
 `make migration-baseline` 保留阶段 0 清单，逐项复核 18 组 MH1902T 和 9 组 FR 参考构建及 10 项预期拒绝。
 [主机构建包](devices/runtimes/freertos/README.md)为 MH1902T 统一校验并编译 ARM_CM3 内核。
-裸机不引入该包。FR 系列保留原构建入口和 CM33 端口。
+[设备运行时](devices/runtimes/freertos-runtime/README.md)提供静态任务、延时、调度和中断通知。
+裸机不引入这两个包。FR 系列保留原构建入口和 CM33 端口。
+[UART 中断层](devices/runtimes/mh1902t-uart-irq/README.md)按路启用，统一静态队列访问、NVIC 和故障隔离。
+最终固件提供中断入口并决定恢复策略。运行 `python3 -B -m scripts.uart_probe`，可离线核对
+裸机和 FreeRTOS 各三组独立消费者的收发及故障隔离。
 
 框架维护通用接口和可复用实现，不预先为每种芯片补齐板级代码。具体适配放在使用
 MoteFrame 的设备工程中；有明确平台需求时，再补充该平台的编译与验证覆盖。

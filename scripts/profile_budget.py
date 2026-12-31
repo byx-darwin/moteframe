@@ -47,7 +47,8 @@ def providers(tree):
             raise ValueError("host build helper in the normal target graph")
         if name in {"ble-controller", "fr802x-common", "ble-host-trouble", "trouble-host",
                     "fr8029dp-chip", "fr8029d-chip", "mh1902t-chip", "mh1902t-rt", "moteframe-ota",
-                    "moteframe-services", "moteframe-i2c", "p256"} and ids.setdefault(name, identity) != identity:
+                    "moteframe-runtime-freertos", "mh1902t-uart-irq", "moteframe-services", "moteframe-i2c",
+                    "p256"} and ids.setdefault(name, identity) != identity:
             raise ValueError(f"multiple providers for {name}")
         result.setdefault(name, set()).update(filter(None, flags.split(",")))
     return result
@@ -349,13 +350,18 @@ def radio(group, folder):
     return rows
 
 
-def peripheral_graph(active, ports):
+def peripheral_graph(active, ports, rtos):
+    require(active, "mh1902t-bringup", "freertos", rtos)
+    if ("moteframe-runtime-freertos" in active) != rtos:
+        raise ValueError("unexpected MH1902T task runtime provider")
     spec = {"board": {"provides": ["routes"], "pins": ["PA0", "PA1", "PC0", "PC1", "PC2", "PC3", "PC4"]}}
     for name in PORTS:
         spec[name] = {"requires": ["board"], "after": ["board"], "needs": ["routes"], "pins": ROUTES[name]}
         for package in ("mh1902t-bringup", "mh1902t-chip"):
             require(active, package, name, name in ports)
     # Keep the published M4 profiles comparable. Interrupt UARTs have a separate matrix.
+    if "mh1902t-uart-irq" in active:
+        raise ValueError("unexpected UART IRQ provider in M4 peripheral graph")
     for package in ("mh1902t-bringup", "mh1902t-chip"):
         require(active, package, "uart1", False)
         require(active, package, "uart2", False)
@@ -405,7 +411,7 @@ def peripherals(work):
             ports = PORTS if key == "all" else () if key == "off" else (key,)
             flags = ["sdk-reference", *ports] + (["freertos"] if rtos else [])
             active = graph("mh1902t", flags, target)
-            peripheral_graph(active, ports)
+            peripheral_graph(active, ports, rtos)
             ir = work / f"{runtime}-{key}.ll"
             subprocess.run(["cargo", "rustc", "--frozen", "--manifest-path", str(manifest), "--bin", binary,
                             "--release", "--target", target, "--target-dir", work, "--features", ",".join(flags),

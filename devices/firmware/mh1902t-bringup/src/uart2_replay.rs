@@ -181,7 +181,7 @@ fn request(id: u32) {
 
 pub(in super::super) fn on_enable() {
     match (fault(), RESETS.load(Relaxed)) {
-        (101, _) | (107, 2) => PORT.disable(),
+        (101, _) | (107, 2) => PORT.irq.disable(),
         (102, 1) => {
             ERROR.store(8, Relaxed);
             request(6);
@@ -205,7 +205,7 @@ fn pend(id: u32) {
 }
 
 fn submit(bytes: &[u8]) {
-    if PORT.with_port(|p| p.enqueue(&mut Bus, bytes)) != Some(Ok(())) {
+    if PORT.irq.enqueue(&mut Bus, bytes).is_err() {
         fail(53)
     }
 }
@@ -232,10 +232,11 @@ pub(super) fn before_wait() {
                 submit(&[0xab, 0xcd]);
                 SPACE.store(1, Relaxed);
                 pend(2);
-                if PORT.with_port(|p| p.expire_tx(&mut Bus)) != Some(Err(Error::TxTimeout)) {
+                if PORT.irq.expire_tx(&mut Bus)
+                    != Err(mh1902t_uart_irq::Error::Driver(Error::TxTimeout))
+                {
                     fail(53)
                 }
-                PORT.disable();
                 PORT.note(Error::TxTimeout);
             }
             _ => {
@@ -254,11 +255,11 @@ pub(super) fn before_wait() {
         pend(1);
         submit(&[0x81, 0xfe]);
         super::interleave(&SPACE, &RX, pend);
-        if PORT.with_port(|p| p.tx_idle(&mut Bus)) != Some(Ok(false)) {
+        if PORT.irq.tx_idle(&mut Bus) != Ok(false) {
             fail(53)
         }
         BUSY.store(0, Relaxed);
-        if PORT.with_port(|p| p.tx_idle(&mut Bus)) != Some(Ok(true)) {
+        if PORT.irq.tx_idle(&mut Bus) != Ok(true) {
             fail(53)
         }
     }

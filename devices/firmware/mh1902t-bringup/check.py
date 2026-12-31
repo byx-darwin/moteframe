@@ -174,6 +174,10 @@ def build(profile, freertos, options=()):
     if "i2c" in options:
         expected.append("moteframe-i2c")
     expected.append("mh1902t-rt")
+    if "uart1" in options or "uart2" in options:
+        expected.extend(["mh1902t-uart-irq", "mh1902t-chip"])
+    if freertos:
+        expected.append("moteframe-runtime-freertos")
     if any(feature in options for feature in SERVICES):
         expected.append("moteframe-services")
     require([line.split()[0] for line in tree.splitlines()] == expected, "Unexpected target dependency graph")

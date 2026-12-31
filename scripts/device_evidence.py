@@ -286,6 +286,7 @@ FAULTS = (
     "__main__.ModelFaults.test_shadow_headers",
     "__main__.ModelFaults.test_skipped_bss",
     "__main__.ModelFaults.test_slow_clock",
+    "__main__.ModelFaults.test_static_task_contract",
     "__main__.ModelFaults.test_task_stack",
     "__main__.ModelFaults.test_uart1_faults",
     "__main__.ModelFaults.test_uart1_feature",
@@ -296,6 +297,8 @@ FAULTS = (
     "__main__.ModelFaults.test_uart2_faults",
     "__main__.ModelFaults.test_uart2_feature",
     "__main__.ModelFaults.test_uart2_vector",
+    "__main__.ModelFaults.test_uart_irq_ownership",
+    "__main__.ModelFaults.test_uart_irq_vectors",
     "__main__.ModelFaults.test_wrong_timer_vector",
 )
 
@@ -383,6 +386,41 @@ def python_suite(output, cases):
         raise ValueError("incomplete or skipped Python tests")
 
 
+def task_probe(output):
+    """Require the standalone task model's image and the complete IRQ/timeout replay."""
+    image, replay = output.splitlines()
+    match = re.fullmatch(r"freertos-task: load=([1-9][0-9]{0,4}) B static=([1-9][0-9]{0,4}) B "
+                         r"MSP=2048 B task stacks=2048 B sha256=[0-9a-f]{64}", image)
+    # At minimum, 49 vectors, code and a cookie. The two stacks and TCBs,
+    # cookie, task argument and IRQ ledger are all inside static RAM.
+    if (not match or not 204 <= int(match[1]) <= 65536
+            or not 2048 + 2*76 + 3*4 <= int(match[2]) <= 65536 - 2048
+            or replay != "PASS freertos-task rollover delay timeout IRQ6 rejected notified"):
+        raise ValueError("missing or conflicting standalone FreeRTOS task evidence")
+
+
+def uart_probe(output):
+    """Require one distinct ELF and a complete replay for each independent UART consumer."""
+    lines = output.splitlines()
+    profiles = ("uart1", "uart2", "dual")
+    if len(lines) != 2 * 2 * len(profiles):
+        raise ValueError("incomplete or conflicting UART IRQ evidence")
+    digests = set()
+    for runtime, stacks in (("bare", 0), ("freertos", 2048)):
+        for profile in profiles:
+            name = f"uart-irq {runtime} {profile}"
+            image, replay = lines[:2]
+            del lines[:2]
+            match = re.fullmatch(rf"{name}: load=([1-9][0-9]{{0,4}}) B static=([1-9][0-9]{{0,4}}) B "
+                                 rf"MSP=2048 B task stacks={stacks} B sha256=([0-9a-f]{{64}})", image)
+            # Both 8-byte queues per port and (on FreeRTOS) the two TCBs and stacks live in static RAM.
+            minimum = (32 if profile == "dual" else 16) + (stacks + 2*76 if stacks else 0)
+            if (not match or not 204 <= int(match[1]) <= 65536 or not minimum <= int(match[2]) <= 65536 - 2048
+                    or match[3] in digests or replay != f"PASS {name} rx tx masks fault isolated"):
+                raise ValueError("missing or conflicting standalone UART IRQ evidence for " + name)
+            digests.add(match[3])
+
+
 def qemu(output):
     # check.py captures the child processes. Any other diagnostics (including
     # wrapper failures without a FAIL prefix) conflict with a successful run.
@@ -430,7 +468,7 @@ CHECKS = {
                 (rust, BOOT + RUNNER + RUNNER_SIGNED + TRACE),
                 (rust, BOOT + AB + AB_SIGNED, SIGNED_IMAGES), (rust, BOOT + RADIO), None, None, None),
     "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + OPTIONS + UART1 + UART2), None, None, None, None,
-                (qemu,), (python_suite, FAULTS)),
+                None, None, None, None, None, (task_probe,), (uart_probe,), (qemu,), (python_suite, FAULTS)),
     "recovery": ((flash,), (python_suite, RECOVERY)),
 }
 

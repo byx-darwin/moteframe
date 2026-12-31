@@ -1,3 +1,4 @@
+#define MOTEFRAME_FREERTOS_RUNTIME 1
 #include "moteframe_freertos.h"
 
 static StackType_t idle_stack[configMINIMAL_STACK_SIZE] __attribute__((aligned(portBYTE_ALIGNMENT)));

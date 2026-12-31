@@ -176,8 +176,8 @@ fn enabled() -> u32 {
 
 pub(in super::super) fn on_enable() {
     match fault() {
-        54 | 80 => uart1::UART1_PORT.disable(),
-        81 if RESETS.load(Relaxed) == 2 => uart1::UART1_PORT.disable(),
+        54 | 80 => uart1::UART1_PORT.irq.disable(),
+        81 if RESETS.load(Relaxed) == 2 => uart1::UART1_PORT.irq.disable(),
         55 if RESETS.load(Relaxed) == 1 => {
             // Interrupt pending between enabling IRQ6 and reading back ISER.
             ERRORS.store(8, Relaxed);
@@ -214,7 +214,7 @@ fn pend(id: u32) {
 }
 
 fn submit(data: &[u8]) {
-    if uart1::UART1_PORT.with_port(|p| p.enqueue(&mut Bus, data)) != Some(Ok(())) {
+    if uart1::UART1_PORT.irq.enqueue(&mut Bus, data).is_err() {
         fail(48)
     }
 }
@@ -264,11 +264,10 @@ pub(super) fn before_wait() {
                 submit(&[0xaa, 0xbb]);
                 SPACE.store(1, Relaxed);
                 pend(2);
-                let result = uart1::UART1_PORT.with_port(|p| p.expire_tx(&mut Bus));
-                if result != Some(Err(Error::TxTimeout)) {
+                let result = uart1::UART1_PORT.irq.expire_tx(&mut Bus);
+                if result != Err(mh1902t_uart_irq::Error::Driver(Error::TxTimeout)) {
                     fail(48)
                 }
-                uart1::UART1_PORT.disable();
                 uart1::UART1_PORT.note(Error::TxTimeout);
             }
             _ => {
@@ -285,11 +284,11 @@ pub(super) fn before_wait() {
         pend(1);
         submit(&[0x11, 0x22]);
         super::interleave(&SPACE, &RX, pend);
-        if uart1::UART1_PORT.with_port(|p| p.tx_idle(&mut Bus)) != Some(Ok(false)) {
+        if uart1::UART1_PORT.irq.tx_idle(&mut Bus) != Ok(false) {
             fail(48)
         }
         BUSY.store(0, Relaxed);
-        if uart1::UART1_PORT.with_port(|p| p.tx_idle(&mut Bus)) != Some(Ok(true)) {
+        if uart1::UART1_PORT.irq.tx_idle(&mut Bus) != Ok(true) {
             fail(48)
         }
     }

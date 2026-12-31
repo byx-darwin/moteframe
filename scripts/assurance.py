@@ -20,7 +20,11 @@ LIMITS = "Offline checks only. Hardware and production SDK qualification require
 RANK = {"crates": 0, "chips": 1, "boards": 2}
 RUNTIMES = ROOT / "devices/runtimes"
 BUILD_HELPER = "moteframe-firmware-build"
-RUNTIME_LIBS = {"mh1902t-rt": RUNTIMES / "mh1902t-rt", BUILD_HELPER: RUNTIMES / "freertos"}
+TASK_RUNTIME = "moteframe-runtime-freertos"
+UART_RUNTIME = "mh1902t-uart-irq"
+UARTS = ("uart1", "uart2")
+RUNTIME_LIBS = {"mh1902t-rt": RUNTIMES / "mh1902t-rt", BUILD_HELPER: RUNTIMES / "freertos",
+                TASK_RUNTIME: RUNTIMES / "freertos-runtime", UART_RUNTIME: RUNTIMES / UART_RUNTIME}
 MH_FIRMWARE = ROOT / "devices/firmware/mh1902t-bringup"
 
 
@@ -43,7 +47,7 @@ def membership(actual):
 
 def runtime(value):
     key = re.sub(r"[-_.+]", "", value.lower())
-    return "freertos" in key or "mh1902trt" in key or "moteframefirmwarebuild" in key
+    return any(name in key for name in ("freertos", "mh1902trt", "moteframefirmwarebuild", "mh1902tuartirq"))
 
 
 def target_tree(text, expected=None):
@@ -105,15 +109,32 @@ def root_features(root, selection):
     return expected
 
 
-def mh_build_tree(text, rtos):
-    """Compare just the final bin's host build edges for the two reference selections."""
-    flags = "default," + ("freertos," if rtos else "") + "sdk-reference"
-    expected = [f"0mh1902t-bringup v0.1.0 ({MH_FIRMWARE})|{flags}",
-                f"1mh1902t-rt v0.1.0 ({RUNTIME_LIBS['mh1902t-rt']})|"]
-    if rtos:
-        expected.append(f"1{BUILD_HELPER} v0.1.0 ({RUNTIME_LIBS[BUILD_HELPER]})|")
+def uart_tree(text, ports):
+    """Resolve the IRQ provider on its own so firmware feature unification cannot mask a missing edge."""
+    flags = ",".join(ports)
+    expected = [f"0{UART_RUNTIME} v0.1.0 ({RUNTIME_LIBS[UART_RUNTIME]})|{flags}"]
+    if ports:
+        expected.append(f"1mh1902t-chip v0.1.0 ({ROOT}/devices/{MEMBERS['mh1902t-chip']})|{flags}")
     if text.splitlines() != expected:
-        raise ValueError("unexpected MH1902T build dependencies")
+        raise ValueError("unexpected standalone UART IRQ dependencies")
+
+
+def mh_tree(text, rtos, kind, ports=()):
+    """Keep host and target edges separate, including both paths to the same chip."""
+    flags = "default," + ("freertos," if rtos else "") + "sdk-reference"
+    suffix = "," + ",".join(ports) if ports else ""
+    expected = [f"0mh1902t-bringup v0.1.0 ({MH_FIRMWARE})|{flags}{suffix}"]
+    chip = f"mh1902t-chip v0.1.0 ({ROOT}/devices/{MEMBERS['mh1902t-chip']})|default{suffix}"
+    if kind == "normal":
+        expected.append("1" + chip)
+    expected.append(f"1mh1902t-rt v0.1.0 ({RUNTIME_LIBS['mh1902t-rt']})|")
+    if kind == "normal" and ports:
+        expected.extend([f"1{UART_RUNTIME} v0.1.0 ({RUNTIME_LIBS[UART_RUNTIME]})|{','.join(ports)}", "2" + chip])
+    if rtos:
+        provider = {"normal": TASK_RUNTIME, "build": BUILD_HELPER}[kind]
+        expected.append(f"1{provider} v0.1.0 ({RUNTIME_LIBS[provider]})|")
+    if text.splitlines() != expected:
+        raise ValueError(f"unexpected MH1902T {kind} dependencies")
 
 
 def resolved_trees():
@@ -122,18 +143,24 @@ def resolved_trees():
     helper = cargo("tree", "-p", BUILD_HELPER, *runtime_args, *output)
     if helper.splitlines() != [f"0{BUILD_HELPER} v0.1.0 ({RUNTIME_LIBS[BUILD_HELPER]})|"]:
         raise ValueError("unexpected host build helper graph")
-    for rtos in (False, True):
-        flags = "sdk-reference" + (",freertos" if rtos else "")
-        mh_build_tree(cargo("tree", "--manifest-path", str(MH_FIRMWARE / "Cargo.toml"), "-e", "build",
-                            "--target", "thumbv7m-none-eabi", "--features", flags, *output), rtos)
+    target_args = ("--target", "thumbv7m-none-eabi", "--no-dedupe", *output)
+    for ports in ((), ("uart1",), ("uart2",), UARTS):
+        selected = ("--features", ",".join(ports)) if ports else ()
+        uart_tree(cargo("tree", "-p", UART_RUNTIME, *runtime_args, *target_args, *selected), ports)
+        for rtos in (False, True):
+            flags = ",".join(("sdk-reference", *ports)) + (",freertos" if rtos else "")
+            for kind in ("normal", "build"):
+                mh_tree(cargo("tree", "--manifest-path", str(MH_FIRMWARE / "Cargo.toml"), "-e", kind,
+                              "--features", flags, *target_args), rtos, kind, ports)
     for target in ("thumbv8m.main-none-eabi", "thumbv7m-none-eabi"):
         args = ("tree", "--workspace", "--target", target, *output)
         for selection in ((), ("--no-default-features",), ("--all-features",)):
             target_tree(cargo(*args, "--manifest-path", "devices/Cargo.toml", "-e", "normal,build", *selection),
                         device_features(selection))
-            template = cargo("tree", "-p", "mh1902t-rt", *args[2:], *runtime_args, *selection)
-            if template.splitlines() != [f"0mh1902t-rt v0.1.0 ({ROOT}/devices/runtimes/mh1902t-rt)|"]:
-                raise ValueError("unexpected startup template graph")
+            for name in ("mh1902t-rt", TASK_RUNTIME):
+                library = cargo("tree", "-p", name, *args[2:], *runtime_args, *selection)
+                if library.splitlines() != [f"0{name} v0.1.0 ({RUNTIME_LIBS[name]})|"]:
+                    raise ValueError("unexpected target graph for " + name)
         for selection in ((), ("--no-default-features",)):
             for root, path in MEMBERS.items():
                 if path.startswith(("boards/", "chips/")):
@@ -218,42 +245,64 @@ def runtime_consumers(metadata):
     return [packages[key] for key in metadata["workspace_members"]]
 
 
+def runtime_dependency(dep, directory, optional):
+    """Check the source, version and flags on a direct runtime edge."""
+    return (dep.get("path") and Path(dep["path"]).resolve() == directory and dep.get("source") is None
+            and dep["req"] == "=0.1.0" and not dep["uses_default_features"] and not dep["features"]
+            and dep["rename"] is None and dep["target"] is None and dep["optional"] == optional)
+
+
 def runtime_contracts(packages, consumers):
-    """Keep startup and host-only C compilation in their respective final consumers."""
+    """Check every runtime provider and its direct, explicitly selected firmware edges."""
     if len(packages) != len(RUNTIME_LIBS) or {p["name"] for p in packages} != RUNTIME_LIBS.keys():
         raise ValueError("review runtime workspace membership")
     for package in packages:
         directory = RUNTIME_LIBS[package["name"]]
+        features = {}
+        deps = package["dependencies"]
+        if package["name"] == UART_RUNTIME:
+            features = {port: ["dep:mh1902t-chip", "mh1902t-chip/" + port] for port in UARTS}
+            if (len(deps) != 1 or deps[0]["name"] != "mh1902t-chip" or deps[0]["kind"] is not None
+                    or not runtime_dependency(deps[0], ROOT / "devices" / MEMBERS["mh1902t-chip"], True)):
+                raise ValueError("expected only an optional chip dependency for the UART IRQ provider")
+        elif deps:
+            raise ValueError("unexpected dependency for " + package["name"])
         if (package["version"] != "0.1.0" or Path(package["manifest_path"]).resolve() != directory / "Cargo.toml"
-                or package["dependencies"] or package["features"]
+                or package["features"] != features
                 or [t["kind"] for t in package["targets"]] != [["lib"]]
                 or Path(package["targets"][0]["src_path"]).resolve() != directory / "src/lib.rs"):
             raise ValueError("expected a standalone library for " + package["name"])
     owners = {"mh1902t-bringup": MH_FIRMWARE, "external-mh1902t": ROOT / "examples/external-mh1902t"}
     expected = {(owner, "mh1902t-rt", kind) for owner in owners for kind in (None, "build")}
     expected.add(("mh1902t-bringup", BUILD_HELPER, "build"))
+    expected.add(("mh1902t-bringup", TASK_RUNTIME, None))
+    expected.add(("mh1902t-bringup", UART_RUNTIME, None))
+    selections = {
+        "freertos": ["dep:" + BUILD_HELPER, "dep:" + TASK_RUNTIME],
+        **{port: ["mh1902t-chip/" + port, "dep:" + UART_RUNTIME, UART_RUNTIME + "/" + port] for port in UARTS},
+        "uart1-rx-hex": ["uart1"], "uart1-rx-diag": ["uart1-rx-hex"],
+    }
     for fw in consumers:
         owner = fw["name"]
+        if owner == "mh1902t-bringup":
+            features = fw["features"]
+            if (any(features.get(key) != flags for key, flags in selections.items())
+                    or any(runtime(flag) or flag in selections or flag.startswith("mh1902t-chip/uart")
+                           for key, flags in features.items() if key not in selections for flag in flags)):
+                raise ValueError("unexpected MH1902T runtime selection")
         for dep in fw["dependencies"]:
             name = dep["name"]
             path = Path(dep["path"]).resolve() if dep.get("path") else None
             if not (runtime(name) or runtime(dep.get("rename") or "") or path and path.is_relative_to(RUNTIMES)):
                 continue
             edge = (owner, name, dep["kind"])
-            optional = name == BUILD_HELPER or owner == "external-mh1902t"
+            optional = name in (BUILD_HELPER, TASK_RUNTIME, UART_RUNTIME) or owner == "external-mh1902t"
             if (edge not in expected or Path(fw["manifest_path"]).resolve() != owners[owner] / "Cargo.toml"
-                    or path != RUNTIME_LIBS[name] or dep.get("source") is not None
-                    or dep["req"] != "=0.1.0" or dep["uses_default_features"] or dep["features"]
-                    or dep["rename"] is not None or dep["target"] is not None or dep["optional"] != optional):
+                    or not runtime_dependency(dep, RUNTIME_LIBS[name], optional)):
                 raise ValueError("unexpected runtime edge from " + owner)
             expected.remove(edge)
-            if name == BUILD_HELPER:
-                features = fw["features"]
-                if (features.get("freertos") != ["dep:" + BUILD_HELPER]
-                        or any(runtime(flag) for key, flags in features.items() if key != "freertos" for flag in flags)):
-                    raise ValueError("host build helper must be selected only by freertos")
     if expected:
-        raise ValueError("missing startup or host build dependency")
+        raise ValueError("missing runtime or host build dependency")
 
 
 def cargo(*args):
@@ -365,6 +414,13 @@ DEVICE_GROUPS = {
         "cargo clippy --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --all-features --target thumbv7m-none-eabi -- -D warnings",
         "cargo clippy --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --all-targets -- -D warnings",
         "cargo clippy --manifest-path devices/Cargo.toml --frozen -p mh1902t-chip --target thumbv7m-none-eabi -- -D warnings",
+        "cargo clippy --manifest-path devices/runtimes/Cargo.toml --frozen -p moteframe-runtime-freertos --target thumbv7m-none-eabi -- -D warnings",
+        "cargo clippy --manifest-path devices/runtimes/Cargo.toml --frozen -p mh1902t-uart-irq --target thumbv7m-none-eabi -- -D warnings",
+        "cargo clippy --manifest-path devices/runtimes/Cargo.toml --frozen -p mh1902t-uart-irq --features uart1 --target thumbv7m-none-eabi -- -D warnings",
+        "cargo clippy --manifest-path devices/runtimes/Cargo.toml --frozen -p mh1902t-uart-irq --features uart2 --target thumbv7m-none-eabi -- -D warnings",
+        "cargo clippy --manifest-path devices/runtimes/Cargo.toml --frozen -p mh1902t-uart-irq --all-features --target thumbv7m-none-eabi -- -D warnings",
+        "python3 -B -m scripts.runtime_probe",
+        "python3 -B -m scripts.uart_probe",
         "python3 -B devices/firmware/mh1902t-bringup/check.py",
         "python3 -B devices/firmware/mh1902t-bringup/check_faults.py -v",
     )),

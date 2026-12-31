@@ -1,0 +1,40 @@
+{
+  "build_sha256": "9761cb2e2ed8b885f9880b899cabedf0f90a7cc97f315de5ecb3402770715bea",
+  "capture": {
+    "head": "6742870c8632add72f09e7321ff5c6490d4c1793",
+    "source_sha256": "b0fe72af5283f567e1353c971f515bbca81957dc5b548e24231080088ebe0021",
+    "collector_sha256": "d0b669966ce2a332bce16b99086903922dbcb32347f72ae9d391b5126f5e5356"
+  },
+  "inputs": {
+    "devices/firmware/mh1902t-bringup/Cargo.lock": "3c5b2164d1eff4b6e670a3ee7f1f763c16501a27fdad9fbffeee4a54e7563797",
+    "devices/firmware/mh1902t-bringup/Cargo.toml": "2ec5d4d4f876860c104f09b4955951223aa3a4bf39be07b4b7ace9f3d1f85566",
+    "devices/firmware/mh1902t-bringup/freertos/heartbeat.c": "941d20ceaa3716c5867269100f9d41cbc1cff43489c61e844a53b479a2dc8d4e",
+    "devices/firmware/mh1902t-bringup/src/lib.rs": "9d82a150cd9451ad6f9632ebf3b67004fb7eb4551fe8a40af730da59dacf3f5a",
+    "devices/runtimes/Cargo.lock": "ac9cd656bb113884f5a27ffd4268d98f3ec102cb72041a9fa61df4b856d87e27",
+    "devices/runtimes/Cargo.toml": "cec2c2f0c113acce6024feea2c3cd4c33df32e0b555a2ea9679413a1f163d700",
+    "devices/runtimes/freertos-runtime/Cargo.toml": "acfc55628a49a1cd7adeec2d3fcf5c5221544ce63524a4e154fb266b201e0d6a",
+    "devices/runtimes/freertos-runtime/src/lib.rs": "a2d765f8a8b366d3a18801c38cefa93f382ade5f53d40c2d6ae7183ea445b37e",
+    "devices/runtimes/freertos/moteframe_freertos.h": "6eb40633610b982a897e3c7ab6d44bfa40b7bad43fc0e173425a7dfa81a9c04b",
+    "scripts/probes/freertos-task/Cargo.lock": "90f9eac78a0c4a678ac1f42809854975b264339d3c0afa9cb0ce7c1b1db9f696",
+    "scripts/probes/freertos-task/FreeRTOSConfig.h": "f252257955b202223ad38bc09a0fb914c979a74df57400d5f31d3b3dd9f18d37",
+    "scripts/probes/freertos-task/build.rs": "13e3882da5862efc72173515abbbf65528fa49cb5efae69810b41ebb0fd99da3",
+    "scripts/probes/freertos-task/main.rs": "9b5693572a2bad506087c849b1797033a2b0b24d2cf8d0fa67929cf702144d35",
+    "scripts/probes/freertos-task/policy.c": "57debe76f15fe5c1d228d1f6f28f1a9f0e823d082bcd67cb478b537335db8ccc",
+    "scripts/runtime_probe.py": "fddd1b225528b72d2b9f610eb73f3fcf631bb0fba83ce7794e4a5426ecc18fd0"
+  },
+  "elf_sha256": {
+    "mh1902t/offline-model/freertos/off": "9d542421e508a8252a859db8acc5c6b666140103f94eeb14182defef77f3047a",
+    "mh1902t/sdk-reference/freertos/off": "48bbc99e0510d7bbff32bf58cdd5ce38c66075dcafb13eb3bd7eff35972c7ee8",
+    "mh1902t/sdk-reference/freertos/uart1": "08680eecaadbb6f330d1105b756761ed2e885722abea35568f9667d12e324f0a",
+    "mh1902t/sdk-reference/freertos/uart2": "dd59981333f1284b72e4881ef1888eb19aade7c061d3739a359f89a81ef77f66",
+    "mh1902t/sdk-reference/freertos/uart1+uart2": "16556afce799365130d172548266795d64b7bd710cb9d0a86b88284f3ca9585c",
+    "mh1902t/sdk-replay/freertos/off": "e46c08cb62530a2867eddaac4006e6547ccaceafca4ab8d40e60e49b1e828136",
+    "mh1902t/sdk-replay/freertos/uart1": "a20fc0157c6b08b08de373a55fac922b71a42a7ae040e4bb8a451a45291cfa2e",
+    "mh1902t/sdk-replay/freertos/uart2": "a6c95e40c2c7de3385e634c7bdd776d7b55b4c4be35569017606b8fc0b7157c3",
+    "mh1902t/sdk-replay/freertos/uart1+uart2": "72058b09a6d221e63428c5c5a24a6d57efbecf3e4bf267915b5fd73a064d575a"
+  },
+  "payload_sha256": {
+    "mh1902t/sdk-reference/freertos/uart1": "7713edbe65cfa20d12b4d5af9440602431ba1f20b4449174f2fe283249c38f10",
+    "mh1902t/sdk-replay/freertos/uart1+uart2": "9d4ecd864d645ed7289669a77231ed77ff44ba738308314886dae4b99dbcc9ec"
+  }
+}

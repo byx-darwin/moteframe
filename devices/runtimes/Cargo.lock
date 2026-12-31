@@ -3,9 +3,24 @@
 version = 4
 
 [[package]]
+name = "mh1902t-chip"
+version = "0.1.0"
+
+[[package]]
 name = "mh1902t-rt"
 version = "0.1.0"
 
 [[package]]
+name = "mh1902t-uart-irq"
+version = "0.1.0"
+dependencies = [
+ "mh1902t-chip",
+]
+
+[[package]]
 name = "moteframe-firmware-build"
+version = "0.1.0"
+
+[[package]]
+name = "moteframe-runtime-freertos"
 version = "0.1.0"

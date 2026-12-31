@@ -1,0 +1,27 @@
+[package]
+name = "mh1902t-uart-irq"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+license = "Apache-2.0"
+description = "Static interrupt-driven UART ownership for the MH1902T Cortex-M3"
+
+[features]
+uart1 = ["dep:mh1902t-chip", "mh1902t-chip/uart1"]
+uart2 = ["dep:mh1902t-chip", "mh1902t-chip/uart2"]
+
+[dependencies]
+mh1902t-chip = { path = "../../chips/megahunt/mh1902t", version = "=0.1.0", default-features = false, optional = true }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "deny"
+
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+todo = "deny"
+dbg_macro = "deny"
+undocumented_unsafe_blocks = "deny"

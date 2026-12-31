@@ -303,6 +303,16 @@ def device_suite(key):
                 yield from fake_rust(*check[1:])
             elif check[0] is ev.flash:
                 yield from ev.FLASH
+            elif check[0] is ev.task_probe:
+                yield "freertos-task: load=4800 B static=2400 B MSP=2048 B task stacks=2048 B sha256="+"b"*64
+                yield "PASS freertos-task rollover delay timeout IRQ6 rejected notified"
+            elif check[0] is ev.uart_probe:
+                for runtime, stacks in (("bare", 0), ("freertos", 2048)):
+                    for index, profile in enumerate(("uart1", "uart2", "dual")):
+                        digest = str((3 if stacks else 0)+index)*64
+                        yield (f"uart-irq {runtime} {profile}: load=5700 B static={512+stacks} B MSP=2048 B "
+                               f"task stacks={stacks} B sha256={digest}")
+                        yield f"PASS uart-irq {runtime} {profile} rx tx masks fault isolated"
             elif check[0] is ev.qemu:
                 for runtime in ("bare", "freertos"):
                     yield f"PASS {runtime} 3, corrupted startup data rejected"
@@ -773,7 +783,7 @@ class Logs(unittest.TestCase):
                              f"PASS {runtime} reference handoff, IRQ9{serial}, three beats and bad init rejection"])
         faults = [f"{case.split('.')[-1]} ({case}) ... ok" for case in ev.FAULTS]
         text = "\n".join([cd.MODEL_COMMAND, *qemu, cd.FAULT_COMMAND, *faults, f"Ran {len(faults)} tests in 0s", "OK"])
-        self.assertIn("36/36", cd.analyze("mh1902t", text))
+        self.assertIn("39/39", cd.analyze("mh1902t", text))
         self.assertIn("17/17 SDK replays", cd.analyze("mh1902t", text))
         for bad in (text.replace(" ... ok", " ... skipped", 1), text.replace(" ... ok", " ... ERROR", 1),
                     text.replace(faults[0], faults[0][:-2]+"skipped\n"+faults[0]),
@@ -782,6 +792,9 @@ class Logs(unittest.TestCase):
                     text.replace("test_uart2_faults", "test_uart2_vector"),
                     text.replace("test_uart2_dual", "test_uart2_feature"),
                     text.replace("test_kernel_port", "test_kernel_version"),
+                    text.replace("test_static_task_contract", "test_task_stack"),
+                    text.replace("test_uart_irq_ownership", "test_uart_irq_vectors"),
+                    text.replace("test_uart_irq_vectors", "test_uart2_vector"),
                     text.replace("test_kernel_environment", "test_kernel_bare"),
                     text.replace("test_kernel_redirect", "test_kernel_owner"),
                     text.replace("test_shadow_bridge", "test_shadow_headers"),
@@ -967,6 +980,10 @@ class Logs(unittest.TestCase):
             (stamp+" + cargo test --locked --offline --lib --features touchkey-feedback",
              "2026-01-01T01:00:00.0000001Z + cargo test --locked --offline --lib --features touchkey-feedback"),
             ("34 NOR interruptions recovered", "33 NOR interruptions recovered"),
+            ("PASS freertos-task rollover delay timeout IRQ6 rejected notified", "PASS freertos-task"),
+            ("python3 -B -m scripts.runtime_probe", "python3 -B -m scripts.other"),
+            ("PASS uart-irq freertos dual rx tx masks fault isolated", "PASS uart-irq freertos dual"),
+            ("python3 -B -m scripts.uart_probe", "python3 -B -m scripts.other"),
         ):
             self.assertIn(pattern, original)
             path.write_text(original.replace(pattern, replacement))
@@ -1174,6 +1191,6 @@ class Logs(unittest.TestCase):
             text, passed = ar.report(folder, revision, source, budgets=failed_export)
             self.assertFalse(passed)
             self.assertEqual(failed_export, {})
-            self.assertIn("model faults 35/36", text)
+            self.assertIn("model faults 38/39", text)
             self.assertIn("test_hardfault_is_not_bad_data skipped", text)
             self.assertIn("incomplete or failed · completed/success", text)

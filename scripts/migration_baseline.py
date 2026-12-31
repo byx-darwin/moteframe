@@ -25,6 +25,33 @@ MH = FW / "mh1902t-bringup"
 BASE = ROOT / "scripts/probes/migration-baseline.json"
 RUNTIME = BASE.with_name("migration-runtime.json")
 BUILD = BASE.with_name("migration-build.json")
+TASKS = BASE.with_name("migration-tasks.json")
+UART = BASE.with_name("migration-uart.json")
+TASK_BASE = "6742870c8632add72f09e7321ff5c6490d4c1793"
+TASKS_SHA256 = "da822bf54e4ab8738958046c71f9e6a519e1e9f65315da4349aa63e1df4e57cc"
+# Lock every measured section, segment and size delta independently of candidate collection.
+UART_LAYOUT_SHA256 = "481e76777991a64c71c268eecdff8827ae22dbe29ac205fc2cb75e423f1a0c54"
+UART_INPUTS = {
+    *("devices/firmware/mh1902t-bringup/" + f for f in (
+        "Cargo.toml", "Cargo.lock", "src/reference.rs", "src/serial.rs", "src/uart1.rs",
+        "src/uart2.rs", "src/uart1_replay.rs", "src/uart2_replay.rs")),
+    *("devices/runtimes/" + f for f in (
+        "Cargo.toml", "Cargo.lock", "mh1902t-uart-irq/Cargo.toml", "mh1902t-uart-irq/src/lib.rs")),
+    *("scripts/probes/uart-irq/" + f for f in ("Cargo.lock", "build.rs", "main.rs")),
+    "scripts/uart_probe.py",
+}
+BUILD_SHA256 = "9761cb2e2ed8b885f9880b899cabedf0f90a7cc97f315de5ecb3402770715bea"
+TASK_INPUTS = {
+    *("devices/firmware/mh1902t-bringup/" + f for f in (
+        "Cargo.toml", "Cargo.lock", "freertos/heartbeat.c", "src/lib.rs")),
+    *("devices/runtimes/" + f for f in (
+        "Cargo.toml", "Cargo.lock", "freertos/moteframe_freertos.h",
+        "freertos-runtime/Cargo.toml", "freertos-runtime/src/lib.rs")),
+    *("scripts/probes/freertos-task/" + f for f in (
+        "Cargo.lock", "build.rs", "main.rs", "policy.c", "FreeRTOSConfig.h")),
+    "scripts/runtime_probe.py",
+}
+TASK_PAYLOAD_CHANGES = {"mh1902t/sdk-reference/freertos/uart1", "mh1902t/sdk-replay/freertos/uart1+uart2"}
 RUNTIME_SHA256 = "978403ee1b4a1375d256d405a7382dce0c4ff3feac63881b2ee757020e26790d"
 BUILD_INPUTS = {
     *("devices/firmware/mh1902t-bringup/" + f for f in (
@@ -419,7 +446,7 @@ def inputs():
         paths.extend(fw / name for name in links)
         paths.append(fw / ("freertos/fr29_freertos.c" if chip == "fr8029d" else "freertos/heartbeat.c"))
     paths.append(FW / "fr8029d-bringup/build-radio.sh")
-    names = {p.relative_to(ROOT).as_posix() for p in paths} | RUNTIME_INPUTS | BUILD_INPUTS
+    names = {p.relative_to(ROOT).as_posix() for p in paths} | RUNTIME_INPUTS | BUILD_INPUTS | TASK_INPUTS | UART_INPUTS
     return {name: sha((ROOT / name).read_bytes()) for name in sorted(names)}
 
 
@@ -428,7 +455,9 @@ def capture_identity():
     # The full, unfiltered fingerprint still guards the entire collection below.
     head, digest = product.fingerprint(exclude=("scripts/probes/migration-baseline.json",
                                                 "scripts/probes/migration-runtime.json",
-                                                "scripts/probes/migration-build.json", "embedded-skills.lock.json"))
+                                                "scripts/probes/migration-build.json",
+                                                "scripts/probes/migration-tasks.json",
+                                                "scripts/probes/migration-uart.json", "embedded-skills.lock.json"))
     return dict(head=head, source_sha256=digest, collector_sha256=sha(Path(__file__).read_bytes()))
 
 
@@ -520,14 +549,16 @@ def check_capture(reference, actual):
             raise ValueError(f"local control differs from the reviewed sources: {field}")
 
 
-def check_delta(source, delta, field, digest, inputs, *, payload=False):
+def check_delta(source, delta, field, digest, inputs, *, payload=False, layout=False, head=REVISION):
     fields = {field, "capture", "inputs", "elf_sha256"}
     if payload:
         fields.add("payload_sha256")
+    if layout:
+        fields.add("layout")
     if (sha(source) != digest or set(delta) != fields or delta[field] != digest
             or set(delta["inputs"]) != inputs
             or set(delta["capture"]) != {"head", "source_sha256", "collector_sha256"}
-            or delta["capture"]["head"] != REVISION):
+            or delta["capture"]["head"] != head):
         raise ValueError("unreviewed migration inputs or anchor")
 
 
@@ -583,6 +614,78 @@ def apply_build_delta(runtime, delta):
 
 def build_reference():
     return apply_build_delta(RUNTIME.read_bytes(), json.loads(BUILD.read_bytes()))
+
+
+def apply_task_delta(build, delta):
+    """Permit one normal edge on MH FreeRTOS only. Preserve all limits and exit traces."""
+    check_delta(build, delta, "build_sha256", BUILD_SHA256, TASK_INPUTS, payload=True, head=TASK_BASE)
+    result = apply_build_delta(RUNTIME.read_bytes(), json.loads(build))
+    changed = {"/".join(row["key"]): row for row in result["rows"]
+               if row["key"][0] == "mh1902t" and row["key"][2] == "freertos"}
+    if set(delta["elf_sha256"]) != changed.keys() or set(delta["payload_sha256"]) != TASK_PAYLOAD_CHANGES:
+        raise ValueError("unexpected static task image set")
+    result["capture"] = delta["capture"]
+    result["inputs"].update(delta["inputs"])
+    for key, row in changed.items():
+        row["tree"][2] = row["tree"][2].replace("`-- ", "|-- ", 1)
+        row["tree"].insert(3, "`-- moteframe-runtime-freertos v0.1.0 (devices/runtimes/freertos-runtime)|")
+        for field in ("elf_sha256", "payload_sha256"):
+            if key in delta[field]:
+                digest = delta[field][key]
+                if not re.fullmatch("[0-9a-f]{64}", digest) or digest == row[field]:
+                    raise ValueError("invalid or redundant static task digest")
+                row[field] = digest
+    verify(result)
+    return result
+
+
+def task_reference():
+    return apply_task_delta(BUILD.read_bytes(), json.loads(TASKS.read_bytes()))
+
+
+def uart_tree(row):
+    """Keep both existing chip and build edges. Only the IRQ crate forwards the extra chip edge."""
+    root, chip, startup, *tail = row["tree"]
+    features = row["key"][3].replace("+", ",")
+    edge, indent = ("|-- ", "|   ") if row["key"][2] == "freertos" else ("`-- ", "    ")
+    provider = "mh1902t-uart-irq v0.1.0 (devices/runtimes/mh1902t-uart-irq)|"
+    return [root, chip, startup.replace("`-- ", "|-- ", 1), edge + provider + features,
+            indent + chip.replace("|-- ", "`-- ", 1), *tail]
+
+
+def apply_uart_delta(tasks, delta):
+    """Change only the twelve IRQ-enabled reference and simulator images."""
+    check_delta(tasks, delta, "tasks_sha256", TASKS_SHA256, UART_INPUTS, payload=True, layout=True, head=TASK_BASE)
+    result = apply_task_delta(BUILD.read_bytes(), json.loads(tasks))
+    changed = {"/".join(row["key"]): row for row in result["rows"]
+               if row["key"][0] == "mh1902t" and row["key"][1] in ("sdk-reference", "sdk-replay")
+               and row["key"][3] != "off"}
+    layout = delta["layout"]
+    if any(set(delta[field]) != changed.keys() for field in ("elf_sha256", "payload_sha256", "layout")):
+        raise ValueError("unexpected UART image set")
+    if sha(json.dumps(layout, sort_keys=True, separators=(",", ":")).encode()) != UART_LAYOUT_SHA256:
+        raise ValueError("unreviewed UART layout")
+    result["capture"] = delta["capture"]
+    result["inputs"].update(delta["inputs"])
+    for key, row in changed.items():
+        fields = {"load", "sections", "segments"}
+        if row["key"][1] == "sdk-replay":
+            fields.add("overlay")
+        if set(layout[key]) != fields:
+            raise ValueError("unexpected UART layout fields")
+        row["tree"] = uart_tree(row)
+        row.update(layout[key])
+        for field in ("elf_sha256", "payload_sha256"):
+            digest = delta[field][key]
+            if not re.fullmatch("[0-9a-f]{64}", digest) or digest == row[field]:
+                raise ValueError("invalid or redundant UART digest")
+            row[field] = digest
+    verify(result)
+    return result
+
+
+def uart_reference():
+    return apply_uart_delta(TASKS.read_bytes(), json.loads(UART.read_bytes()))
 
 
 def check_local_reference(official, local):
@@ -655,8 +758,8 @@ def main():
             output.write("\n")
         print("Migration candidate recorded for review")
         return
-    reference = build_reference()
-    label = "Migration baseline (stage 0 + startup template + kernel builder)"
+    reference = uart_reference()
+    label = "Migration baseline (stage 0 + startup template + kernel builder + static tasks + UART IRQ)"
     if args.against:
         local = json.loads(args.against.read_text())
         check_local_reference(reference, local)
