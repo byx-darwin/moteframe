@@ -153,7 +153,8 @@ class MigrationTest(unittest.TestCase):
             (root / "scripts/probes").mkdir(parents=True)
             files = ["chip.rs", "scripts/probes/migration-baseline.json", "scripts/probes/migration-runtime.json",
                      "scripts/probes/migration-build.json", "scripts/probes/migration-tasks.json",
-                     "scripts/probes/migration-uart.json", "embedded-skills.lock.json"]
+                     "scripts/probes/migration-uart.json", "scripts/probes/migration-pins.json",
+                     "scripts/probes/migration-exti.json", "embedded-skills.lock.json"]
             for name in files:
                 (root / name).write_bytes(b"first")
             def git(*args, **kwargs):
@@ -201,7 +202,7 @@ class MigrationTest(unittest.TestCase):
             # Changed sources can still reproduce the historical ELF in the default mode.
             self.m.compare(local, changed)
             with self.subTest(field=field), patch.object(self.m, "collect", return_value=changed), \
-                    patch.object(self.m, "uart_reference", return_value=local), \
+                    patch.object(self.m, "exti_reference", return_value=local), \
                     patch("sys.argv", ["probe", "--against", str(self.m.BASE)]), \
                     self.assertRaisesRegex(ValueError, field):
                 self.m.main()
@@ -233,11 +234,52 @@ class MigrationTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 product.check_mh_artifact(json.dumps(item), out)
 
+    def test_pins_control_locks_only_existing_uart_images(self):
+        m = self.m
+        before = m.uart_reference()
+        after = m.pins_reference()
+        self.assertEqual(after, before | {"capture": after["capture"], "rows": after["rows"]})
+        gain = {("sdk-reference", "bare"): (76, 116, 116), ("sdk-replay", "bare"): (72, 112, 120),
+                ("sdk-reference", "freertos"): (72, 112, 120), ("sdk-replay", "freertos"): (72, 112, 168)}
+        for old, new in zip(before["rows"], after["rows"], strict=True):
+            chip, mode, runtime, ports = old["key"]
+            if chip != "mh1902t" or ports == "off":
+                self.assertEqual(old, new)
+                continue
+            increase = gain[mode, runtime][("uart1", "uart2", "uart1+uart2").index(ports)]
+            self.assertEqual(new["load"] - old["load"], increase)
+            fields = {"load", "segments", "sections", "elf_sha256", "payload_sha256"}
+            if mode == "sdk-replay":
+                fields.add("overlay")
+            self.assertEqual({k for k in old if old[k] != new[k]}, fields)
+        delta = json.loads(m.PINS.read_text())
+        next(iter(delta["layout"].values()))["load"] += 4
+        with self.assertRaises(ValueError):
+            m.apply_pins_delta(m.UART.read_bytes(), delta)
+
+    def test_exti_template_preserves_every_default_image(self):
+        m = self.m
+        before = m.pins_reference()
+        after = m.exti_reference()
+        self.assertEqual(after["inputs"], m.inputs())
+        self.assertEqual(after["inputs"], before["inputs"] | {m.STARTUP: m.EXTI_STARTUP_SHA256})
+        self.assertEqual(after, before | {"inputs": after["inputs"], "capture": after["capture"]})
+        pins = m.PINS.read_bytes()
+        delta = json.loads(m.EXTI.read_text())
+        with self.assertRaises(ValueError):
+            m.apply_exti_delta(pins + b" ", delta)
+        for change in ({"elf_sha256": {"mh1902t/sdk-reference/bare/off": "a"*64}},
+                       {"payload_sha256": {}}, {"inputs": {m.STARTUP: "b"*64}},
+                       {"inputs": delta["inputs"] | {"other": "c"*64}},
+                       {"capture": delta["capture"] | {"head": "d"*40}}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                m.apply_exti_delta(pins, delta | change)
+
     def test_uart_delta_only_changes_mh_enabled_ports_and_measured_layout(self):
         before = self.m.task_reference()
         after = self.m.uart_reference()
         self.m.compare(after, after)
-        self.assertEqual(after["inputs"], self.m.inputs())
+        self.assertEqual(after["inputs"], self.m.pins_reference()["inputs"])
         self.assertEqual(after["rejections"], before["rejections"])
         for name, digest in before["inputs"].items():
             if name not in self.m.UART_INPUTS:

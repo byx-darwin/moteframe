@@ -516,6 +516,24 @@ class ModelFaults(unittest.TestCase):
                 src.write_text(old + f'\n#[unsafe(no_mangle)] extern "C" fn {handler}() {{}}\n')
                 self.build(True, "duplicate symbol: " + handler, "sdk-reference")
 
+    def test_exti2_vector(self):
+        # Only an explicit final-bin opt-in may claim GPIOC's shared IRQ15.
+        entry = 'mh1902t_rt::startup!(include_str!("reference.s"))'
+        self.change("src/reference.rs", entry, entry[:-1] + ", exti2)")
+        profile = "sdk-reference,uart1,uart2"
+        self.build(False, "undefined symbol: Exti2Irq", profile)
+        with (self.fw / "src/reference.rs").open("a") as src:
+            src.write('\n#[unsafe(no_mangle)] pub extern "C" fn Exti2Irq() {}\n')
+        for rtos in (False, True):
+            data = self.build(rtos, profile=profile).read_bytes()
+            _, sections, symbols = check.tables(data)
+            table, = [s[4] for s in sections if s[3] == 0x01001000 and s[5] == 196]
+            external = struct.unpack_from("<33I", data, table + 64)
+            owners = {6: "Uart1Irq", 9: "Timer0", 15: "Exti2Irq", 29: "Uart2Irq"}
+            self.assertEqual(len(set(external)), 5)
+            for irq, actual in enumerate(external):
+                self.assertEqual(actual, symbols[owners.get(irq, "Unexpected")][0] | 1, irq)
+
     def test_runtime_layout(self):
         # Changing just the embedded script must invalidate the final link,
         # even when Cargo reuses the same target directory and the kernel is off.

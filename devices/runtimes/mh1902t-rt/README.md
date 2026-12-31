@@ -27,7 +27,11 @@
 | --- | ---: | --- |
 | `uart1` | 6 | `Uart1Irq` |
 | `timer0` | 9 | `Timer0` |
+| `startup!("", exti2)` | 15 | `Exti2Irq` |
 | `uart2` | 29 | `Uart2Irq` |
+
+单参数 `startup!` 仍将 IRQ15 指向 `Unexpected`。在原有启动汇编参数后加 `exti2` 才会绑定 GPIOC 的共享入口，缺少处理器时链接失败。
+启用芯片库的 `edges` 不会自动更改向量、JTAG 或 NVIC。最终固件统一管理 IRQ15、其他 GPIOC 中断源和故障屏蔽，参见[边沿计数](../../firmware/mh1902t-bringup/README.md#pc0-与-pc1-边沿计数)。
 
 ## 移交约束
 

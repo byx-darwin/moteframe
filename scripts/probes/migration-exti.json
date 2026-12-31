@@ -1,0 +1,12 @@
+{
+  "pins_sha256": "4344d95f635dae4ff92c580c9f89da49358778de36b764939a921cc1ff927dfb",
+  "capture": {
+    "head": "852187f45e6066fc03d222aaa9abf2f1ba9465ad",
+    "source_sha256": "9e877b61072b989a961ebc49a5529d8261322bf35ac1fc6e78b7334870dc0c27",
+    "collector_sha256": "1ee7770f5faac709714931529981e58ca5adc739949509179e914114fd606489"
+  },
+  "inputs": {
+    "devices/runtimes/mh1902t-rt/src/lib.rs": "0bdd7f320d0da98a5640e49176b626a9d7d6356d0e39d3559fc14884ac697ce6"
+  },
+  "elf_sha256": {}
+}

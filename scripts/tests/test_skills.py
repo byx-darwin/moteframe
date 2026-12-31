@@ -47,6 +47,8 @@ class GuideTests(unittest.TestCase):
             self.assertEqual({path for path in check.RESOURCES if path.startswith(base)}, {base+n for n in names})
         self.assertIn("scripts/uart_probe.py", check.RESOURCES)
         self.assertIn("scripts/probes/migration-uart.json", check.RESOURCES)
+        self.assertIn("scripts/probes/migration-pins.json", check.RESOURCES)
+        self.assertIn("scripts/probes/migration-exti.json", check.RESOURCES)
 
     def test_only_visible_guide_entries_count(self):
         entry = self.index.read_text().strip()

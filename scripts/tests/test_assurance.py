@@ -1193,7 +1193,7 @@ class Assurance(unittest.TestCase):
         from unittest.mock import patch
         self.assertEqual(len(set(evidence.UART1)), 26)
         self.assertEqual(len(set(evidence.UART2)), 14)
-        self.assertEqual((len(evidence.FAULTS), len(evidence.RECOVERY), len(evidence.REPLAY)), (39, 16, 17))
+        self.assertEqual((len(evidence.FAULTS), len(evidence.RECOVERY), len(evidence.REPLAY)), (40, 16, 17))
         self.assertEqual(evidence.CHECKS.keys(), assurance.DEVICE_GROUPS.keys())
         for name, checks in evidence.CHECKS.items():
             results = list(map(outcomes, checks))

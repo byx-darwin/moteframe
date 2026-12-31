@@ -198,6 +198,25 @@ CHIP = (
     "sdk_clock_gates_mux_and_divisor",
 )
 
+EDGES = (
+    "a_late_neighbor_is_preserved_and_same_pin_pulses_can_coalesce",
+    "ack_losing_an_already_pending_neighbor_faults_the_dispatch",
+    "ambiguous_ack_never_double_counts_or_retries",
+    "edge_reservations_preserve_jtag_and_reject_aliases",
+    "failed_edge_setup_restores_debug_without_retry",
+    "faulty_ack_isolated_from_other_pending_source",
+    "invalidated_input_or_clock_blocks_irq_credit",
+    "peripherals::edges::tests::counter_wraps_saturate_and_flag_loss",
+    "peripherals::edges::tests::interrupted_publication_has_no_torn_snapshot",
+    "reject_foreign_routes_and_invalid_configuration_before_writing",
+    "shutdown_detects_lost_configuration_without_irq",
+    "simultaneous_edges_count_independently_and_restore_debug",
+    "stale_ack_failure_does_not_arm_or_release_the_source",
+    "stale_and_final_edges_are_discarded_and_reported",
+    "stop_fault_is_terminal_and_retains_ownership",
+    "stuck_direction_cannot_confirm_debug_restore",
+)
+
 GPIO = (
     "debug_gpio_rejects_unknown_mux_and_failed_restoration",
     "debug_gpio_restores_only_its_saved_pad_after_mode_changes",
@@ -288,6 +307,7 @@ UART2 = (
 )
 
 FAULTS = (
+    "__main__.ModelFaults.test_exti2_vector",
     "__main__.ModelFaults.test_hardfault_is_not_bad_data",
     "__main__.ModelFaults.test_kernel",
     "__main__.ModelFaults.test_kernel_bare",
@@ -494,7 +514,7 @@ CHECKS = {
                 (rust, RUNNER + RUNNER_SIGNED), (rust, RUNNER + RUNNER_SIGNED),
                 (rust, BOOT + RUNNER + RUNNER_SIGNED + TRACE),
                 (rust, BOOT + AB + AB_SIGNED, SIGNED_IMAGES), (rust, BOOT + RADIO), None, None, None),
-    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + GPIO + PWM2 + OPTIONS + UART1 + UART2), None, None, None, None,
+    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + EDGES + GPIO + PWM2 + OPTIONS + UART1 + UART2), None, None, None, None,
                 None, None, None, None, None, (task_probe,), (uart_probe,), (qemu,), (python_suite, FAULTS)),
     "recovery": ((flash,), (python_suite, RECOVERY)),
 }

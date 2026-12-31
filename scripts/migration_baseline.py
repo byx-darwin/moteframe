@@ -27,6 +27,14 @@ RUNTIME = BASE.with_name("migration-runtime.json")
 BUILD = BASE.with_name("migration-build.json")
 TASKS = BASE.with_name("migration-tasks.json")
 UART = BASE.with_name("migration-uart.json")
+PINS = BASE.with_name("migration-pins.json")
+PINS_SHA256 = "4344d95f635dae4ff92c580c9f89da49358778de36b764939a921cc1ff927dfb"
+PINS_LAYOUT_SHA256 = "2e0273862220304faff85d0ebd9b2804353f933e57ffada106d1bc2710f4349f"
+EXTI = BASE.with_name("migration-exti.json")
+EXTI_BASE = "852187f45e6066fc03d222aaa9abf2f1ba9465ad"
+UART_SHA256 = "dc23eccc9040d27209c0078888b8fe76bbb666102e99784f286dc6387fda4c32"
+STARTUP = "devices/runtimes/mh1902t-rt/src/lib.rs"
+EXTI_STARTUP_SHA256 = "0bdd7f320d0da98a5640e49176b626a9d7d6356d0e39d3559fc14884ac697ce6"
 TASK_BASE = "6742870c8632add72f09e7321ff5c6490d4c1793"
 TASKS_SHA256 = "da822bf54e4ab8738958046c71f9e6a519e1e9f65315da4349aa63e1df4e57cc"
 # Lock every measured section, segment and size delta independently of candidate collection.
@@ -457,7 +465,8 @@ def capture_identity():
                                                 "scripts/probes/migration-runtime.json",
                                                 "scripts/probes/migration-build.json",
                                                 "scripts/probes/migration-tasks.json",
-                                                "scripts/probes/migration-uart.json", "embedded-skills.lock.json"))
+                                                "scripts/probes/migration-uart.json", "scripts/probes/migration-pins.json",
+                                                "scripts/probes/migration-exti.json", "embedded-skills.lock.json"))
     return dict(head=head, source_sha256=digest, collector_sha256=sha(Path(__file__).read_bytes()))
 
 
@@ -657,13 +666,17 @@ def apply_uart_delta(tasks, delta):
     """Change only the twelve IRQ-enabled reference and simulator images."""
     check_delta(tasks, delta, "tasks_sha256", TASKS_SHA256, UART_INPUTS, payload=True, layout=True, head=TASK_BASE)
     result = apply_task_delta(BUILD.read_bytes(), json.loads(tasks))
+    return apply_irq_images(result, delta, UART_LAYOUT_SHA256, add_driver=True)
+
+
+def apply_irq_images(result, delta, layout_digest, *, add_driver):
     changed = {"/".join(row["key"]): row for row in result["rows"]
                if row["key"][0] == "mh1902t" and row["key"][1] in ("sdk-reference", "sdk-replay")
                and row["key"][3] != "off"}
     layout = delta["layout"]
     if any(set(delta[field]) != changed.keys() for field in ("elf_sha256", "payload_sha256", "layout")):
         raise ValueError("unexpected UART image set")
-    if sha(json.dumps(layout, sort_keys=True, separators=(",", ":")).encode()) != UART_LAYOUT_SHA256:
+    if sha(json.dumps(layout, sort_keys=True, separators=(",", ":")).encode()) != layout_digest:
         raise ValueError("unreviewed UART layout")
     result["capture"] = delta["capture"]
     result["inputs"].update(delta["inputs"])
@@ -673,7 +686,8 @@ def apply_uart_delta(tasks, delta):
             fields.add("overlay")
         if set(layout[key]) != fields:
             raise ValueError("unexpected UART layout fields")
-        row["tree"] = uart_tree(row)
+        if add_driver:
+            row["tree"] = uart_tree(row)
         row.update(layout[key])
         for field in ("elf_sha256", "payload_sha256"):
             digest = delta[field][key]
@@ -686,6 +700,33 @@ def apply_uart_delta(tasks, delta):
 
 def uart_reference():
     return apply_uart_delta(TASKS.read_bytes(), json.loads(UART.read_bytes()))
+
+
+def apply_pins_delta(uart, delta):
+    """Account for the pre-existing GPIO change, measured before EXTI."""
+    check_delta(uart, delta, "uart_sha256", UART_SHA256, set(), payload=True, layout=True, head=EXTI_BASE)
+    result = apply_uart_delta(TASKS.read_bytes(), json.loads(uart))
+    return apply_irq_images(result, delta, PINS_LAYOUT_SHA256, add_driver=False)
+
+
+def pins_reference():
+    return apply_pins_delta(UART.read_bytes(), json.loads(PINS.read_bytes()))
+
+
+def apply_exti_delta(pins, delta):
+    """An opt-in slot can change the template, never a default image."""
+    check_delta(pins, delta, "pins_sha256", PINS_SHA256, {STARTUP}, head=EXTI_BASE)
+    if delta["elf_sha256"] != {} or delta["inputs"][STARTUP] != EXTI_STARTUP_SHA256:
+        raise ValueError("unexpected EXTI startup or image change")
+    result = apply_pins_delta(UART.read_bytes(), json.loads(pins))
+    result["capture"] = delta["capture"]
+    result["inputs"].update(delta["inputs"])
+    verify(result)
+    return result
+
+
+def exti_reference():
+    return apply_exti_delta(PINS.read_bytes(), json.loads(EXTI.read_bytes()))
 
 
 def check_local_reference(official, local):
@@ -758,8 +799,8 @@ def main():
             output.write("\n")
         print("Migration candidate recorded for review")
         return
-    reference = uart_reference()
-    label = "Migration baseline (stage 0 + startup template + kernel builder + static tasks + UART IRQ)"
+    reference = exti_reference()
+    label = "Migration baseline (stage 0 + startup template + kernel builder + static tasks + UART IRQ + GPIO + optional EXTI2)"
     if args.against:
         local = json.loads(args.against.read_text())
         check_local_reference(reference, local)

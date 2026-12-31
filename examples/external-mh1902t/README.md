@@ -34,8 +34,8 @@ python3 -B scripts/assurance.py device mh1902t
   原有服务和 FR8029DP 外部链接检查继续执行。
 - `migration-baseline` 复验独立样例、10 项预期拒绝、18 组 MH1902T 和 9 组 FR 固件。
   对照[阶段 0 清单](../../scripts/probes/migration-baseline.json)、[阶段 1 差异](../../scripts/probes/migration-runtime.json)、
-  [阶段 2 差异](../../scripts/probes/migration-build.json)、[阶段 3 差异](../../scripts/probes/migration-tasks.json)
-  和[阶段 4 差异](../../scripts/probes/migration-uart.json)，逐项匹配才通过。
+  [阶段 2 差异](../../scripts/probes/migration-build.json)、[阶段 3 差异](../../scripts/probes/migration-tasks.json)、
+  [阶段 4 差异](../../scripts/probes/migration-uart.json)、[GPIO 对照](../../scripts/probes/migration-pins.json)及[可选 EXTI2 启动模板差异](../../scripts/probes/migration-exti.json)，逐项匹配才通过。
 - MH1902T 专项保留原有的可选外设、诊断模式、双串口故障隔离、逆序关停和篡改镜像拒绝检查。
   迁移基线只保存代表性回放。完整验证还应保留 `make check`、`make supply-chain`、
   `make peripheral-summary` 与 `make firmware-budget`。
@@ -144,6 +144,14 @@ UART2 仍能接收。对两种运行方式分别交换两路向量，ELF 检查�
 整文件和加载区摘要。6 组未启用 UART 的 MH1902T 与 9 组 FR 完整记录沿用上一阶段。
 阶段 0～3 的清单均保留原始字节。
 
+边沿计数开发前，在原检出位置复测第一批 GPIO 与 PWM2 版本 `852187f45e6066fc03d222aaa9abf2f1ba9465ad`。
+与阶段 4 比较，12 组启用 UART 的 MH1902T 固件加载区已增加 72～168 B。GPIO 对照单列这些镜像的实际布局和摘要，
+保留原资源上限、依赖图、静态 RAM 和故障出口。其他 15 组镜像与阶段 4 一致。
+
+新增可选 GPIOC 中断入口后，以该对照为起点，只更新 [启动模板](../../devices/runtimes/mh1902t-rt/src/lib.rs) 输入和采集标识。
+既有 27 组镜像均未选择 `exti2`，预期镜像、资源、依赖和故障出口保持不变。
+启用后的双路验证单列在[边沿计数](../../devices/firmware/mh1902t-bringup/README.md#pc0-与-pc1-边沿计数)。
+
 ## 迁移前的离线测量
 
 参考源码基于 `1fb3d1a2cc40c9e9e0b77cf986e0606eee05fa0a`，内核提交为
@@ -199,7 +207,7 @@ FR 沿用现有构建入口和 CM33_NTZ 非安全端口。FR8029DP 的 `ab-ota` 
 
 ### 在不同目录复验
 
-保留当前检出位置，用与阶段 4 差异清单匹配的公开源码和工具链先采集本地对照，再在同一位置重新构建。
+保留当前检出位置，用与可选 EXTI2 差异清单匹配的公开源码和工具链先采集本地对照，再在同一位置重新构建。
 `--record` 只向仓库外的新文件写入记录，不能据此判定通过。
 
 ```sh
@@ -209,6 +217,6 @@ python3 -B -m scripts.migration_baseline --against "$control/before.json"
 ```
 
 `--against` 先核对本地对照的公开源码指纹、采集脚本、框架基点、内核、输入、工具和配置。
-与阶段 4 预期相比，只有两种镜像摘要及 FR8029DP 扫描版的加载量、段和节记录允许因路径不同而变化。
+与当前清单预期相比，只有两种镜像摘要及 FR8029DP 扫描版的加载量、段和节记录允许因路径不同而变化。
 随后用全新构建逐项匹配本地对照，所有摘要和布局都要相同。通过只表明该位置可重复构建。
 固定目录的严格比对仍用 `make migration-baseline`。不要提交本地对照、镜像、编译日志或个人路径。

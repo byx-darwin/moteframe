@@ -11,6 +11,7 @@ description = "MH1902T pin planning and optional peripheral transactions"
 default = []
 i2c = ["dep:moteframe-i2c"]
 spi = ["dep:embedded-hal"]
+edges = ["gpio"]
 gpio = []
 pwm = []
 watchdog = []

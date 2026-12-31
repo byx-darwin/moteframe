@@ -1,0 +1,225 @@
+{
+  "uart_sha256": "dc23eccc9040d27209c0078888b8fe76bbb666102e99784f286dc6387fda4c32",
+  "capture": {
+    "head": "852187f45e6066fc03d222aaa9abf2f1ba9465ad",
+    "source_sha256": "4abcfd3ebcab443fe3b9be2632f0f9b94cec7dade281af223bb40f192a59dfbb",
+    "collector_sha256": "97e08acb4f188534e98bad0a26e975ecfad45667fc25a9804159d6a72ec68e98"
+  },
+  "inputs": {},
+  "elf_sha256": {
+    "mh1902t/sdk-reference/bare/uart1": "12e9903d5fb63c024dbcfe3e9dff8d21562e0af6d72ee24f892e5f0d0bdc5193",
+    "mh1902t/sdk-reference/bare/uart2": "090a6b6a4f67846ca659c33a23023d3e973f078ab1f93c2c419e844ffec7722c",
+    "mh1902t/sdk-reference/bare/uart1+uart2": "2d15f4c2ded9f4cbfbc4c7edbf6155b8eabf01ae234e26b61a0b921e59dfd4e1",
+    "mh1902t/sdk-replay/bare/uart1": "e2662481aaad5694d12f19b53154ffcf8f3f78c54390fdccd496762bb7052b3d",
+    "mh1902t/sdk-replay/bare/uart2": "a8dd1424e3916aedcaa2b810e1cf7e9e266ecd49ba2caef63779fd97734f0484",
+    "mh1902t/sdk-replay/bare/uart1+uart2": "c23d074dd4cb684a3e545b42b9dedc6198c90ac6349867541127a0df24ffc364",
+    "mh1902t/sdk-reference/freertos/uart1": "48804b0609f5a3aff945c12e24318ff2e4d473e84299fbd16ed6cf4b9c223310",
+    "mh1902t/sdk-reference/freertos/uart2": "cc2f64401e15eb1930faaf1ac71d5feb94e2e8c7d76546bc3e0f2428a02df1df",
+    "mh1902t/sdk-reference/freertos/uart1+uart2": "1a182f94358b837372726dfd7046358b3689f148233148db2e8b4e72c335516b",
+    "mh1902t/sdk-replay/freertos/uart1": "a8709cbc811d98b325fb56aa3a3886e25ee28de7cd1a1e83abac7b9c78dbb658",
+    "mh1902t/sdk-replay/freertos/uart2": "db9807a970794a9174e11425a58fa5fd86fa54377453d02efe2b91d8af164e66",
+    "mh1902t/sdk-replay/freertos/uart1+uart2": "e452760ab1ed9febaac4b30f187724dc08188f44e290e5923f7203c2c081c06b"
+  },
+  "payload_sha256": {
+    "mh1902t/sdk-reference/bare/uart1": "b08631619a18ce427aeeae33d69368ffbbc8ad41512af02951f0f322e9dc47a3",
+    "mh1902t/sdk-reference/bare/uart2": "8bfdec8cc293b937938630d264fc86011d3647f4c49f6f70ed2bc4d7e0833134",
+    "mh1902t/sdk-reference/bare/uart1+uart2": "544dee12bb0fa99f6d055f569dff77f1ce649aaca49667a6600da51df9fb3934",
+    "mh1902t/sdk-replay/bare/uart1": "bdd3c0f0b5702fc8d1eb2fa1f0d2871720322fb9b8e02998611e07ff4e0bab4d",
+    "mh1902t/sdk-replay/bare/uart2": "f717573f0ae48684b1251bf327f988c875b5b363c1740f1c3919bd9a8eed90c3",
+    "mh1902t/sdk-replay/bare/uart1+uart2": "c19e18a1d3a242c7d53448a76e338829fc3ac2928c105bbe473e943bd28872d2",
+    "mh1902t/sdk-reference/freertos/uart1": "b0a0ca076dd102dd74e256fb43617dc0b0ffb176b2784b199ea2648e4aeb38d4",
+    "mh1902t/sdk-reference/freertos/uart2": "eac74aac4f42e7dc2e5b676bc7c78dfb2f1392bc13d0eee0e76c282584db2f35",
+    "mh1902t/sdk-reference/freertos/uart1+uart2": "2b3e45bf9c8f864bd43b80af317e05d018601b976462db9268af453ebc59b626",
+    "mh1902t/sdk-replay/freertos/uart1": "e34d95e726556a49bbee79f17ca836b81356b1fb9e9657520c1e989074617094",
+    "mh1902t/sdk-replay/freertos/uart2": "8f757207909a4a104f95cbf85103dce35ce5c7c4a9fc2163c615c3e7a9d0d4c9",
+    "mh1902t/sdk-replay/freertos/uart1+uart2": "688b326d685acc870bbf115727c3214b91c419a43470ee2f31ddfd165a8aa2b4"
+  },
+  "layout": {
+    "mh1902t/sdk-reference/bare/uart1": {
+      "load": 5564,
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 5176",
+        ".data 0x20000000 192",
+        ".bss 0x200000c0 48"
+      ],
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 5176/5176",
+        "0x010024fc -> 0x20000000 192/192"
+      ]
+    },
+    "mh1902t/sdk-reference/bare/uart2": {
+      "load": 5700,
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 5312",
+        ".data 0x20000000 192",
+        ".bss 0x200000c0 48"
+      ],
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 5312/5312",
+        "0x01002584 -> 0x20000000 192/192"
+      ]
+    },
+    "mh1902t/sdk-reference/bare/uart1+uart2": {
+      "load": 8920,
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 8344",
+        ".data 0x20000000 380",
+        ".bss 0x2000017c 68"
+      ],
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 8344/8344",
+        "0x0100315c -> 0x20000000 380/380"
+      ]
+    },
+    "mh1902t/sdk-replay/bare/uart1": {
+      "load": 11508,
+      "overlay": 10908,
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".entry 0x010010c4 196",
+        ".sim 0x00100000 10908",
+        ".data 0x20000000 208",
+        ".bss 0x200000d0 152"
+      ],
+      "segments": [
+        "0x00100000 -> 0x00100000 10908/10908",
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 196/196",
+        "0x01001188 -> 0x20000000 208/208"
+      ]
+    },
+    "mh1902t/sdk-replay/bare/uart2": {
+      "load": 11604,
+      "overlay": 11004,
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".entry 0x010010c4 196",
+        ".sim 0x00100000 11004",
+        ".data 0x20000000 208",
+        ".bss 0x200000d0 176"
+      ],
+      "segments": [
+        "0x00100000 -> 0x00100000 11004/11004",
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 196/196",
+        "0x01001188 -> 0x20000000 208/208"
+      ]
+    },
+    "mh1902t/sdk-replay/bare/uart1+uart2": {
+      "load": 19268,
+      "overlay": 18464,
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".entry 0x010010c4 204",
+        ".sim 0x00100000 18464",
+        ".data 0x20000000 404",
+        ".bss 0x20000194 260"
+      ],
+      "segments": [
+        "0x00100000 -> 0x00100000 18464/18464",
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 204/204",
+        "0x01001190 -> 0x20000000 404/404"
+      ]
+    },
+    "mh1902t/sdk-reference/freertos/uart1": {
+      "load": 8460,
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 8068",
+        ".data 0x20000000 196",
+        ".bss 0x200000c8 2400"
+      ],
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 8068/8068",
+        "0x01003048 -> 0x20000000 196/196"
+      ]
+    },
+    "mh1902t/sdk-reference/freertos/uart2": {
+      "load": 8600,
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 8208",
+        ".data 0x20000000 196",
+        ".bss 0x200000c8 2400"
+      ],
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 8208/8208",
+        "0x010030d4 -> 0x20000000 196/196"
+      ]
+    },
+    "mh1902t/sdk-reference/freertos/uart1+uart2": {
+      "load": 11808,
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 11228",
+        ".data 0x20000000 384",
+        ".bss 0x20000180 2416"
+      ],
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 11228/11228",
+        "0x01003ca0 -> 0x20000000 384/384"
+      ]
+    },
+    "mh1902t/sdk-replay/freertos/uart1": {
+      "load": 14408,
+      "overlay": 13804,
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".entry 0x010010c4 196",
+        ".sim 0x00100000 13804",
+        ".data 0x20000000 212",
+        ".bss 0x200000d8 2496"
+      ],
+      "segments": [
+        "0x00100000 -> 0x00100000 13804/13804",
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 196/196",
+        "0x01001188 -> 0x20000000 212/212"
+      ]
+    },
+    "mh1902t/sdk-replay/freertos/uart2": {
+      "load": 14472,
+      "overlay": 13868,
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".entry 0x010010c4 196",
+        ".sim 0x00100000 13868",
+        ".data 0x20000000 212",
+        ".bss 0x200000d8 2520"
+      ],
+      "segments": [
+        "0x00100000 -> 0x00100000 13868/13868",
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 196/196",
+        "0x01001188 -> 0x20000000 212/212"
+      ]
+    },
+    "mh1902t/sdk-replay/freertos/uart1+uart2": {
+      "load": 22208,
+      "overlay": 21400,
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".entry 0x010010c4 204",
+        ".sim 0x00100000 21400",
+        ".data 0x20000000 408",
+        ".bss 0x20000198 2608"
+      ],
+      "segments": [
+        "0x00100000 -> 0x00100000 21400/21400",
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 204/204",
+        "0x01001190 -> 0x20000000 408/408"
+      ]
+    }
+  }
+}

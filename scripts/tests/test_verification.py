@@ -783,7 +783,7 @@ class Logs(unittest.TestCase):
                              f"PASS {runtime} reference handoff, IRQ9{serial}, three beats and bad init rejection"])
         faults = [f"{case.split('.')[-1]} ({case}) ... ok" for case in ev.FAULTS]
         text = "\n".join([cd.MODEL_COMMAND, *qemu, cd.FAULT_COMMAND, *faults, f"Ran {len(faults)} tests in 0s", "OK"])
-        self.assertIn("39/39", cd.analyze("mh1902t", text))
+        self.assertIn("40/40", cd.analyze("mh1902t", text))
         self.assertIn("17/17 SDK replays", cd.analyze("mh1902t", text))
         for bad in (text.replace(" ... ok", " ... skipped", 1), text.replace(" ... ok", " ... ERROR", 1),
                     text.replace(faults[0], faults[0][:-2]+"skipped\n"+faults[0]),
@@ -1185,12 +1185,15 @@ class Logs(unittest.TestCase):
                 log.write_text(original)
                 self.assertFalse(ar.report(folder, revision, source)[1])
             offline.write_text(source_log)
-            fault = ev.FAULTS[0]+") ... "
-            log.write_text(original.replace(fault+"ok", fault+"skipped", 1))
-            failed_export = {}
-            text, passed = ar.report(folder, revision, source, budgets=failed_export)
-            self.assertFalse(passed)
-            self.assertEqual(failed_export, {})
-            self.assertIn("model faults 38/39", text)
-            self.assertIn("test_hardfault_is_not_bad_data skipped", text)
-            self.assertIn("incomplete or failed · completed/success", text)
+            for name in ("test_hardfault_is_not_bad_data", "test_exti2_vector"):
+                with self.subTest(skipped=name):
+                    fault = f"__main__.ModelFaults.{name}) ... "
+                    self.assertIn(fault+"ok", original)
+                    log.write_text(original.replace(fault+"ok", fault+"skipped", 1))
+                    failed_export = {}
+                    text, passed = ar.report(folder, revision, source, budgets=failed_export)
+                    self.assertFalse(passed)
+                    self.assertEqual(failed_export, {})
+                    self.assertIn("model faults 39/40", text)
+                    self.assertIn(name+" skipped", text)
+                    self.assertIn("incomplete or failed · completed/success", text)

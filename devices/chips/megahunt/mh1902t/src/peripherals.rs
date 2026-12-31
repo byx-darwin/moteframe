@@ -4,6 +4,8 @@ use crate::systick_reload;
 
 #[cfg(feature = "adc")]
 pub mod adc;
+#[cfg(feature = "edges")]
+pub mod edges;
 #[cfg(feature = "gpio")]
 pub mod gpio;
 #[cfg(feature = "i2c")]
@@ -26,6 +28,7 @@ pub mod watchdog;
 pub struct Peripheral(u32);
 
 #[cfg(any(
+    feature = "edges",
     feature = "i2c",
     feature = "spi",
     feature = "pwm",
@@ -57,6 +60,7 @@ pub enum Port {
 pub enum Register {
     /// An address from an enabled driver. Use `Self::access` for transfer width.
     #[cfg(any(
+        feature = "edges",
         feature = "i2c",
         feature = "spi",
         feature = "pwm",
@@ -133,6 +137,7 @@ impl Register {
     #[must_use]
     #[cfg_attr(
         any(
+            feature = "edges",
             feature = "i2c",
             feature = "spi",
             feature = "pwm",
@@ -150,6 +155,7 @@ impl Register {
     pub const fn address(self) -> u32 {
         match self {
             #[cfg(any(
+                feature = "edges",
                 feature = "i2c",
                 feature = "spi",
                 feature = "pwm",

@@ -56,6 +56,8 @@ macro_rules! init_ram {
 /// Pass the application's pre-VTOR assembly (or `""`) and bind the `entry`
 /// symbol and `timer0`, `uart1`, `uart2` integer flags in the invocation.
 /// Disabled IRQs go to `Unexpected`. The final binary provides all handlers.
+/// Pass a second argument `exti2` to bind GPIOC IRQ15 to `Exti2Irq`. This
+/// selects the vector only. Firmware still owns the shared NVIC line.
 ///
 /// # Safety
 /// Invoke once in a privileged Thumb-2 image using [`LINKER_SCRIPT`].
@@ -66,6 +68,18 @@ macro_rules! init_ram {
 #[macro_export]
 macro_rules! startup {
     ($before_vtor:expr) => {
+        $crate::startup!(@emit $before_vtor, ".rept 19\n.word Unexpected\n.endr")
+    };
+    ($before_vtor:expr, exti2) => {
+        $crate::startup!(@emit $before_vtor, r".rept 5
+.word Unexpected
+.endr
+.word Exti2Irq
+.rept 13
+.word Unexpected
+.endr")
+    };
+    (@emit $before_vtor:expr, $irq10_to_28:literal) => {
         concat!(
             r#".syntax unified
 .thumb
@@ -93,9 +107,9 @@ ReferenceVectors:
 .else
 .word Unexpected
 .endif
-.rept 19
-.word Unexpected
-.endr
+"#,
+            $irq10_to_28,
+            r#"
 .if {uart2}
 .word Uart2Irq
 .else

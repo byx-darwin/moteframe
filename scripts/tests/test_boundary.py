@@ -86,7 +86,8 @@ class BoundaryTests(unittest.TestCase):
             "examples/external-mh1902t/src/standalone.rs", "examples/external-mh1902t/build.rs",
             "scripts/probes/migration-runtime.json", "scripts/probes/migration-build.json",
             "scripts/probes/migration-tasks.json", "scripts/runtime_probe.py",
-            "scripts/probes/migration-uart.json", "scripts/uart_probe.py",
+            "scripts/probes/migration-uart.json", "scripts/probes/migration-pins.json",
+            "scripts/probes/migration-exti.json", "scripts/uart_probe.py",
             "scripts/probes/uart-irq/Cargo.lock", "scripts/probes/uart-irq/build.rs", "scripts/probes/uart-irq/main.rs",
             "scripts/probes/freertos-task/Cargo.lock", "scripts/probes/freertos-task/build.rs",
             "scripts/probes/freertos-task/main.rs", "scripts/probes/freertos-task/policy.c",
@@ -327,9 +328,9 @@ class BoundaryTests(unittest.TestCase):
             fw + "src/replay_main.rs", fw + "src/optional.rs", fw + "src/optional_replay.rs",
             fw + "src/uart1.rs", fw + "src/uart1_replay.rs", fw + "uart1_replay.x",
             fw + "src/serial.rs", fw + "src/uart2.rs", fw + "src/uart2_replay.rs",
-            chip + "tests/gpio.rs", chip + "tests/pwm2.rs",
+            chip + "tests/edges.rs", chip + "tests/gpio.rs", chip + "tests/pwm2.rs",
             chip + "tests/optional.rs", chip + "tests/uart1.rs", chip + "tests/uart2.rs",
-            *(chip + "src/peripherals/" + module + ".rs" for module in ("gpio", "i2c", "spi", "pwm", "watchdog", "adc", "uart", "uart1", "uart2")),
+            *(chip + "src/peripherals/" + module + ".rs" for module in ("edges", "gpio", "i2c", "spi", "pwm", "watchdog", "adc", "uart", "uart1", "uart2")),
         ]), [])
         for path in ["sdk/driver.c", "target/model.elf", "boot.bin", "chip.pdf", "private.json"]:
             for prefix in [chip, fw]:
