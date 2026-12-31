@@ -142,6 +142,7 @@ def check_links(root, source, text):
             headings = (line.lstrip("#").strip() for kind, line in markdown(body, keep_code=True)
                         if kind is None and re.match(r"^#{1,6} ", line))
             anchors = {re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-") for h in headings}
+            anchors.update(re.findall(r'^<a id="([a-z0-9-]+)"></a>$', prose(body), re.M))
             if fragment not in anchors:
                 raise ValueError(f"{origin}: missing heading in {target.relative_to(root)}")
     return text
@@ -340,6 +341,9 @@ def verify_lock(root, expected):
 
 
 RESOURCES = (
+    "scripts/skill_distribution.py", "scripts/skill_host_probe.py",
+    "scripts/skill_package.py", "scripts/skill_export.py", "scripts/tests/test_skill_package.py",
+    "scripts/tests/test_skill_distribution.py", "docs/skill-distribution.md",
     "scripts/probes/migration-uart.json", "scripts/uart_probe.py",
     "scripts/probes/uart-irq/Cargo.lock", "scripts/probes/uart-irq/build.rs", "scripts/probes/uart-irq/main.rs",
     "scripts/probes/migration-tasks.json", "scripts/runtime_probe.py",

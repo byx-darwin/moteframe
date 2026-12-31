@@ -74,7 +74,10 @@ class BoundaryTests(unittest.TestCase):
         )
         approved = [f".agents/skills/embedded-{name}/SKILL.md" for name in skills]
         approved.extend(["docs/plans/2026-12-08-embedded-rust-skills.md", "embedded-skills.lock.json",
-                         "scripts/check_skills.py", "scripts/tests/test_skills.py"])
+                         "scripts/check_skills.py", "scripts/tests/test_skills.py",
+                         "scripts/skill_distribution.py", "scripts/skill_host_probe.py",
+                         "scripts/skill_package.py", "scripts/skill_export.py", "scripts/tests/test_skill_package.py",
+                         "scripts/tests/test_skill_distribution.py", "docs/skill-distribution.md"])
         approved.extend(f"docs/standards/{name}.md" for name in (
             "README", "rust-coding", "runtime-safety", "module-design", "hal-contract", "downstream", "verification", "history"
         ))
@@ -116,7 +119,11 @@ class BoundaryTests(unittest.TestCase):
             ".agents/skills/embedded-circuit-check/netlist.json",
             ".agents/skills/embedded-no-std/dump.bin",
             ".agents/skills/embedded-no-std/private.md",
-            ".agents/skills/embedded-unreviewed/SKILL.md",
+            ".agents/skills/embedded-unreviewed/SKILL.md", ".agents/skills.lock",
+            "scripts/skill_distribution.local.py", "scripts/skill_host_probe.local.py",
+            "scripts/skill_package.local.py", "scripts/skill_export.local.py", "scripts/tests/test_skill_package.local.py",
+            ".agents/moteframe/manifest.json", ".agents/skills.zip",
+            "scripts/tests/test_skill_distribution.local.py", "docs/skill-distribution.local.md",
             "scripts/device_profiles.local.py", "scripts/tests/test_profiles.local.py",
             "scripts/arm_image.local.py", "scripts/python_cases.local.py", "scripts/tests/test_maintenance.local.py",
             "scripts/ci_cases.local.py", "scripts/doctor.local.py", "scripts/ci_details.local.py",
