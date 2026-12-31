@@ -139,6 +139,8 @@ class Delivery(unittest.TestCase):
 
     def test_identity_and_reservations(self):
         from scripts import profile_budget as budget
+        with self.assertRaisesRegex(ValueError, "host"):
+            budget.providers("mh1902t-bringup v1|freertos\nmoteframe-firmware-build v0.1.0|")
         with self.assertRaises(ValueError):
             budget.providers("trouble-host v1|central\ntrouble-host v2|scan")
         diag = dict(sh_addr=4096, sh_size=256)

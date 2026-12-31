@@ -1,0 +1,12 @@
+[package]
+name = "moteframe-firmware-build"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+license = "Apache-2.0"
+description = "Host build helper for a pinned FreeRTOS kernel on MH1902T"
+include = ["Cargo.toml", "README.md", "src/**", "moteframe_freertos.h"]
+
+[lints]
+workspace = true

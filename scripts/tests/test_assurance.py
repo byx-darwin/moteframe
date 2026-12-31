@@ -145,6 +145,134 @@ class Assurance(unittest.TestCase):
         with self.assertRaises(ValueError):
             device_graph([pkg])
 
+    def test_runtime_is_not_a_device_provider(self):
+        from scripts.assurance import device_graph, target_tree
+        for name in ("mh1902t-rt", "moteframe-firmware-build"):
+            for kind in (None, "build"):
+                dep = dict(name=name, rename="renamed", kind=kind, source="registry",
+                           optional=True, target='cfg(target_os = "none")', features=[])
+                chip = dict(name="chip", manifest_path=str(ROOT / "devices/chips/chip/Cargo.toml"),
+                            dependencies=[dep], features={})
+                with self.subTest(kind=kind, name=name), self.assertRaisesRegex(ValueError, "runtime dependency"):
+                    device_graph([chip])
+            with self.assertRaisesRegex(ValueError, "runtime dependency"):
+                target_tree(f"0chip v1|\n1helper v1|\n2{name} v0.1.0|")
+
+    def test_runtime_workspace_and_host_edges(self):
+        from scripts.assurance import runtime_contracts
+        rt = ROOT / "devices/runtimes/mh1902t-rt"
+        workspace = dict(name="mh1902t-rt", version="0.1.0", manifest_path=str(rt / "Cargo.toml"),
+                         dependencies=[], targets=[dict(kind=["lib"], src_path=str(rt / "src/lib.rs"))], features={})
+        mh = ROOT / "devices/firmware/mh1902t-bringup"
+        edges = [dict(name="mh1902t-rt", kind=kind, rename=None, path=str(rt), req="=0.1.0",
+                      uses_default_features=False, target=None, features=[], optional=False)
+                 for kind in (None, "build")]
+        name = "moteframe-firmware-build"
+        build = rt.parent / "freertos"
+        tool = dict(workspace, name=name, manifest_path=str(build / "Cargo.toml"),
+                    targets=[dict(kind=["lib"], src_path=str(build / "src/lib.rs"))])
+        helper = dict(edges[1], name=name, optional=True, path=str(build))
+        fw = dict(name="mh1902t-bringup", manifest_path=str(mh / "Cargo.toml"), dependencies=[*edges, helper],
+                  features={"default": [], "freertos": ["dep:" + name]})
+        sample = dict(name="external-mh1902t", manifest_path=str(ROOT / "examples/external-mh1902t/Cargo.toml"),
+                      dependencies=[dict(dep, optional=True) for dep in edges])
+        packages = [workspace, tool]
+        runtime_contracts(packages, [fw, sample])
+        for bad in ([workspace], [tool], [workspace, tool, tool]):
+            with self.assertRaises(ValueError):
+                runtime_contracts(bad, [fw, sample])
+        for change in (dict(name="other"), dict(manifest_path=str(mh / "Cargo.toml")),
+                       dict(dependencies=[dict(name="helper", kind="build")]),
+                       dict(targets=[dict(kind=["lib"], src_path=str(mh / "src/main.rs"))]),
+                       dict(targets=[dict(kind=["lib"]), dict(kind=["custom-build"])])):
+            for index in (0, 1):
+                changed = packages.copy()
+                changed[index] = dict(packages[index], **change)
+                with self.subTest(change=change, index=index), self.assertRaises(ValueError):
+                    runtime_contracts(changed, [fw, sample])
+        for change in (dict(req="*"), dict(rename="alias"), dict(target="cfg(unix)"),
+                       dict(source="registry"), dict(uses_default_features=True),
+                       dict(path=str(mh)), dict(features=["extra"]), dict(kind=None)):
+            for index in (1, 2):
+                deps = fw["dependencies"].copy()
+                deps[index] = dict(deps[index], **change)
+                with self.subTest(change=change, index=index), self.assertRaises(ValueError):
+                    runtime_contracts(packages, [dict(fw, dependencies=deps), sample])
+        for change in (dict(freertos=[]), dict(default=["freertos"]), dict(logging=["dep:" + name])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                runtime_contracts(packages, [dict(fw, features=fw["features"] | change), sample])
+        for changed in ([fw], [sample], [fw, dict(sample, dependencies=edges)], [dict(fw, dependencies=edges), sample],
+                        [dict(fw, dependencies=[*edges, dict(helper, optional=False)]), sample],
+                        [dict(fw, dependencies=[*edges, helper, helper]), sample],
+                        [fw, dict(sample, dependencies=[*sample["dependencies"], helper])],
+                        [dict(fw, dependencies=[edges[0], helper]), sample], [fw, sample, dict(fw, name="fr8029d-bringup")]):
+            with self.assertRaises(ValueError):
+                runtime_contracts(packages, changed)
+
+    def test_transitive_runtime_owners(self):
+        from scripts.assurance import runtime_consumers
+        # A secondary workspace member can activate an optional helper on just one target.
+        names = ["fr8029dp-bringup", "fr8029dp-product-link", "adapter", "mh1902t-rt"]
+        packages = [dict(id=n, name=n) for n in names]
+        nodes = [dict(id=n, deps=[]) for n in names]
+        meta = dict(packages=packages, workspace_members=names[:2], resolve=dict(nodes=nodes))
+        nodes[1]["deps"] = [dict(pkg=names[2], name="helper",
+                                dep_kinds=[dict(kind="build", target='cfg(target_os = "none")')])]
+        edge = dict(pkg=names[3], name="alias", dep_kinds=[dict(kind="dev")])
+        nodes[2]["deps"] = [edge]
+        self.assertCountEqual([p["name"] for p in runtime_consumers(meta)], names[:2])
+        for name in ("mh1902t-rt", "moteframe-firmware-build"):
+            packages[-1]["name"] = name
+            for kind in (None, "build"):
+                edge["dep_kinds"] = [dict(kind="dev"), dict(kind=kind)]
+                with self.subTest(kind=kind, name=name), self.assertRaisesRegex(ValueError, "indirect runtime"):
+                    runtime_consumers(meta)
+
+    def test_build_helper_is_activated_only_for_freertos(self):
+        from scripts.assurance import mh_build_tree
+        template = f"1mh1902t-rt v0.1.0 ({ROOT}/devices/runtimes/mh1902t-rt)|"
+        helper = f"1moteframe-firmware-build v0.1.0 ({ROOT}/devices/runtimes/freertos)|"
+        for rtos in (False, True):
+            flags = "default," + ("freertos," if rtos else "") + "sdk-reference"
+            header = f"0mh1902t-bringup v0.1.0 ({ROOT}/devices/firmware/mh1902t-bringup)|{flags}"
+            lines = [header, template] + ([helper] if rtos else [])
+            mh_build_tree("\n".join(lines), rtos)
+            for bad in (lines + [helper], lines[:-1], [header, helper], lines + ["2other v1|"]):
+                with self.subTest(rtos=rtos), self.assertRaises(ValueError):
+                    mh_build_tree("\n".join(bad), rtos)
+
+    def test_mh_runtime_in_release_declarations(self):
+        from unittest.mock import patch
+        manifest = ROOT / "examples/external-mh1902t/Cargo.toml"
+        features = ["uart1", "uart2"]
+        packages = {"mh1902t-chip": features, "mh1902t-rt": []}
+        record = dict(bin="external-mh1902t-startup", revision=delivery.git_output(ROOT, "rev-parse", "HEAD").strip(),
+                      profile=dict(target="thumbv7m-none-eabi", features=["startup", *features], framework=packages))
+        delivery.resolved(record, manifest)
+        providers = delivery.framework_providers(ROOT)
+        providers["mh1902t-rt"] = manifest
+        with patch.object(delivery, "framework_providers", return_value=providers), \
+                self.assertRaisesRegex(ValueError, "unexpected local framework"):
+            delivery.resolved(record, manifest)
+        del packages["mh1902t-rt"]
+        with self.assertRaisesRegex(ValueError, "unexpected release dependencies"):
+            delivery.resolved(record, manifest)
+        del providers["mh1902t-rt"]
+        with patch.object(delivery, "framework_providers", return_value=providers), \
+                self.assertRaisesRegex(ValueError, "selected runtime unavailable"):
+            delivery.resolved(record, manifest)
+
+    def test_pre_runtime_framework_providers(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for folder, name in ((root, "base"), (root / "devices", "board")):
+                (folder / "src").mkdir(parents=True)
+                (folder / "src/lib.rs").write_text("")
+                (folder / "Cargo.toml").write_text(
+                    f'[workspace]\n[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2024"\n')
+            self.assertEqual(set(delivery.framework_providers(root)), {"base", "board"})
+
     def test_default_drift(self):
         from scripts.assurance import defaults, PORTABLE
         packages = [dict(name=name, features={}) for name in PORTABLE]
@@ -940,7 +1068,7 @@ class Assurance(unittest.TestCase):
         from unittest.mock import patch
         self.assertEqual(len(set(evidence.UART1)), 26)
         self.assertEqual(len(set(evidence.UART2)), 14)
-        self.assertEqual((len(evidence.FAULTS), len(evidence.RECOVERY), len(evidence.REPLAY)), (26, 16, 17))
+        self.assertEqual((len(evidence.FAULTS), len(evidence.RECOVERY), len(evidence.REPLAY)), (36, 16, 17))
         self.assertEqual(evidence.CHECKS.keys(), assurance.DEVICE_GROUPS.keys())
         for name, checks in evidence.CHECKS.items():
             results = list(map(outcomes, checks))

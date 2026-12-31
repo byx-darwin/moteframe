@@ -1,0 +1,53 @@
+{
+  "base_sha256": "93e421e5bc9772265e146d64e34c8c48f2346e2b9e915006a79ad58369ee6897",
+  "capture": {
+    "head": "1fb3d1a2cc40c9e9e0b77cf986e0606eee05fa0a",
+    "source_sha256": "9df97893c43fe52773a4bf453f8d57bca391df3b379a3629a62a70f5afd5c1ed",
+    "collector_sha256": "575a9d67c8d1e227086d270307fd4b633bdd46917bf59802dc7debf246c8d604"
+  },
+  "inputs": {
+    "devices/firmware/mh1902t-bringup/Cargo.lock": "010a951cb2c326c9625bd3f6a9cd1ce1f76922843ccb56ecf0698174cc150fce",
+    "devices/firmware/mh1902t-bringup/Cargo.toml": "ed6da40d7fc6b2f664e8fa11037dcd819167bb4ebcb0aba505fd0405ab7657b6",
+    "devices/firmware/mh1902t-bringup/build.rs": "2679fc933e36306d829321cc717d8dc7a70140fa3a67fb2478d4031a48ebd0b8",
+    "devices/firmware/mh1902t-bringup/model.x": "865390ecdebf5f1953204ddf1dcc58231276b885bc5b4de2248d6ee605a5a511",
+    "devices/firmware/mh1902t-bringup/reference.x": "970211b7a7e854bd8228d062d4dd0e10e1addf9e03eb0c3df2b1731223251a69",
+    "devices/firmware/mh1902t-bringup/src/main.rs": "b18bd4560163e50a53f8f72fc1c6fa11a9cf11800843ac3686fefda7cfead388",
+    "devices/firmware/mh1902t-bringup/src/reference.rs": "88582e63217354987952c68c3282e470567c3d4752a57cecf21ae6964bac56e5",
+    "devices/firmware/mh1902t-bringup/src/reference.s": "00dbfd5e8753ed04c444026ad24736e9ef09b3a76cd3fb0c19c7f8b7ae5071ba",
+    "devices/firmware/mh1902t-bringup/src/reset.s": "cdbf5eb1d7ceac36cd001a92706fc52bbd7d20ae15f99e506e34be76a273fc9b",
+    "devices/runtimes/Cargo.lock": "4932b7431f6c71b59d607b9a9d02690ad9685ef2b190151372277dc846804b3b",
+    "devices/runtimes/Cargo.toml": "5db6cb5363b65e14daa6da3991302bb8ec4eb154e5f07b6d5a7c3d4058732b5d",
+    "devices/runtimes/mh1902t-rt/Cargo.toml": "e975f2cf3f0dcf9347d7645eeaf9b8977e42bac85dba8e40fbb39ba6b1bcf8ba",
+    "devices/runtimes/mh1902t-rt/sections.x": "c7992d7e6fbbea1efe1b702b25fe565f7467305d2c1468ebc3b4840c0c138100",
+    "devices/runtimes/mh1902t-rt/src/lib.rs": "a4013c7bf3a02f579975ceffd638abc8c12c302925eab43f9a6f461a8f3a80a0",
+    "examples/external-mh1902t/Cargo.lock": "4373a04e0d27e4d98e0c2c7089b8bf42bc9352a717c7a5cd38020d01af883aff",
+    "examples/external-mh1902t/Cargo.toml": "4ac3bb586b75d643333e5f59a9b6d67c126e8db9fcbb785cfce2d0d023ec7aa6",
+    "examples/external-mh1902t/build.rs": "61f65b2b4f765039e191ca93669cbbbf43507bc4632ff94ae3e1646feb5ad752",
+    "examples/external-mh1902t/src/standalone.rs": "5973acf897a26ab16574902348db6092a982b1dc7e2446e2c960f3e4362c3c09"
+  },
+  "elf_sha256": {
+    "mh1902t/offline-model/bare/off": "77abe58ac04239e9164a6c785c3afed59222d458d09694db8e2921e80befcf55",
+    "mh1902t/sdk-reference/bare/off": "899b8b48245bd8fb3c51019091629b045cc8ecea75b3a80c88d337be9fb0393d",
+    "mh1902t/sdk-reference/bare/uart1": "49b7206ee0ed75483aefd40cc8b648db8e29112509a8a62c984e75a1b554322a",
+    "mh1902t/sdk-reference/bare/uart2": "d4585d04be8354e76bab717c0f7ec9d5ed3662b5ebfd3bf2f41edbf9a340f1e4",
+    "mh1902t/sdk-reference/bare/uart1+uart2": "20fa8ac761e7e8991258d5894b535bef39d9a76c776d48b6d362478fd122c427",
+    "mh1902t/sdk-replay/bare/off": "bf02021bcd16bf3a71b923ae1f9e3106900c8dda7d49ad0af0005de85ef189e3",
+    "mh1902t/sdk-replay/bare/uart1": "b3307457a983a60be7a270a278ebe9bbf4fe3b56d1bab54a0308ce2e2a80bfdb",
+    "mh1902t/sdk-replay/bare/uart2": "1b129db4b71a39a8dea39cae5ad566a7094a13b886040194df325b42327c0267",
+    "mh1902t/sdk-replay/bare/uart1+uart2": "ad9d0c559696b9ac4a348b189e36481c9e2f671b23815ab5862d75ba0d17320c",
+    "mh1902t/offline-model/freertos/off": "206a23faa8cd6264906a1d8835c5e0940fda2807ac764c99cc831bbd6d273155",
+    "mh1902t/sdk-reference/freertos/off": "fefeeaa0d3a209ff0f9b09e74602ce20b463f9c7ef9d628662c6897171f5d1d0",
+    "mh1902t/sdk-reference/freertos/uart1": "ebc7f89db541bb7586474dad748e64984e48fd81b6941617f9a8b2b4b0cf8281",
+    "mh1902t/sdk-reference/freertos/uart2": "34a803713b1809fe26d26e98e7bfb362bd0726cfb27d66376069baee105844a0",
+    "mh1902t/sdk-reference/freertos/uart1+uart2": "a814c207a452bc1de1e3b9565ca543289857a60c1db457d1723a8059839e2f77",
+    "mh1902t/sdk-replay/freertos/off": "c5767943408b1b95d8323930994f50d086d8e1267920705f788ce4de6874e65c",
+    "mh1902t/sdk-replay/freertos/uart1": "0e26df9253553f43991819c6446ba03e682ecec98064a5618e265e0ea73617b4",
+    "mh1902t/sdk-replay/freertos/uart2": "0a1f91b653929e4b32e6d59e58ba5df874fde0bb814f829f3e9ba207fa28d4a6",
+    "mh1902t/sdk-replay/freertos/uart1+uart2": "f97cfda69c091f96d04dc13e43f4c8ea7e208cf8dd1ca0a173e6e09d979a0e9e"
+  },
+  "payload_sha256": {
+    "mh1902t/sdk-reference/bare/uart2": "b687ec6c35eaf78a41d04e9decbe968d17eef209b7eb9c0f7b15eb7c76f72384",
+    "mh1902t/sdk-replay/bare/uart1": "20a5c8c987149e314c216720377d10c0eb0070afb73b1b4a092c63ff18d261af",
+    "mh1902t/sdk-replay/freertos/uart1+uart2": "ea20ec8171f01d044cb3896a0c74c4b1a53469b654cdd50e2e6bb06d8432b3d1"
+  }
+}

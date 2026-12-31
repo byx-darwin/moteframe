@@ -27,8 +27,9 @@ class ModelFaults(unittest.TestCase):
         shutil.copytree(devices.parent / crate, root / crate, ignore=shutil.ignore_patterns("target"))
         self.fw = self.tmp / "firmware" / check.ROOT.name
         for part in ("firmware/" + check.ROOT.name, "chips/megahunt/mh1902t",
-                     "crates/moteframe-services", "runtimes/freertos"):
+                     "crates/moteframe-services", "runtimes"):
             shutil.copytree(devices / part, self.tmp / part, ignore=shutil.ignore_patterns("target", "artifacts"))
+        self.runtime = self.tmp / "runtimes/mh1902t-rt/src/lib.rs"
         workspace = (devices / "Cargo.toml").read_text()
         (self.tmp / "Cargo.toml").write_text(
             '[workspace]\nmembers = ["chips/megahunt/mh1902t", "crates/moteframe-services"]\n' + workspace[workspace.index("resolver ="):])
@@ -86,7 +87,7 @@ class ModelFaults(unittest.TestCase):
                     symbols = check.tables(image.read_bytes())[2]
                     for sym in ("UART2_PORT", "UART2_OWNED", "Uart2Irq"):
                         self.assertEqual(sym in symbols, "uart2" in features)
-        self.change("src/reference.s", ".word Uart2Irq", ".word Uart1Irq")
+        self.change(self.runtime, ".word Uart2Irq", ".word Uart1Irq")
         for rtos in (False, True):
             wrong = self.build(rtos, profile="sdk-reference,uart1,uart2")
             with self.assertRaisesRegex(SystemExit, "IRQ 29"):
@@ -188,7 +189,7 @@ class ModelFaults(unittest.TestCase):
             self.assertNotIn("Uart1Irq", symbols)
             self.assertNotIn("UART1_PORT", symbols)
 
-        self.change("src/reference.s", ".word Uart1Irq", ".word Unexpected")
+        self.change(self.runtime, ".word Uart1Irq", ".word Unexpected")
         for rtos in (False, True):
             wrong = self.build(rtos, profile="sdk-reference,uart1")
             with self.assertRaisesRegex(SystemExit, "IRQ 6"):
@@ -386,18 +387,63 @@ class ModelFaults(unittest.TestCase):
                     with self.subTest(freertos=rtos, features=features, fault=fault):
                         check.run_replay(data, code, fault, uart_only=False)
 
+        self.check_early_clear("sdk-replay,pwm,watchdog", ("OPTIONAL_STAGE", "DIAGNOSTIC", "CLEANUP"))
+
+    def test_runtime_owners(self):
+        self.check_early_clear("sdk-replay,uart1,uart2",
+                               ("OPTIONAL_STAGE", "DIAGNOSTIC", "CLEANUP", "UART1_OWNED", "UART2_OWNED"))
+
+    def check_early_clear(self, profile, names):
         # Poison previous-boot state, then assert it is gone before VTOR.
         # BSS initialization later in Reset must not hide an unsafe window.
-        names = ("OPTIONAL_STAGE", "DIAGNOSTIC", "CLEANUP")
         seed = "".join(f"    ldr r0, ={name}\n    str r1, [r0]\n" for name in names)
         guard = "".join(f"    ldr r0, ={name}\n    ldr r1, [r0]\n"
                         "    cmp r1, #0\n    bne Unexpected\n" for name in names)
-        self.change("src/reference.s", "    msr msp, r0", "    msr msp, r0\n    movs r1, #5\n" + seed)
-        self.change("src/reference.s", "    ldr r0, =0xe000ed08", guard + "    ldr r0, =0xe000ed08")
+        self.change(self.runtime, "    msr msp, r0", "    msr msp, r0\n    movs r1, #5\n" + seed)
+        self.change(self.runtime, "    ldr r0, =0xe000ed08", guard + "    ldr r0, =0xe000ed08")
         for rtos in (False, True):
             with self.subTest(freertos=rtos, stale_owner=True):
-                data = self.build(rtos, profile="sdk-replay,pwm,watchdog").read_bytes()
+                data = self.build(rtos, profile=profile).read_bytes()
                 check.run_replay(data, 0, uart_only=False)
+
+    def test_runtime_exceptions(self):
+        # Check every reserved slot and scheduler owner against the actual ELF.
+        for rtos in (False, True):
+            image = self.build(rtos, profile="sdk-reference")
+            data = image.read_bytes()
+            table, = [s[4] for s in check.tables(data)[1] if s[3] == 0x01001000]
+            wrong = self.tmp / "vector.elf"
+            for slot in (4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15):
+                with self.subTest(rtos=rtos, vector=slot):
+                    corrupt = bytearray(data)
+                    corrupt[table+4*slot:table+4*slot+4] = data[table+4:table+8]
+                    wrong.write_bytes(corrupt)
+                    with self.assertRaisesRegex(SystemExit, "Wrong vector"):
+                        check.check_image(wrong, rtos, reference=True, verbose=False)
+        # The official CM3 port provides these. A second provider must fail at link.
+        src = self.fw / "src/reference.rs"
+        old = src.read_text()
+        for handler in ("Svc", "PendSv", "SysTick"):
+            with self.subTest(duplicate=handler):
+                src.write_text(old + f'\n#[unsafe(no_mangle)] extern "C" fn {handler}() {{}}\n')
+                self.build(True, "duplicate symbol: " + handler, "sdk-reference")
+
+    def test_runtime_layout(self):
+        # Changing just the embedded script must invalidate the final link,
+        # even when Cargo reuses the same target directory and the kernel is off.
+        layout = self.runtime.parents[1] / "sections.x"
+        original = layout.read_bytes()
+        good = self.build(False, profile="sdk-reference").read_bytes()
+        layout.write_bytes(original + b'ASSERT(SIZEOF(.vectors) == 4, "changed runtime layout")\n')
+        self.build(False, "changed runtime layout", "sdk-reference")
+        layout.write_bytes(original)
+        self.assertEqual(self.build(False, profile="sdk-reference").read_bytes(), good)
+        # Exercise the packaged section assertions, independently of reference limits.
+        self.change("reference.x", "__stack_top - 2048", "__stack_top - 2044")
+        self.build(False, "unaligned MSP", "sdk-reference")
+        self.change("reference.x", "__stack_top - 2044", "__stack_top - 2048")
+        self.change(self.runtime, ".rept 19", ".rept 18")
+        self.build(False, "invalid MH1902T vector count", "sdk-reference")
 
     def test_reference_faults(self):
         for rtos in (False, True):
@@ -419,13 +465,13 @@ class ModelFaults(unittest.TestCase):
         check.run_replay(self.build(True, profile="sdk-replay").read_bytes(), 17)
 
     def test_reference_bss(self):
-        self.change("src/reference.s", "str r2, [r0], #4", "adds r0, #4")
+        self.change(self.runtime, "str r2, [r0], #4", "adds r0, #4")
         for rtos in (False, True):
             with self.subTest(freertos=rtos):
                 check.run_replay(self.build(rtos, profile="sdk-replay").read_bytes(), 10)
 
     def test_wrong_timer_vector(self):
-        self.change("src/reference.s", ".word Timer0", ".word Unexpected")
+        self.change(self.runtime, ".word Timer0", ".word Unexpected")
         for rtos in (False, True):
             with self.subTest(freertos=rtos):
                 image = self.build(rtos, profile="sdk-replay")
@@ -472,7 +518,7 @@ class ModelFaults(unittest.TestCase):
         self.assertEqual(check.simulate(self.build(True)), (1, ["FAIL HEARTBEAT_PERIOD"]))
 
     def test_hardfault_is_not_bad_data(self):
-        self.change("src/reset.s", "bl model_main", "udf #0\n    bl model_main")
+        self.change("src/main.rs", '"bl model_main"', '"udf #0", "bl model_main"')
         for rtos in (False, True):
             with self.subTest(freertos=rtos):
                 result = check.simulate(self.build(rtos))
@@ -481,7 +527,7 @@ class ModelFaults(unittest.TestCase):
                     check.require_init_rejection(result)
 
     def test_skipped_bss(self):
-        self.change("src/reset.s", "str r2, [r0], #4", "adds r0, #4")
+        self.change(self.runtime, "str r2, [r0], #4", "adds r0, #4")
         for rtos in (False, True):
             with self.subTest(freertos=rtos):
                 self.assertEqual(check.simulate(self.build(rtos)), (1, ["FAIL BSS_ERROR"]))
@@ -494,6 +540,124 @@ class ModelFaults(unittest.TestCase):
         subprocess.run(["git", "-C", str(kernel), "checkout", "-q", "--detach", "HEAD"], env=self.env, check=True)
         self.env["FREERTOS_KERNEL_DIR"] = str(kernel)
         return kernel
+
+    def test_kernel_bare(self):
+        # A bare build must not open the checkout or invoke the C compiler.
+        self.env.pop("FREERTOS_KERNEL_DIR", None)
+        self.env["FREERTOS_CLANG"] = str(self.tmp / "missing-clang")
+        check.check_image(self.build(False), verbose=False)
+        self.build(True, "set FREERTOS_KERNEL_DIR")
+
+    def test_kernel_environment(self):
+        # A caller inside another Git worktree can export these variables.
+        # Never use that worktree or index to verify the selected checkout.
+        kernel = self.copy_kernel()
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                     "GIT_OBJECT_DIRECTORY"):
+            self.env[name] = str(self.tmp / name)
+        # Ambient system include paths must not supply the freestanding headers.
+        (self.tmp / "stdint.h").write_text('#error "ambient header"\n')
+        self.env["CPATH"] = self.env["C_INCLUDE_PATH"] = str(self.tmp)
+        self.build(True)
+        extra = kernel / "include/unexpected.h"
+        extra.write_text("/* unexpected */\n")
+        self.build(True, "dirty FreeRTOS")
+        extra.unlink()
+        self.build(True)
+
+    def test_kernel_owner(self):
+        call = "build_kernel(binary, &root)?;"
+        self.change("build.rs", call, call + "\n    " + call)
+        self.build(True, "duplicate FreeRTOS kernel owner")
+
+        # A second path package has a distinct copy of every Rust static.
+        other = self.tmp / "second"
+        shutil.copytree(self.tmp / "runtimes/freertos", other)
+        manifest = other / "Cargo.toml"
+        metadata = manifest.read_text().split("[lints]")[0].replace('version = "0.1.0"', 'version = "0.1.1"')
+        manifest.write_text(metadata + "\n[workspace]\n")
+        self.change("Cargo.toml", "[build-dependencies]",
+                    '[build-dependencies]\nsecond = { package = "moteframe-firmware-build", path = "../../second" }')
+        subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=self.fw, env=self.env, check=True,
+                       capture_output=True, timeout=60)
+        self.change("build.rs", call + "\n    " + call,
+                    call + '\n    second::build_mh1902t(binary, &root.join("freertos/heartbeat.c"),'
+                    ' second::Profile::Model)?;')
+        self.build(True, "duplicate FreeRTOS kernel owner")
+
+    def test_kernel_port(self):
+        kernel = self.copy_kernel()
+        # A clean index cannot prove that the actual CM3 source matches.
+        port = "portable/GCC/ARM_CM3/port.c"
+        subprocess.run(["git", "-C", str(kernel), "update-index", "--assume-unchanged", port],
+                       env=self.env, check=True)
+        source = kernel / port
+        original = source.read_bytes()
+        self.build(True)
+        record, = (self.tmp / "target").rglob("moteframe-freertos/inputs.txt")
+        receipt = record.read_text()
+        port_id = subprocess.check_output(["git", "-C", str(kernel), "rev-parse", "HEAD:" + port],
+                                          env=self.env, text=True).strip()
+        self.assertIn(f"blob {port_id} kernel/{port}\n", receipt)
+        self.assertNotIn("ARM_CM33", receipt)
+        self.assertNotIn(str(self.tmp), receipt)
+        shutil.copyfile(kernel / "portable/GCC/ARM_CM33_NTZ/non_secure/port.c", source)
+        self.build(True, "dirty FreeRTOS input bytes")
+        self.assertFalse(record.exists(), "failed build left a stale receipt")
+        source.write_bytes(original)
+        self.build(True)
+        self.assertEqual(record.read_text(), receipt)
+        marker = self.tmp / "keep"
+        marker.write_bytes(b"unchanged")
+        record.unlink()
+        record.symlink_to(marker)
+        self.build(True, "redirected FreeRTOS output")
+        self.assertEqual(marker.read_bytes(), b"unchanged")
+
+    def check_redirect(self, header):
+        # A byte-identical header outside the checked tree is still redirected.
+        moved = header.rename(self.tmp / header.name)
+        self.build(True, "missing or redirected FreeRTOS input")
+        header.symlink_to(moved)
+        self.build(True, "missing or redirected FreeRTOS input")
+        header.unlink()
+        moved.rename(header)
+        self.build(True)
+
+    def test_kernel_redirect(self):
+        kernel = self.copy_kernel()
+        self.env["FREERTOS_KERNEL_DIR"] = str(kernel / "include")
+        self.build(True, "FreeRTOS-Kernel V11.2.0 required")
+        self.env["FREERTOS_KERNEL_DIR"] = str(kernel)
+        subprocess.run(["git", "-C", str(kernel), "update-index", "--assume-unchanged",
+                        "include/task.h"], env=self.env, check=True)
+        self.check_redirect(kernel / "include/task.h")
+
+    def test_kernel_version(self):
+        kernel = self.copy_kernel()
+        # A shallow clone may have no older commit. Substitute a different
+        # object ID in its detached HEAD without modifying the source bytes.
+        head = kernel / ".git/HEAD"
+        original = head.read_bytes()
+        tree = subprocess.check_output(["git", "-C", str(kernel), "rev-parse", "HEAD^{tree}"],
+                                       env=self.env)
+        head.write_bytes(tree)
+        self.build(True, "FreeRTOS-Kernel V11.2.0 required")
+        head.write_bytes(original)
+        self.build(True)
+
+    def test_shadow_bridge(self):
+        shared = self.tmp / "runtimes/freertos/moteframe_freertos.h"
+        for directory in (self.fw / "freertos", self.fw / "freertos/freestanding"):
+            with self.subTest(directory=directory.name):
+                local = directory / shared.name
+                self.assertFalse(local.exists())
+                shutil.copyfile(shared, local)
+                try:
+                    self.build(True, "shadowed FreeRTOS bridge")
+                finally:
+                    local.unlink()
+        self.check_redirect(shared)
 
     def test_kernel_preserved_timestamp(self):
         header = self.copy_kernel() / "include/task.h"
@@ -522,6 +686,14 @@ class ModelFaults(unittest.TestCase):
                         self.build(True, "shadowed FreeRTOS header")
                     finally:
                         local.unlink()
+        # An unlisted include can use a new name. Check the compiler's actual
+        # dependencies as well as the preflight checks for duplicate names.
+        adapter = self.fw / "freertos/heartbeat.c"
+        original = adapter.read_bytes()
+        (adapter.parent / "extra.h").write_text("/* extra input */\n")
+        adapter.write_bytes(b'#include "extra.h"\n' + original)
+        self.build(True, "unexpected FreeRTOS compilation input")
+        adapter.write_bytes(original)
         self.build(True)
 
     def test_kernel(self):

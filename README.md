@@ -64,6 +64,12 @@ MoteFrame 通过通用接口与芯片和板级实现衔接。通用库的固定 
 | MH1902T（`thumbv7m-none-eabi`） | 裸机与 FreeRTOS 共用 [UART1](devices/firmware/mh1902t-bringup/README.md#uart1-中断收发) 和 [UART2](devices/firmware/mh1902t-bringup/README.md#uart2-中断收发) 中断驱动，两路默认关闭，可单开或同时启用。两版均通过 UART2 [离线回归与故障注入](devices/firmware/mh1902t-bringup/README.md#uart2-离线验收)及 UART0 实机心跳验证。FreeRTOS 实机已验证 [UART1 双向通信](devices/firmware/mh1902t-bringup/README.md#uart1-实机验收)、[UART2 在 JP4 上与串口屏双向通信](devices/firmware/mh1902t-bringup/README.md#uart2-实机验收)和 [UART2 经外挂蓝牙模块的 5 字节双向透传](devices/firmware/mh1902t-bringup/README.md#uart2-蓝牙双向透传实测) |
 | 其他目标 | 交叉编译和实机验证范围以各设备工程的记录为准 |
 
+[MH1902T 启动包](devices/runtimes/mh1902t-rt/README.md)提供复位入口、向量表和链接段模板。
+[独立消费者](examples/external-mh1902t/README.md)在四种 UART 组合下分别构建芯片库和裸机 ELF。
+`make migration-baseline` 保留阶段 0 清单，逐项复核 18 组 MH1902T 和 9 组 FR 参考构建及 10 项预期拒绝。
+[主机构建包](devices/runtimes/freertos/README.md)为 MH1902T 统一校验并编译 ARM_CM3 内核。
+裸机不引入该包。FR 系列保留原构建入口和 CM33 端口。
+
 框架维护通用接口和可复用实现，不预先为每种芯片补齐板级代码。具体适配放在使用
 MoteFrame 的设备工程中；有明确平台需求时，再补充该平台的编译与验证覆盖。
 适配过程中发现的通用接口缺口，可在框架中完善。
@@ -370,7 +376,15 @@ UI 继续使用现有 ResourceKey/Metadata/View；不可变目录与可变 reade
 ## 本地开发
 
 仓库固定 Rust 1.100.1，编译需要 rustfmt、Clippy、`thumbv8m.main-none-eabi` target、Python 3.9+ 和 Make。公共库、设备组件、固件和独立示例的最低 Rust 版本均为 1.100.1。[固件大小与栈预留对照](docs/rust-1.100.1-evaluation.md)
-第一次准备依赖可显式运行 `cargo fetch --locked`。已有依赖后，回归命令均离线执行。
+首次准备整仓检查时，为各工作区显式预取锁定依赖。固件和示例的传递依赖也在 `make assurance` 中核对。
+依赖已备齐时，跳过本段联网准备，直接运行后面的离线命令。
+
+```sh
+for manifest in Cargo.toml devices/Cargo.toml devices/runtimes/Cargo.toml devices/firmware/*/Cargo.toml examples/*/Cargo.toml
+do
+    cargo fetch --locked --manifest-path "$manifest"
+done
+```
 
 ```sh
 make cache-report    # 统计 7 个 target 的磁盘占用，合计超过 3 GiB 时提示复查

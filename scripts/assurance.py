@@ -18,6 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PORTABLE = {"moteframe-" + name for name in ("assets", "ble", "core", "display", "i2c", "input", "storage", "ui")}
 LIMITS = "Offline checks only. Hardware and production SDK qualification require separate evidence."
 RANK = {"crates": 0, "chips": 1, "boards": 2}
+RUNTIMES = ROOT / "devices/runtimes"
+BUILD_HELPER = "moteframe-firmware-build"
+RUNTIME_LIBS = {"mh1902t-rt": RUNTIMES / "mh1902t-rt", BUILD_HELPER: RUNTIMES / "freertos"}
+MH_FIRMWARE = ROOT / "devices/firmware/mh1902t-bringup"
 
 
 MEMBERS = {
@@ -38,7 +42,8 @@ def membership(actual):
 
 
 def runtime(value):
-    return "freertos" in re.sub(r"[-_.+]", "", value.lower())
+    key = re.sub(r"[-_.+]", "", value.lower())
+    return "freertos" in key or "mh1902trt" in key or "moteframefirmwarebuild" in key
 
 
 def target_tree(text, expected=None):
@@ -100,12 +105,35 @@ def root_features(root, selection):
     return expected
 
 
+def mh_build_tree(text, rtos):
+    """Compare just the final bin's host build edges for the two reference selections."""
+    flags = "default," + ("freertos," if rtos else "") + "sdk-reference"
+    expected = [f"0mh1902t-bringup v0.1.0 ({MH_FIRMWARE})|{flags}",
+                f"1mh1902t-rt v0.1.0 ({RUNTIME_LIBS['mh1902t-rt']})|"]
+    if rtos:
+        expected.append(f"1{BUILD_HELPER} v0.1.0 ({RUNTIME_LIBS[BUILD_HELPER]})|")
+    if text.splitlines() != expected:
+        raise ValueError("unexpected MH1902T build dependencies")
+
+
 def resolved_trees():
+    runtime_args = ("--manifest-path", "devices/runtimes/Cargo.toml", "-e", "normal,build")
+    output = ("--prefix", "depth", "--format", "{p}|{f}")
+    helper = cargo("tree", "-p", BUILD_HELPER, *runtime_args, *output)
+    if helper.splitlines() != [f"0{BUILD_HELPER} v0.1.0 ({RUNTIME_LIBS[BUILD_HELPER]})|"]:
+        raise ValueError("unexpected host build helper graph")
+    for rtos in (False, True):
+        flags = "sdk-reference" + (",freertos" if rtos else "")
+        mh_build_tree(cargo("tree", "--manifest-path", str(MH_FIRMWARE / "Cargo.toml"), "-e", "build",
+                            "--target", "thumbv7m-none-eabi", "--features", flags, *output), rtos)
     for target in ("thumbv8m.main-none-eabi", "thumbv7m-none-eabi"):
-        args = ("tree", "--workspace", "--target", target, "--prefix", "depth", "--format", "{p}|{f}")
+        args = ("tree", "--workspace", "--target", target, *output)
         for selection in ((), ("--no-default-features",), ("--all-features",)):
             target_tree(cargo(*args, "--manifest-path", "devices/Cargo.toml", "-e", "normal,build", *selection),
                         device_features(selection))
+            template = cargo("tree", "-p", "mh1902t-rt", *args[2:], *runtime_args, *selection)
+            if template.splitlines() != [f"0mh1902t-rt v0.1.0 ({ROOT}/devices/runtimes/mh1902t-rt)|"]:
+                raise ValueError("unexpected startup template graph")
         for selection in ((), ("--no-default-features",)):
             for root, path in MEMBERS.items():
                 if path.startswith(("boards/", "chips/")):
@@ -168,6 +196,66 @@ def device_graph(packages):
     return len(graph)
 
 
+def runtime_consumers(metadata):
+    """Walk all workspace roots and their normal/build edges, including conditional helpers."""
+    packages = {p["id"]: p for p in metadata["packages"]}
+    nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
+    roots = set(metadata["workspace_members"])
+    todo = list(roots)
+    seen = set()
+    while todo:
+        key = todo.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        for edge in nodes[key]["deps"]:
+            if not any(k["kind"] in (None, "build") for k in edge["dep_kinds"]):
+                continue
+            dep = packages[edge["pkg"]]
+            if key not in roots and (runtime(dep["name"]) or runtime(edge["name"])):
+                raise ValueError("indirect runtime dependency via " + packages[key]["name"])
+            todo.append(edge["pkg"])
+    return [packages[key] for key in metadata["workspace_members"]]
+
+
+def runtime_contracts(packages, consumers):
+    """Keep startup and host-only C compilation in their respective final consumers."""
+    if len(packages) != len(RUNTIME_LIBS) or {p["name"] for p in packages} != RUNTIME_LIBS.keys():
+        raise ValueError("review runtime workspace membership")
+    for package in packages:
+        directory = RUNTIME_LIBS[package["name"]]
+        if (package["version"] != "0.1.0" or Path(package["manifest_path"]).resolve() != directory / "Cargo.toml"
+                or package["dependencies"] or package["features"]
+                or [t["kind"] for t in package["targets"]] != [["lib"]]
+                or Path(package["targets"][0]["src_path"]).resolve() != directory / "src/lib.rs"):
+            raise ValueError("expected a standalone library for " + package["name"])
+    owners = {"mh1902t-bringup": MH_FIRMWARE, "external-mh1902t": ROOT / "examples/external-mh1902t"}
+    expected = {(owner, "mh1902t-rt", kind) for owner in owners for kind in (None, "build")}
+    expected.add(("mh1902t-bringup", BUILD_HELPER, "build"))
+    for fw in consumers:
+        owner = fw["name"]
+        for dep in fw["dependencies"]:
+            name = dep["name"]
+            path = Path(dep["path"]).resolve() if dep.get("path") else None
+            if not (runtime(name) or runtime(dep.get("rename") or "") or path and path.is_relative_to(RUNTIMES)):
+                continue
+            edge = (owner, name, dep["kind"])
+            optional = name == BUILD_HELPER or owner == "external-mh1902t"
+            if (edge not in expected or Path(fw["manifest_path"]).resolve() != owners[owner] / "Cargo.toml"
+                    or path != RUNTIME_LIBS[name] or dep.get("source") is not None
+                    or dep["req"] != "=0.1.0" or dep["uses_default_features"] or dep["features"]
+                    or dep["rename"] is not None or dep["target"] is not None or dep["optional"] != optional):
+                raise ValueError("unexpected runtime edge from " + owner)
+            expected.remove(edge)
+            if name == BUILD_HELPER:
+                features = fw["features"]
+                if (features.get("freertos") != ["dep:" + BUILD_HELPER]
+                        or any(runtime(flag) for key, flags in features.items() if key != "freertos" for flag in flags)):
+                    raise ValueError("host build helper must be selected only by freertos")
+    if expected:
+        raise ValueError("missing startup or host build dependency")
+
+
 def cargo(*args):
     return subprocess.check_output(["cargo", *args, "--offline", "--locked"], cwd=ROOT,
                                    text=True, timeout=180)
@@ -183,6 +271,13 @@ def contracts():
     defaults(json.loads(cargo(*meta))["packages"])
     packages = json.loads(cargo(*meta, "--manifest-path", "devices/Cargo.toml"))["packages"]
     count = device_graph(packages)
+    runtimes = json.loads(cargo(*meta, "--manifest-path", "devices/runtimes/Cargo.toml"))["packages"]
+    entry_packages = []
+    # No platform filter: disabled target conditions must not hide a runtime edge.
+    for manifest in sorted([*ROOT.glob("devices/firmware/*/Cargo.toml"), *ROOT.glob("examples/*/Cargo.toml")]):
+        raw = cargo("metadata", "--format-version", "1", "--all-features", "--manifest-path", str(manifest))
+        entry_packages.extend(runtime_consumers(json.loads(raw)))
+    runtime_contracts(runtimes, entry_packages)
     membership({p["name"]: Path(p["manifest_path"]).resolve().parent.relative_to(ROOT/"devices").as_posix()
                 for p in packages})
     resolved_trees()
@@ -451,9 +546,9 @@ PREPARATIONS = {
     "py311": "b38d30403720d5a66dfc7f8ae6fada620406cd8163b5d38c384e25f113ca6312",
     "checkout": "3e7913fe8460cca12c6efcf818783ed058f7b37b2e14591d75c2bd33cd57f1b0",
     "rust_tools": "0290fa4bfb34fd1ea28fe826793baede6f42e109d87b700364d5c745e0ff7434",
-    "offline_fetch": "6e9a9a66b518f11c4dfdc013fbd276284a5d4e049ec1707edf2ab2a88438954e",
+    "offline_fetch": "ee6a6ba9bec2e805578aab908eb917b93c36086a2770ad3ecb5caa64847a2ad1",
     "gitleaks_setup": "dcaa37b75f7e5dbc7c8f6058cc866787a7e5362bd89aa14f22055b3b109ea4e8",
-    "policy_setup": "208291af294cf254e455a7350a62d2e858541c6972b11e0cf8eb39172a99d4f9",
+    "policy_setup": "32bdedf51a3df417d6d292833d53f9cc76e758c754097cb15ba1558eb0ffbbb0",
     "device_fetch": "2b9e1457745740451f4cd9180d08c24d05c037884869609f581d2fd553769193",
     "riscv_setup": "58ea9d9219d6f414d7914b5b8dbb71c36b1ae286e0a8d967d44210c1100ec408",
     "kernel_setup": "e6f5fba042b3cec89eb0498c19e862a2b08e6d08ee8427412aa8f466b01e1d12",

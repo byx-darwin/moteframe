@@ -2,6 +2,7 @@
 /examples/ui-low-memory/target/
 /examples/device-foundation/target/
 /examples/external-services/target/
+/examples/external-mh1902t/target/
 /.superpowers/
 __pycache__/
 *.pyc

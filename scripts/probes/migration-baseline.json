@@ -1,0 +1,2028 @@
+{
+  "framework": "1fb3d1a2cc40c9e9e0b77cf986e0606eee05fa0a",
+  "capture": {
+    "head": "1fb3d1a2cc40c9e9e0b77cf986e0606eee05fa0a",
+    "source_sha256": "97b7511811a4aa0ccba31fe6d066ae63c0c9d07ffb27e69f8c2e9840840fb1cf",
+    "collector_sha256": "eaf0ece204f8c48af2932bebbab45a2bfe5fd0fabf3848e652c39c564b5a804c"
+  },
+  "kernel": "0adc196d4bd52a2d91102b525b0aafc1e14a2386",
+  "profile": "release",
+  "tools": {
+    "rustc": "1.100.1",
+    "cargo": "1.100.1",
+    "clang": "21.0.0",
+    "rust-lld": "23.1.5"
+  },
+  "inputs": {
+    "devices/runtimes/freertos/moteframe_freertos.h": "bf438b68e38a9d9d6f4fff4b10d427ec9d23bb8ac97d0c346bdef09a95c9471e",
+    "devices/runtimes/freertos/verify.rs": "817b425be4db6696fafdb78bce9bbdf9b5f453d42d71fa1282d5ca32e8181387",
+    "examples/external-mh1902t/Cargo.toml": "47eb6cb8db48558f456ceaafab8650d46756f6ba580d74336c7ea6fe25f0a13a",
+    "examples/external-mh1902t/Cargo.lock": "913dca7f507f1611c817f4301e0e8f492bd6bf5fa488cfb356b09513f73bda44",
+    "examples/external-mh1902t/src/lib.rs": "cbc6e617f5203b48b38d2239a41aab689f2d9aea6d9a1e55c975e02cb15d733f",
+    "devices/firmware/mh1902t-bringup/Cargo.lock": "5debf30059fdda860ecada408fd4652ef98eda569f976f91f93e59d961021d64",
+    "devices/firmware/mh1902t-bringup/Cargo.toml": "edada01970de5518ce97bdab74a42473ac98f59f6d2a0748f0cc6e62eebe6b36",
+    "devices/firmware/mh1902t-bringup/build.rs": "be523d7550a70c47bed57a47cbc87e7f2d29635690320399bd5ce330c06bb467",
+    "devices/firmware/mh1902t-bringup/freertos/FreeRTOSConfig.h": "770a4a15f650fecc333cdb664503768a2904ebe70eea68fb506e9e75ac4d100e",
+    "devices/firmware/mh1902t-bringup/model.x": "b9aaecf241c3b44d9e78301194006223901f957d3dc28c096bc65b6a50912db6",
+    "devices/firmware/mh1902t-bringup/reference.x": "4e32274716d45549d3e7a0f1c1424e12f8146f3074242be368669284ee211da1",
+    "devices/firmware/mh1902t-bringup/uart1_replay.x": "09af17c9a5bf7a1802454d2623392e4f34a00448be4ebd31a95c595d3ece3afa",
+    "devices/firmware/mh1902t-bringup/freertos/heartbeat.c": "d58125910e3b4f4807a1cce50f2ebe1bd7aafe73d28bb96bd98ff162a9020aef",
+    "devices/firmware/fr8026d-bringup/Cargo.lock": "b7c9dd730e2960f0fe7fa2d646b570615c17ab195f06fbce329ae2614539da7e",
+    "devices/firmware/fr8026d-bringup/Cargo.toml": "2c870ecd3ebde92b3b8011f57c0f3e2955044fe2ceb95fcb4fa974b52772d6fb",
+    "devices/firmware/fr8026d-bringup/build.rs": "222963debd52742ee5b9c72aefaddac452a673bd14296b7cedb5af87cbd4705d",
+    "devices/firmware/fr8026d-bringup/freertos/FreeRTOSConfig.h": "b31308246154d602d143df6bce388a13086d7ed7724a97226e17adae0c760934",
+    "devices/firmware/fr8026d-bringup/link.x": "ae5865e30661743eecd58745207db2cf5ab8dcc8459d71106ef3d0e768464162",
+    "devices/firmware/fr8026d-bringup/freertos/heartbeat.c": "04d714090dbd7f8a892abc7ccfcf2cc406435001a5c61c377a6714c932b1df16",
+    "devices/firmware/fr8029d-bringup/Cargo.lock": "77f707f25b8e0c4046c7b1b4b7f87551d9b7852673dae32045b5a3086b970555",
+    "devices/firmware/fr8029d-bringup/Cargo.toml": "223b6dcb669a64aa5ea5bfaf7f61228357c3477df738a5800a25a30be2a6fc6d",
+    "devices/firmware/fr8029d-bringup/build.rs": "55863caebd28f20ef2133bca31b35ad0c8ded48847f205e74021a88708c1ef58",
+    "devices/firmware/fr8029d-bringup/freertos/FreeRTOSConfig.h": "ab3a181ecf58bc71ca08d586e74ce88b9b16d15e77cf33494d58db9bd9fa94cd",
+    "devices/firmware/fr8029d-bringup/link.x": "e80da86ba6c1bdd54ff22189a76ee2a522e508dc903f8a8acf43be5bb13f47f8",
+    "devices/firmware/fr8029d-bringup/freertos/fr29_freertos.c": "4744dfd7f264378f34899aa1aafec496d338cd31615d4474922f1551665335e0",
+    "devices/firmware/fr8029dp-bringup/Cargo.lock": "e5bd52d063f86f65a540a8d1213ab6f60467543ccb86141eeaedca8cfab737a0",
+    "devices/firmware/fr8029dp-bringup/Cargo.toml": "f9f8ff91880f75b093ea09d49ebc98b4d5433d5eb0b3fa54fa5ea1e4e97831a2",
+    "devices/firmware/fr8029dp-bringup/build.rs": "d5cd71bb3c6ee678fd650b7b5052e1379f76f93e0de27815a96c126674197682",
+    "devices/firmware/fr8029dp-bringup/freertos/FreeRTOSConfig.h": "858b7416a95baf24bfa8a26fc779a082f99b4bb2f2d9581449888d5cc05de4ec",
+    "devices/firmware/fr8029dp-bringup/link.x": "14454b39d57c4b23abc7e8c02349d168e813eafc836d99eb5145088039eb0867",
+    "devices/firmware/fr8029dp-bringup/freertos/heartbeat.c": "599fe219c7364a6983590db8c0b934250ff1dc8a8a39458733518044592edc60",
+    "devices/firmware/fr8029d-bringup/build-radio.sh": "8d493b76811539206cf627c5e6e00d9cb0b165b0fa4e3db820e498e9f96f7432"
+  },
+  "rejections": [
+    "profile-required",
+    "profile-conflict",
+    "model-uart",
+    "wrong-target",
+    "kernel-required",
+    "Reset",
+    "Uart1Irq",
+    "Uart2Irq",
+    "start_scheduler",
+    "relative-bridge"
+  ],
+  "rows": [
+    {
+      "key": [
+        "mh1902t",
+        "offline-model",
+        "bare",
+        "off"
+      ],
+      "binary": "mh1902t-model",
+      "features": [
+        "offline-model"
+      ],
+      "target": "thumbv7m-none-eabi",
+      "port": null,
+      "tree": [
+        "mh1902t-bringup v0.1.0 (devices/firmware/mh1902t-bringup)|default,offline-model",
+        "`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default"
+      ],
+      "qemu": [
+        "PASS 3",
+        "FAIL INIT_DATA_ERROR"
+      ],
+      "load": 880,
+      "static": 16,
+      "ram": {
+        "free": 63472,
+        "largest_gap": 63472,
+        "offsets": {
+          "msp": 63488,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [],
+      "tcb": [],
+      "image_limit": 65536,
+      "static_limit": 63488,
+      "overlay": 0,
+      "vectors": 64,
+      "entry": "0x00000041",
+      "msp_top": "0x20010000",
+      "segments": [
+        "0x00000000 -> 0x00000000 64/64",
+        "0x00000040 -> 0x00000040 812/812",
+        "0x0000036c -> 0x20000000 4/4"
+      ],
+      "sections": [
+        ".vectors 0x00000000 64",
+        ".text 0x00000040 812",
+        ".data 0x20000000 4",
+        ".bss 0x20000004 12"
+      ],
+      "payload_sha256": "847a2c397bbc5b7d645491cac8436bf8d036a83e17029ff7b90490ce68761437",
+      "elf_sha256": "a8defff55d99a47d6f25c9afe3e7ff213b6d844acb472a65af8815375dc500a6"
+    },
+    {
+      "key": [
+        "mh1902t",
+        "sdk-reference",
+        "bare",
+        "off"
+      ],
+      "binary": "mh1902t-reference",
+      "features": [
+        "sdk-reference"
+      ],
+      "target": "thumbv7m-none-eabi",
+      "port": null,
+      "tree": [
+        "mh1902t-bringup v0.1.0 (devices/firmware/mh1902t-bringup)|default,sdk-reference",
+        "`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default"
+      ],
+      "qemu": [],
+      "load": 1704,
+      "static": 32,
+      "ram": {
+        "free": 63456,
+        "largest_gap": 63456,
+        "offsets": {
+          "msp": 63488,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [],
+      "tcb": [],
+      "image_limit": 32768,
+      "static_limit": 63488,
+      "overlay": 0,
+      "vectors": 196,
+      "entry": "0x010010c5",
+      "msp_top": "0x20010000",
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 1504/1504",
+        "0x010016a4 -> 0x20000000 4/4"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 1504",
+        ".data 0x20000000 4",
+        ".bss 0x20000004 28"
+      ],
+      "payload_sha256": "2af8f70604708d377e3b3e627b5edab2d20c680e112ee8a2c11dc0131424e1cb",
+      "elf_sha256": "9cae672bc2786b6adf897c35b0623c7aa0efdd7f55f885bd5b2806cffa98cd76"
+    },
+    {
+      "key": [
+        "mh1902t",
+        "sdk-reference",
+        "bare",
+        "uart1"
+      ],
+      "binary": "mh1902t-reference",
+      "features": [
+        "sdk-reference",
+        "uart1"
+      ],
+      "target": "thumbv7m-none-eabi",
+      "port": null,
+      "tree": [
+        "mh1902t-bringup v0.1.0 (devices/firmware/mh1902t-bringup)|default,sdk-reference,uart1",
+        "`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default,uart1"
+      ],
+      "qemu": [],
+      "load": 5144,
+      "static": 240,
+      "ram": {
+        "free": 63248,
+        "largest_gap": 63248,
+        "offsets": {
+          "msp": 63488,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [],
+      "tcb": [],
+      "image_limit": 32768,
+      "static_limit": 63488,
+      "overlay": 0,
+      "vectors": 196,
+      "entry": "0x010010c5",
+      "msp_top": "0x20010000",
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 4756/4756",
+        "0x01002358 -> 0x20000000 192/192"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 4756",
+        ".data 0x20000000 192",
+        ".bss 0x200000c0 48"
+      ],
+      "payload_sha256": "c824787af713e034e8b80f8413e08efef57a026aae3574ef7927b8d386eade53",
+      "elf_sha256": "57c8a8ea609ced8a908155d960aa4773baec45dd13a8148b1b520f6428167751"
+    },
+    {
+      "key": [
+        "mh1902t",
+        "sdk-reference",
+        "bare",
+        "uart2"
+      ],
+      "binary": "mh1902t-reference",
+      "features": [
+        "sdk-reference",
+        "uart2"
+      ],
+      "target": "thumbv7m-none-eabi",
+      "port": null,
+      "tree": [
+        "mh1902t-bringup v0.1.0 (devices/firmware/mh1902t-bringup)|default,sdk-reference,uart2",
+        "`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default,uart2"
+      ],
+      "qemu": [],
+      "load": 5240,
+      "static": 240,
+      "ram": {
+        "free": 63248,
+        "largest_gap": 63248,
+        "offsets": {
+          "msp": 63488,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [],
+      "tcb": [],
+      "image_limit": 32768,
+      "static_limit": 63488,
+      "overlay": 0,
+      "vectors": 196,
+      "entry": "0x010010c5",
+      "msp_top": "0x20010000",
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 4852/4852",
+        "0x010023b8 -> 0x20000000 192/192"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 4852",
+        ".data 0x20000000 192",
+        ".bss 0x200000c0 48"
+      ],
+      "payload_sha256": "155efbdd61e00e6688994681a8caa85fdad83784a5cdbdda1ae6ecdf74c7b81d",
+      "elf_sha256": "daeedc7eb1a8ffa935dbdfa1080c383652fd3c2086b572f505ad74319adf6e1c"
+    },
+    {
+      "key": [
+        "mh1902t",
+        "sdk-reference",
+        "bare",
+        "uart1+uart2"
+      ],
+      "binary": "mh1902t-reference",
+      "features": [
+        "sdk-reference",
+        "uart1",
+        "uart2"
+      ],
+      "target": "thumbv7m-none-eabi",
+      "port": null,
+      "tree": [
+        "mh1902t-bringup v0.1.0 (devices/firmware/mh1902t-bringup)|default,sdk-reference,uart1,uart2",
+        "`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default,uart1,uart2"
+      ],
+      "qemu": [],
+      "load": 8100,
+      "static": 448,
+      "ram": {
+        "free": 63040,
+        "largest_gap": 63040,
+        "offsets": {
+          "msp": 63488,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [],
+      "tcb": [],
+      "image_limit": 32768,
+      "static_limit": 63488,
+      "overlay": 0,
+      "vectors": 196,
+      "entry": "0x010010c5",
+      "msp_top": "0x20010000",
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 7524/7524",
+        "0x01002e28 -> 0x20000000 380/380"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 7524",
+        ".data 0x20000000 380",
+        ".bss 0x2000017c 68"
+      ],
+      "payload_sha256": "96b1526867e7ec118b2e6e173f3f922cdf70af145dce7e20d61271619a480611",
+      "elf_sha256": "f4e5d5bb73c748b3b0009482b811236023addc439b9c746e6388cf8bb7133bef"
+    },
+    {
+      "key": [
+        "mh1902t",
+        "sdk-replay",
+        "bare",
+        "off"
+      ],
+      "binary": "mh1902t-replay",
+      "features": [
+        "sdk-replay"
+      ],
+      "target": "thumbv7m-none-eabi",
+      "port": null,
+      "tree": [
+        "mh1902t-bringup v0.1.0 (devices/firmware/mh1902t-bringup)|default,sdk-replay",
+        "`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default"
+      ],
+      "qemu": [
+        "REF 00",
+        "REF 09"
+      ],
+      "load": 2964,
+      "static": 88,
+      "ram": {
+        "free": 63400,
+        "largest_gap": 63400,
+        "offsets": {
+          "msp": 63488,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [],
+      "tcb": [],
+      "image_limit": 12288,
+      "static_limit": 63488,
+      "overlay": 0,
+      "vectors": 196,
+      "entry": "0x010010c5",
+      "msp_top": "0x20010000",
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 2756/2756",
+        "0x01001b88 -> 0x20000000 12/12"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 2756",
+        ".data 0x20000000 12",
+        ".bss 0x2000000c 76"
+      ],
+      "payload_sha256": "ff18c025f83dbecdef283896a14420ba4bdb74db6c2d73f078717fd5b7035c81",
+      "elf_sha256": "1742bed4d2fd96cbcaba30c3878165538373410bb3c5e4ba3b41c8e5018a9332"
+    },
+    {
+      "key": [
+        "mh1902t",
+        "sdk-replay",
+        "bare",
+        "uart1"
+      ],
+      "binary": "mh1902t-replay",
+      "features": [
+        "sdk-replay",
+        "uart1"
+      ],
+      "target": "thumbv7m-none-eabi",
+      "port": null,
+      "tree": [
+        "mh1902t-bringup v0.1.0 (devices/firmware/mh1902t-bringup)|default,sdk-replay,uart1",
+        "`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default,uart1"
+      ],
+      "qemu": [
+        "REF 00",
+        "REF 09",
+        "44 -> REF 44",
+        "46 -> REF 00"
+      ],
+      "load": 11076,
+      "static": 360,
+      "ram": {
+        "free": 63128,
+        "largest_gap": 63128,
+        "offsets": {
+          "msp": 63488,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [],
+      "tcb": [],
+      "image_limit": 12288,
+      "static_limit": 63488,
+      "overlay": 10476,
+      "vectors": 196,
+      "entry": "0x010010c5",
+      "msp_top": "0x20010000",
+      "segments": [
+        "0x00100000 -> 0x00100000 10476/10476",
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 196/196",
+        "0x01001188 -> 0x20000000 208/208"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".entry 0x010010c4 196",
+        ".sim 0x00100000 10476",
+        ".data 0x20000000 208",
+        ".bss 0x200000d0 152"
+      ],
+      "payload_sha256": "08b0f5c83fa8867640abd39a0590e58e2d3b4658372431d226d35daa966e08e2",
+      "elf_sha256": "232e234f229b0f2973ae82c7f362a1b0964eb78ba1130375d625b68bb24d2815"
+    },
+    {
+      "key": [
+        "mh1902t",
+        "sdk-replay",
+        "bare",
+        "uart2"
+      ],
+      "binary": "mh1902t-replay",
+      "features": [
+        "sdk-replay",
+        "uart2"
+      ],
+      "target": "thumbv7m-none-eabi",
+      "port": null,
+      "tree": [
+        "mh1902t-bringup v0.1.0 (devices/firmware/mh1902t-bringup)|default,sdk-replay,uart2",
+        "`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default,uart2"
+      ],
+      "qemu": [
+        "REF 00",
+        "REF 09",
+        "88 -> REF 49",
+        "94 -> REF 00"
+      ],
+      "load": 11148,
+      "static": 384,
+      "ram": {
+        "free": 63104,
+        "largest_gap": 63104,
+        "offsets": {
+          "msp": 63488,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [],
+      "tcb": [],
+      "image_limit": 12288,
+      "static_limit": 63488,
+      "overlay": 10548,
+      "vectors": 196,
+      "entry": "0x010010c5",
+      "msp_top": "0x20010000",
+      "segments": [
+        "0x00100000 -> 0x00100000 10548/10548",
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 196/196",
+        "0x01001188 -> 0x20000000 208/208"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".entry 0x010010c4 196",
+        ".sim 0x00100000 10548",
+        ".data 0x20000000 208",
+        ".bss 0x200000d0 176"
+      ],
+      "payload_sha256": "acf7b7efaea08e6d660137ae16f9932e36b656bd43bce3049bab33e069e555b6",
+      "elf_sha256": "21e58a9e7673f5fb7718613793e5058b5f04b8ff75896dc495924306059ed317"
+    },
+    {
+      "key": [
+        "mh1902t",
+        "sdk-replay",
+        "bare",
+        "uart1+uart2"
+      ],
+      "binary": "mh1902t-replay",
+      "features": [
+        "sdk-replay",
+        "uart1",
+        "uart2"
+      ],
+      "target": "thumbv7m-none-eabi",
+      "port": null,
+      "tree": [
+        "mh1902t-bringup v0.1.0 (devices/firmware/mh1902t-bringup)|default,sdk-replay,uart1,uart2",
+        "`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default,uart1,uart2"
+      ],
+      "qemu": [
+        "REF 00",
+        "REF 09",
+        "46 -> REF 00",
+        "94 -> REF 00"
+      ],
+      "load": 18372,
+      "static": 664,
+      "ram": {
+        "free": 62824,
+        "largest_gap": 62824,
+        "offsets": {
+          "msp": 63488,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [],
+      "tcb": [],
+      "image_limit": 12288,
+      "static_limit": 63488,
+      "overlay": 17568,
+      "vectors": 196,
+      "entry": "0x010010c5",
+      "msp_top": "0x20010000",
+      "segments": [
+        "0x00100000 -> 0x00100000 17568/17568",
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 204/204",
+        "0x01001190 -> 0x20000000 404/404"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".entry 0x010010c4 204",
+        ".sim 0x00100000 17568",
+        ".data 0x20000000 404",
+        ".bss 0x20000194 260"
+      ],
+      "payload_sha256": "4e89448430f88ffb51ffe4d7761bbfa4edb0f0fccf584ce1f8f511dd14c2a14a",
+      "elf_sha256": "834f8e39a49ffad19d90bbf1669ce4e25d9dfe05e78c92df95835b7642d1ff11"
+    },
+    {
+      "key": [
+        "fr8026d",
+        "heartbeat",
+        "bare",
+        "off"
+      ],
+      "binary": "fr8026d-bare",
+      "features": [],
+      "target": "thumbv8m.main-none-eabi",
+      "port": null,
+      "tree": [
+        "fr8026d-bringup v0.1.0 (devices/firmware/fr8026d-bringup)|critical-section,default,fr8026d-chip,i2c,jedec",
+        "|-- critical-section v1.2.0|restore-state-bool",
+        "`-- fr8026d-chip v0.1.0 (devices/chips/freqchip/fr802x/fr8026d)|fr802x-common,i2c,jedec",
+        "    `-- fr802x-common v0.1.0 (devices/chips/freqchip/fr802x/common)|i2c",
+        "        |-- critical-section v1.2.0|restore-state-bool",
+        "        `-- moteframe-i2c v0.2.0 (crates/moteframe-i2c)|controller"
+      ],
+      "qemu": [],
+      "load": 1940,
+      "static": 32,
+      "ram": {
+        "free": 10208,
+        "largest_gap": 10208,
+        "offsets": {
+          "msp": 10240,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [],
+      "tcb": [],
+      "image_limit": 12288,
+      "static_limit": 10240,
+      "overlay": 0,
+      "vectors": 268,
+      "entry": "0x2000210d",
+      "msp_top": "0x20008000",
+      "segments": [
+        "0x20002000 -> 0x20002000 1936/1936",
+        "0x20002790 -> 0x20005000 4/4"
+      ],
+      "sections": [
+        ".vectors 0x20002000 268",
+        ".text 0x2000210c 1652",
+        ".ARM.exidx 0x20002780 16",
+        ".data 0x20005000 4",
+        ".bss 0x20005008 24"
+      ],
+      "payload_sha256": "c9561591dce27002ec7ab139e0014ecd0c9df9f23d9ea3bcce5c3d6dd7a58c7a",
+      "elf_sha256": "ed92d5ea9e2c751378a5b07938ff53e9a3bcc389f8c0af877e5a485b2dad6a06"
+    },
+    {
+      "key": [
+        "fr8029d",
+        "xip",
+        "bare",
+        "off"
+      ],
+      "binary": "fr8029d-ble-adv",
+      "features": [
+        "ble-gatt-xip"
+      ],
+      "target": "thumbv8m.main-none-eabi",
+      "port": null,
+      "tree": [
+        "fr8029d-bringup v0.1.0 (devices/firmware/fr8029d-bringup)|ble-adv-cold,ble-adv-cold-xip,ble-adv-probe,ble-connect-probe,ble-gatt-board,ble-gatt-probe,ble-gatt-profile,ble-gatt-xip",
+        "|-- ble-controller v0.1.0 (devices/crates/ble-controller)|",
+        "|   |-- bt-hci v0.10.0|uuid",
+        "|   |   |-- bt-hci-transport v0.1.0|",
+        "|   |   |   |-- embedded-io v0.7.1|",
+        "|   |   |   `-- embedded-io-async v0.7.0|",
+        "|   |   |       `-- embedded-io v0.7.1|",
+        "|   |   |-- btuuid v0.1.1|uuid",
+        "|   |   |   `-- uuid v1.29.0|",
+        "|   |   |-- embassy-sync v0.8.0|",
+        "|   |   |   |-- cfg-if v1.0.5|",
+        "|   |   |   |-- critical-section v1.2.0|restore-state-bool",
+        "|   |   |   |-- embedded-io-async v0.7.0| (*)",
+        "|   |   |   |-- futures-core v0.3.34|",
+        "|   |   |   |-- futures-sink v0.3.34|",
+        "|   |   |   `-- heapless v0.9.4|",
+        "|   |   |       |-- hash32 v0.3.1|",
+        "|   |   |       |   `-- byteorder v1.5.0|",
+        "|   |   |       `-- stable_deref_trait v1.2.1|",
+        "|   |   |-- embedded-io v0.7.1|",
+        "|   |   |-- embedded-io-async v0.7.0| (*)",
+        "|   |   |-- futures-intrusive v0.5.0|",
+        "|   |   |   |-- futures-core v0.3.34|",
+        "|   |   |   `-- lock_api v0.4.14|atomic_usize,default",
+        "|   |   |       `-- scopeguard v1.2.0|",
+        "|   |   `-- heapless v0.9.4| (*)",
+        "|   `-- embedded-io v0.7.1|",
+        "|-- ble-host-trouble v0.1.0 (devices/crates/ble-host-trouble)|compact-peripheral,peripheral",
+        "|   |-- ble-controller v0.1.0 (devices/crates/ble-controller)| (*)",
+        "|   |-- portable-atomic v1.15.0|critical-section,default,fallback",
+        "|   |   `-- critical-section v1.2.0|restore-state-bool",
+        "|   `-- trouble-host v0.8.0 (https://github.com/embassy-rs/trouble?rev=91bb97cc8e915f1c88089b6663b053906051cb76#91bb97cc)|connection-event-queue-size-4,default-packet-pool,default-packet-pool-mtu-27,default-packet-pool-size-4,gatt,l2cap-rx-queue-size-2,l2cap-tx-queue-size-2,peripheral",
+        "|       |-- bt-hci v0.10.0|uuid (*)",
+        "|       |-- embassy-futures v0.1.2|",
+        "|       |-- embassy-sync v0.8.0| (*)",
+        "|       |-- embassy-time v0.5.1|",
+        "|       |   |-- cfg-if v1.0.5|",
+        "|       |   |-- critical-section v1.2.0|restore-state-bool",
+        "|       |   |-- document-features v0.2.12 (proc-macro)|default",
+        "|       |   |   `-- litrs v1.0.1|",
+        "|       |   |-- embassy-time-driver v0.2.2|tick-hz-1_000_000",
+        "|       |   |   `-- document-features v0.2.12 (proc-macro)|default (*)",
+        "|       |   |-- embedded-hal v0.2.7|",
+        "|       |   |   |-- nb v0.1.3|",
+        "|       |   |   |   `-- nb v1.1.0|",
+        "|       |   |   `-- void v1.0.2|",
+        "|       |   |-- embedded-hal v1.0.0|",
+        "|       |   |-- embedded-hal-async v1.0.0|",
+        "|       |   |   `-- embedded-hal v1.0.0|",
+        "|       |   `-- futures-core v0.3.34|",
+        "|       |-- embedded-io v0.7.1|",
+        "|       |-- futures v0.3.34|",
+        "|       |   |-- futures-channel v0.3.34|futures-sink,sink",
+        "|       |   |   |-- futures-core v0.3.34|",
+        "|       |   |   `-- futures-sink v0.3.34|",
+        "|       |   |-- futures-core v0.3.34|",
+        "|       |   |-- futures-io v0.3.34|",
+        "|       |   |-- futures-sink v0.3.34|",
+        "|       |   |-- futures-task v0.3.34|",
+        "|       |   `-- futures-util v0.3.34|futures-sink,sink",
+        "|       |       |-- futures-core v0.3.34|",
+        "|       |       |-- futures-sink v0.3.34|",
+        "|       |       |-- futures-task v0.3.34|",
+        "|       |       `-- pin-project-lite v0.2.19|",
+        "|       |-- heapless v0.9.4| (*)",
+        "|       |-- static_cell v2.1.1|",
+        "|       |   `-- portable-atomic v1.15.0|critical-section,default,fallback (*)",
+        "|       `-- zerocopy v0.8.63|",
+        "|-- bt-hci v0.10.0|uuid (*)",
+        "|-- critical-section v1.2.0|restore-state-bool",
+        "|-- embassy-sync v0.8.0| (*)",
+        "|-- embassy-time v0.5.1| (*)",
+        "|-- embassy-time-driver v0.2.2|tick-hz-1_000_000 (*)",
+        "|-- fr8029d-chip v0.1.0 (devices/chips/freqchip/fr802x/fr8029d)|factory-trim,qspi,radio,radio-xip",
+        "|   |-- critical-section v1.2.0|restore-state-bool",
+        "|   `-- fr802x-common v0.1.0 (devices/chips/freqchip/fr802x/common)|factory-trim,qspi,radio-records,radio-registers",
+        "|-- heapless v0.9.4| (*)",
+        "`-- moteframe-ble v0.2.0 (crates/moteframe-ble)|"
+      ],
+      "qemu": [],
+      "load": 63928,
+      "static": 564,
+      "ram": {
+        "free": 62924,
+        "largest_gap": 59392,
+        "offsets": {
+          "msp": 4096,
+          "reserved_diagnostics": 26368,
+          "static": 0
+        }
+      },
+      "msp": 22272,
+      "task_stacks": [],
+      "tcb": [],
+      "image_limit": 65536,
+      "static_limit": 4096,
+      "overlay": 0,
+      "vectors": 320,
+      "entry": "0x10002141",
+      "msp_top": "0x20009700",
+      "segments": [
+        "0x10002000 -> 0x10002000 63396/63396",
+        "0x100117a4 -> 0x20003000 532/564"
+      ],
+      "sections": [
+        ".vectors 0x10002000 320",
+        ".text 0x10002140 63059",
+        ".ARM.exidx 0x10011794 16",
+        ".data 0x20003000 532",
+        ".bss 0x20003218 28",
+        ".diagnostics 0x20009700 256"
+      ],
+      "payload_sha256": "f52ab3e069762ce1f5f74d55e55f06608d4fae564f245506e23e25378dde61b0",
+      "elf_sha256": "2f285d7f8b2ed9f793002007fe179b36c013ecd27e0a16dc555f9445ff521ac1"
+    },
+    {
+      "key": [
+        "fr8029dp",
+        "heartbeat",
+        "bare",
+        "off"
+      ],
+      "binary": "fr8029dp-heartbeat",
+      "features": [],
+      "target": "thumbv8m.main-none-eabi",
+      "port": null,
+      "tree": [
+        "fr8029dp-bringup v0.1.0 (devices/firmware/fr8029dp-bringup)|"
+      ],
+      "qemu": [],
+      "load": 788,
+      "static": 16,
+      "ram": {
+        "free": 10224,
+        "largest_gap": 10224,
+        "offsets": {
+          "msp": 10240,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [],
+      "tcb": [],
+      "image_limit": 12288,
+      "static_limit": 10240,
+      "overlay": 0,
+      "vectors": 268,
+      "entry": "0x20002111",
+      "msp_top": "0x20008000",
+      "segments": [
+        "0x20002000 -> 0x20002000 784/784",
+        "0x20002310 -> 0x20005000 4/4"
+      ],
+      "sections": [
+        ".vectors 0x20002000 268",
+        ".text 0x20002110 494",
+        ".ARM.exidx 0x20002300 16",
+        ".data 0x20005000 4",
+        ".bss 0x20005008 8"
+      ],
+      "payload_sha256": "1aa97ff9a947f4a63bfe7eff94dd0466843e797860e275994eb879e438251584",
+      "elf_sha256": "fcd8880dd923240c569d3241a41b5bfa0ad50f395a43cf6830e2374634354788"
+    },
+    {
+      "key": [
+        "mh1902t",
+        "offline-model",
+        "freertos",
+        "off"
+      ],
+      "binary": "mh1902t-model",
+      "features": [
+        "offline-model",
+        "freertos"
+      ],
+      "target": "thumbv7m-none-eabi",
+      "port": "ARM_CM3",
+      "tree": [
+        "mh1902t-bringup v0.1.0 (devices/firmware/mh1902t-bringup)|default,freertos,offline-model",
+        "`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default"
+      ],
+      "qemu": [
+        "PASS 3",
+        "FAIL INIT_DATA_ERROR"
+      ],
+      "load": 3876,
+      "static": 2368,
+      "ram": {
+        "free": 61120,
+        "largest_gap": 61120,
+        "offsets": {
+          "msp": 63488,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [
+        1024,
+        1024
+      ],
+      "tcb": [
+        68,
+        68
+      ],
+      "image_limit": 65536,
+      "static_limit": 63488,
+      "overlay": 0,
+      "vectors": 64,
+      "entry": "0x00000041",
+      "msp_top": "0x20010000",
+      "segments": [
+        "0x00000000 -> 0x00000000 64/64",
+        "0x00000040 -> 0x00000040 3804/3804",
+        "0x00000f1c -> 0x20000000 8/8"
+      ],
+      "sections": [
+        ".vectors 0x00000000 64",
+        ".text 0x00000040 3804",
+        ".data 0x20000000 8",
+        ".bss 0x20000008 2360"
+      ],
+      "payload_sha256": "2c3802cc2a440517b07766d33a15767ace7c9a7c2ddf83be3807adcb8a9bcdb8",
+      "elf_sha256": "caa67324acbc386c0484238111b37727135c0a122b3ca16ad91efc651020cd09"
+    },
+    {
+      "key": [
+        "mh1902t",
+        "sdk-reference",
+        "freertos",
+        "off"
+      ],
+      "binary": "mh1902t-reference",
+      "features": [
+        "sdk-reference",
+        "freertos"
+      ],
+      "target": "thumbv7m-none-eabi",
+      "port": "ARM_CM3",
+      "tree": [
+        "mh1902t-bringup v0.1.0 (devices/firmware/mh1902t-bringup)|default,freertos,sdk-reference",
+        "`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default"
+      ],
+      "qemu": [],
+      "load": 4652,
+      "static": 2384,
+      "ram": {
+        "free": 61104,
+        "largest_gap": 61104,
+        "offsets": {
+          "msp": 63488,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [
+        1024,
+        1024
+      ],
+      "tcb": [
+        68,
+        68
+      ],
+      "image_limit": 32768,
+      "static_limit": 63488,
+      "overlay": 0,
+      "vectors": 196,
+      "entry": "0x010010c5",
+      "msp_top": "0x20010000",
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 4448/4448",
+        "0x01002224 -> 0x20000000 8/8"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 4448",
+        ".data 0x20000000 8",
+        ".bss 0x20000008 2376"
+      ],
+      "payload_sha256": "a51ea830c0e13bc00984d05309853f06b1e2a5a96309b47f04586798a04d61f1",
+      "elf_sha256": "8089e7f366b6b533796e5dbb69e5b177174dc0f7363f6e8650fc2df789b7087f"
+    },
+    {
+      "key": [
+        "mh1902t",
+        "sdk-reference",
+        "freertos",
+        "uart1"
+      ],
+      "binary": "mh1902t-reference",
+      "features": [
+        "sdk-reference",
+        "uart1",
+        "freertos"
+      ],
+      "target": "thumbv7m-none-eabi",
+      "port": "ARM_CM3",
+      "tree": [
+        "mh1902t-bringup v0.1.0 (devices/firmware/mh1902t-bringup)|default,freertos,sdk-reference,uart1",
+        "`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default,uart1"
+      ],
+      "qemu": [],
+      "load": 8048,
+      "static": 2600,
+      "ram": {
+        "free": 60888,
+        "largest_gap": 60888,
+        "offsets": {
+          "msp": 63488,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [
+        1024,
+        1024
+      ],
+      "tcb": [
+        68,
+        68
+      ],
+      "image_limit": 32768,
+      "static_limit": 63488,
+      "overlay": 0,
+      "vectors": 196,
+      "entry": "0x010010c5",
+      "msp_top": "0x20010000",
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 7656/7656",
+        "0x01002eac -> 0x20000000 196/196"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 7656",
+        ".data 0x20000000 196",
+        ".bss 0x200000c8 2400"
+      ],
+      "payload_sha256": "0936e9c06eb9abe86276971927df0a0f09c312e7b6d29025c1f59060a94cf1ea",
+      "elf_sha256": "0bcf1aad31bba0bdc49924121dff16b0cbe871bdd36e8f71b7cf69cc1a2ac805"
+    },
+    {
+      "key": [
+        "mh1902t",
+        "sdk-reference",
+        "freertos",
+        "uart2"
+      ],
+      "binary": "mh1902t-reference",
+      "features": [
+        "sdk-reference",
+        "uart2",
+        "freertos"
+      ],
+      "target": "thumbv7m-none-eabi",
+      "port": "ARM_CM3",
+      "tree": [
+        "mh1902t-bringup v0.1.0 (devices/firmware/mh1902t-bringup)|default,freertos,sdk-reference,uart2",
+        "`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default,uart2"
+      ],
+      "qemu": [],
+      "load": 8140,
+      "static": 2600,
+      "ram": {
+        "free": 60888,
+        "largest_gap": 60888,
+        "offsets": {
+          "msp": 63488,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [
+        1024,
+        1024
+      ],
+      "tcb": [
+        68,
+        68
+      ],
+      "image_limit": 32768,
+      "static_limit": 63488,
+      "overlay": 0,
+      "vectors": 196,
+      "entry": "0x010010c5",
+      "msp_top": "0x20010000",
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 7748/7748",
+        "0x01002f08 -> 0x20000000 196/196"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 7748",
+        ".data 0x20000000 196",
+        ".bss 0x200000c8 2400"
+      ],
+      "payload_sha256": "1f97481511ad43d1afcca7b63fee384a8cd8d48807caa05f8816db582c1acc41",
+      "elf_sha256": "00cfb0f003fc1a086a0e3d321c3c0829e5f58ebcfedf1e02f0cc6383a46fd9ab"
+    },
+    {
+      "key": [
+        "mh1902t",
+        "sdk-reference",
+        "freertos",
+        "uart1+uart2"
+      ],
+      "binary": "mh1902t-reference",
+      "features": [
+        "sdk-reference",
+        "uart1",
+        "uart2",
+        "freertos"
+      ],
+      "target": "thumbv7m-none-eabi",
+      "port": "ARM_CM3",
+      "tree": [
+        "mh1902t-bringup v0.1.0 (devices/firmware/mh1902t-bringup)|default,freertos,sdk-reference,uart1,uart2",
+        "`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default,uart1,uart2"
+      ],
+      "qemu": [],
+      "load": 10996,
+      "static": 2800,
+      "ram": {
+        "free": 60688,
+        "largest_gap": 60688,
+        "offsets": {
+          "msp": 63488,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [
+        1024,
+        1024
+      ],
+      "tcb": [
+        68,
+        68
+      ],
+      "image_limit": 32768,
+      "static_limit": 63488,
+      "overlay": 0,
+      "vectors": 196,
+      "entry": "0x010010c5",
+      "msp_top": "0x20010000",
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 10416/10416",
+        "0x01003974 -> 0x20000000 384/384"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 10416",
+        ".data 0x20000000 384",
+        ".bss 0x20000180 2416"
+      ],
+      "payload_sha256": "f917a5a5381338491f89182f0017ea30ddc5910949397920a758355ac4ae7e63",
+      "elf_sha256": "c5ed9e337a65669c4e55ebe67e783ca10d90783544a8e1ff25bd55e1830975f6"
+    },
+    {
+      "key": [
+        "mh1902t",
+        "sdk-replay",
+        "freertos",
+        "off"
+      ],
+      "binary": "mh1902t-replay",
+      "features": [
+        "sdk-replay",
+        "freertos"
+      ],
+      "target": "thumbv7m-none-eabi",
+      "port": "ARM_CM3",
+      "tree": [
+        "mh1902t-bringup v0.1.0 (devices/firmware/mh1902t-bringup)|default,freertos,sdk-replay",
+        "`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default"
+      ],
+      "qemu": [
+        "REF 00",
+        "REF 09"
+      ],
+      "load": 5888,
+      "static": 2440,
+      "ram": {
+        "free": 61048,
+        "largest_gap": 61048,
+        "offsets": {
+          "msp": 63488,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [
+        1024,
+        1024
+      ],
+      "tcb": [
+        68,
+        68
+      ],
+      "image_limit": 12288,
+      "static_limit": 63488,
+      "overlay": 0,
+      "vectors": 196,
+      "entry": "0x010010c5",
+      "msp_top": "0x20010000",
+      "segments": [
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 5676/5676",
+        "0x010026f0 -> 0x20000000 16/16"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".text 0x010010c4 5676",
+        ".data 0x20000000 16",
+        ".bss 0x20000010 2424"
+      ],
+      "payload_sha256": "f5e36e8f5cde682e0c3e838eb82daf15397677ca752730aa91464b35bfcead4c",
+      "elf_sha256": "e41d007445ae632449b760ecd1cdce6287978adb6b4be48cc3fd6076869a0e44"
+    },
+    {
+      "key": [
+        "mh1902t",
+        "sdk-replay",
+        "freertos",
+        "uart1"
+      ],
+      "binary": "mh1902t-replay",
+      "features": [
+        "sdk-replay",
+        "uart1",
+        "freertos"
+      ],
+      "target": "thumbv7m-none-eabi",
+      "port": "ARM_CM3",
+      "tree": [
+        "mh1902t-bringup v0.1.0 (devices/firmware/mh1902t-bringup)|default,freertos,sdk-replay,uart1",
+        "`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default,uart1"
+      ],
+      "qemu": [
+        "REF 00",
+        "REF 09",
+        "44 -> REF 44",
+        "46 -> REF 00"
+      ],
+      "load": 13996,
+      "static": 2712,
+      "ram": {
+        "free": 60776,
+        "largest_gap": 60776,
+        "offsets": {
+          "msp": 63488,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [
+        1024,
+        1024
+      ],
+      "tcb": [
+        68,
+        68
+      ],
+      "image_limit": 12288,
+      "static_limit": 63488,
+      "overlay": 13392,
+      "vectors": 196,
+      "entry": "0x010010c5",
+      "msp_top": "0x20010000",
+      "segments": [
+        "0x00100000 -> 0x00100000 13392/13392",
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 196/196",
+        "0x01001188 -> 0x20000000 212/212"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".entry 0x010010c4 196",
+        ".sim 0x00100000 13392",
+        ".data 0x20000000 212",
+        ".bss 0x200000d8 2496"
+      ],
+      "payload_sha256": "f614de844ab4934f1a0b0b18cdc9924e8157dea3f401ffba229550751972b687",
+      "elf_sha256": "b93255c51694cc18d3662e125b492c6bad5576aff331b4cd043cc4a801851503"
+    },
+    {
+      "key": [
+        "mh1902t",
+        "sdk-replay",
+        "freertos",
+        "uart2"
+      ],
+      "binary": "mh1902t-replay",
+      "features": [
+        "sdk-replay",
+        "uart2",
+        "freertos"
+      ],
+      "target": "thumbv7m-none-eabi",
+      "port": "ARM_CM3",
+      "tree": [
+        "mh1902t-bringup v0.1.0 (devices/firmware/mh1902t-bringup)|default,freertos,sdk-replay,uart2",
+        "`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default,uart2"
+      ],
+      "qemu": [
+        "REF 00",
+        "REF 09",
+        "88 -> REF 49",
+        "94 -> REF 00"
+      ],
+      "load": 14016,
+      "static": 2736,
+      "ram": {
+        "free": 60752,
+        "largest_gap": 60752,
+        "offsets": {
+          "msp": 63488,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [
+        1024,
+        1024
+      ],
+      "tcb": [
+        68,
+        68
+      ],
+      "image_limit": 12288,
+      "static_limit": 63488,
+      "overlay": 13412,
+      "vectors": 196,
+      "entry": "0x010010c5",
+      "msp_top": "0x20010000",
+      "segments": [
+        "0x00100000 -> 0x00100000 13412/13412",
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 196/196",
+        "0x01001188 -> 0x20000000 212/212"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".entry 0x010010c4 196",
+        ".sim 0x00100000 13412",
+        ".data 0x20000000 212",
+        ".bss 0x200000d8 2520"
+      ],
+      "payload_sha256": "0b17db1de0027d1a728fd795180c93fa79b089f0e2aa502582eda21268b2ddbf",
+      "elf_sha256": "179dc9734d62e6c73634e37b42fe9283e20b5dec94ae497f747e68820a86d742"
+    },
+    {
+      "key": [
+        "mh1902t",
+        "sdk-replay",
+        "freertos",
+        "uart1+uart2"
+      ],
+      "binary": "mh1902t-replay",
+      "features": [
+        "sdk-replay",
+        "uart1",
+        "uart2",
+        "freertos"
+      ],
+      "target": "thumbv7m-none-eabi",
+      "port": "ARM_CM3",
+      "tree": [
+        "mh1902t-bringup v0.1.0 (devices/firmware/mh1902t-bringup)|default,freertos,sdk-replay,uart1,uart2",
+        "`-- mh1902t-chip v0.1.0 (devices/chips/megahunt/mh1902t)|default,uart1,uart2"
+      ],
+      "qemu": [
+        "REF 00",
+        "REF 09",
+        "46 -> REF 00",
+        "94 -> REF 00"
+      ],
+      "load": 21300,
+      "static": 3016,
+      "ram": {
+        "free": 60472,
+        "largest_gap": 60472,
+        "offsets": {
+          "msp": 63488,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [
+        1024,
+        1024
+      ],
+      "tcb": [
+        68,
+        68
+      ],
+      "image_limit": 12288,
+      "static_limit": 63488,
+      "overlay": 20492,
+      "vectors": 196,
+      "entry": "0x010010c5",
+      "msp_top": "0x20010000",
+      "segments": [
+        "0x00100000 -> 0x00100000 20492/20492",
+        "0x01001000 -> 0x01001000 196/196",
+        "0x010010c4 -> 0x010010c4 204/204",
+        "0x01001190 -> 0x20000000 408/408"
+      ],
+      "sections": [
+        ".vectors 0x01001000 196",
+        ".entry 0x010010c4 204",
+        ".sim 0x00100000 20492",
+        ".data 0x20000000 408",
+        ".bss 0x20000198 2608"
+      ],
+      "payload_sha256": "9d4ecd864d645ed7289669a77231ed77ff44ba738308314886dae4b99dbcc9ec",
+      "elf_sha256": "1117adf056951dd0b29932ba68f8702ac8ab9b584304437cb6565a72bea54b97"
+    },
+    {
+      "key": [
+        "fr8026d",
+        "heartbeat",
+        "freertos",
+        "off"
+      ],
+      "binary": "fr8026d-freertos",
+      "features": [
+        "freertos"
+      ],
+      "target": "thumbv8m.main-none-eabi",
+      "port": "ARM_CM33_NTZ/non_secure",
+      "tree": [
+        "fr8026d-bringup v0.1.0 (devices/firmware/fr8026d-bringup)|critical-section,default,fr8026d-chip,freertos,i2c,jedec",
+        "|-- critical-section v1.2.0|restore-state-bool",
+        "`-- fr8026d-chip v0.1.0 (devices/chips/freqchip/fr802x/fr8026d)|fr802x-common,i2c,jedec",
+        "    `-- fr802x-common v0.1.0 (devices/chips/freqchip/fr802x/common)|i2c",
+        "        |-- critical-section v1.2.0|restore-state-bool",
+        "        `-- moteframe-i2c v0.2.0 (crates/moteframe-i2c)|controller"
+      ],
+      "qemu": [],
+      "load": 5088,
+      "static": 2380,
+      "ram": {
+        "free": 7860,
+        "largest_gap": 7860,
+        "offsets": {
+          "msp": 10240,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [
+        1024,
+        1024
+      ],
+      "tcb": [
+        68,
+        68
+      ],
+      "image_limit": 12288,
+      "static_limit": 10240,
+      "overlay": 0,
+      "vectors": 268,
+      "entry": "0x2000210d",
+      "msp_top": "0x20008000",
+      "segments": [
+        "0x20002000 -> 0x20002000 5080/5080",
+        "0x200033d8 -> 0x20005000 8/8"
+      ],
+      "sections": [
+        ".vectors 0x20002000 268",
+        ".text 0x2000210c 4795",
+        ".ARM.exidx 0x200033c8 16",
+        ".data 0x20005000 8",
+        ".bss 0x20005008 2372"
+      ],
+      "payload_sha256": "7316024f152b23b417ff9e2d5d22b925541996f9c9c6d40367ba2f4aad6d5673",
+      "elf_sha256": "a3cda1bf2db32c73c837136a61cfcff53bb3ca9480ca1d07474373aa4cde4010"
+    },
+    {
+      "key": [
+        "fr8029d",
+        "xip",
+        "freertos",
+        "off"
+      ],
+      "binary": "fr8029d-ble-adv",
+      "features": [
+        "ble-gatt-xip",
+        "ble-gatt-freertos"
+      ],
+      "target": "thumbv8m.main-none-eabi",
+      "port": "ARM_CM33_NTZ/non_secure",
+      "tree": [
+        "fr8029d-bringup v0.1.0 (devices/firmware/fr8029d-bringup)|ble-adv-cold,ble-adv-cold-xip,ble-adv-probe,ble-connect-probe,ble-gatt-board,ble-gatt-freertos,ble-gatt-probe,ble-gatt-profile,ble-gatt-xip",
+        "|-- ble-controller v0.1.0 (devices/crates/ble-controller)|",
+        "|   |-- bt-hci v0.10.0|uuid",
+        "|   |   |-- bt-hci-transport v0.1.0|",
+        "|   |   |   |-- embedded-io v0.7.1|",
+        "|   |   |   `-- embedded-io-async v0.7.0|",
+        "|   |   |       `-- embedded-io v0.7.1|",
+        "|   |   |-- btuuid v0.1.1|uuid",
+        "|   |   |   `-- uuid v1.29.0|",
+        "|   |   |-- embassy-sync v0.8.0|",
+        "|   |   |   |-- cfg-if v1.0.5|",
+        "|   |   |   |-- critical-section v1.2.0|restore-state-bool",
+        "|   |   |   |-- embedded-io-async v0.7.0| (*)",
+        "|   |   |   |-- futures-core v0.3.34|",
+        "|   |   |   |-- futures-sink v0.3.34|",
+        "|   |   |   `-- heapless v0.9.4|",
+        "|   |   |       |-- hash32 v0.3.1|",
+        "|   |   |       |   `-- byteorder v1.5.0|",
+        "|   |   |       `-- stable_deref_trait v1.2.1|",
+        "|   |   |-- embedded-io v0.7.1|",
+        "|   |   |-- embedded-io-async v0.7.0| (*)",
+        "|   |   |-- futures-intrusive v0.5.0|",
+        "|   |   |   |-- futures-core v0.3.34|",
+        "|   |   |   `-- lock_api v0.4.14|atomic_usize,default",
+        "|   |   |       `-- scopeguard v1.2.0|",
+        "|   |   `-- heapless v0.9.4| (*)",
+        "|   `-- embedded-io v0.7.1|",
+        "|-- ble-host-trouble v0.1.0 (devices/crates/ble-host-trouble)|compact-peripheral,peripheral",
+        "|   |-- ble-controller v0.1.0 (devices/crates/ble-controller)| (*)",
+        "|   |-- portable-atomic v1.15.0|critical-section,default,fallback",
+        "|   |   `-- critical-section v1.2.0|restore-state-bool",
+        "|   `-- trouble-host v0.8.0 (https://github.com/embassy-rs/trouble?rev=91bb97cc8e915f1c88089b6663b053906051cb76#91bb97cc)|connection-event-queue-size-4,default-packet-pool,default-packet-pool-mtu-27,default-packet-pool-size-4,gatt,l2cap-rx-queue-size-2,l2cap-tx-queue-size-2,peripheral",
+        "|       |-- bt-hci v0.10.0|uuid (*)",
+        "|       |-- embassy-futures v0.1.2|",
+        "|       |-- embassy-sync v0.8.0| (*)",
+        "|       |-- embassy-time v0.5.1|",
+        "|       |   |-- cfg-if v1.0.5|",
+        "|       |   |-- critical-section v1.2.0|restore-state-bool",
+        "|       |   |-- document-features v0.2.12 (proc-macro)|default",
+        "|       |   |   `-- litrs v1.0.1|",
+        "|       |   |-- embassy-time-driver v0.2.2|tick-hz-1_000_000",
+        "|       |   |   `-- document-features v0.2.12 (proc-macro)|default (*)",
+        "|       |   |-- embedded-hal v0.2.7|",
+        "|       |   |   |-- nb v0.1.3|",
+        "|       |   |   |   `-- nb v1.1.0|",
+        "|       |   |   `-- void v1.0.2|",
+        "|       |   |-- embedded-hal v1.0.0|",
+        "|       |   |-- embedded-hal-async v1.0.0|",
+        "|       |   |   `-- embedded-hal v1.0.0|",
+        "|       |   `-- futures-core v0.3.34|",
+        "|       |-- embedded-io v0.7.1|",
+        "|       |-- futures v0.3.34|",
+        "|       |   |-- futures-channel v0.3.34|futures-sink,sink",
+        "|       |   |   |-- futures-core v0.3.34|",
+        "|       |   |   `-- futures-sink v0.3.34|",
+        "|       |   |-- futures-core v0.3.34|",
+        "|       |   |-- futures-io v0.3.34|",
+        "|       |   |-- futures-sink v0.3.34|",
+        "|       |   |-- futures-task v0.3.34|",
+        "|       |   `-- futures-util v0.3.34|futures-sink,sink",
+        "|       |       |-- futures-core v0.3.34|",
+        "|       |       |-- futures-sink v0.3.34|",
+        "|       |       |-- futures-task v0.3.34|",
+        "|       |       `-- pin-project-lite v0.2.19|",
+        "|       |-- heapless v0.9.4| (*)",
+        "|       |-- static_cell v2.1.1|",
+        "|       |   `-- portable-atomic v1.15.0|critical-section,default,fallback (*)",
+        "|       `-- zerocopy v0.8.63|",
+        "|-- bt-hci v0.10.0|uuid (*)",
+        "|-- critical-section v1.2.0|restore-state-bool",
+        "|-- embassy-sync v0.8.0| (*)",
+        "|-- embassy-time v0.5.1| (*)",
+        "|-- embassy-time-driver v0.2.2|tick-hz-1_000_000 (*)",
+        "|-- fr8029d-chip v0.1.0 (devices/chips/freqchip/fr802x/fr8029d)|factory-trim,qspi,radio,radio-xip",
+        "|   |-- critical-section v1.2.0|restore-state-bool",
+        "|   `-- fr802x-common v0.1.0 (devices/chips/freqchip/fr802x/common)|factory-trim,qspi,radio-records,radio-registers",
+        "|-- heapless v0.9.4| (*)",
+        "`-- moteframe-ble v0.2.0 (crates/moteframe-ble)|"
+      ],
+      "qemu": [],
+      "load": 66488,
+      "static": 868,
+      "ram": {
+        "free": 65692,
+        "largest_gap": 65536,
+        "offsets": {
+          "msp": 18432,
+          "task_stacks": 1024,
+          "reserved_diagnostics": 20224,
+          "static": 0
+        }
+      },
+      "msp": 1792,
+      "task_stacks": [
+        1024,
+        16384
+      ],
+      "tcb": [
+        68,
+        68
+      ],
+      "image_limit": 73728,
+      "static_limit": 1024,
+      "overlay": 0,
+      "vectors": 320,
+      "entry": "0x10002141",
+      "msp_top": "0x20007f00",
+      "segments": [
+        "0x10002000 -> 0x10002000 65952/65952",
+        "0x100121a0 -> 0x20003000 536/868"
+      ],
+      "sections": [
+        ".vectors 0x10002000 320",
+        ".text 0x10002140 65616",
+        ".ARM.exidx 0x10012190 16",
+        ".data 0x20003000 536",
+        ".bss 0x20003218 332",
+        ".freertos_stacks 0x20003400 17408",
+        ".diagnostics 0x20007f00 256"
+      ],
+      "payload_sha256": "e3f832bea50184b58e6287bedc014857cf8b4ca6e3551072beab29d06a3bcb9e",
+      "elf_sha256": "94635522e637953aaf3b25bee7e95605c8743483e4a2e681b550354c193ce0e1"
+    },
+    {
+      "key": [
+        "fr8029d",
+        "xip-event-dle",
+        "freertos",
+        "off"
+      ],
+      "binary": "fr8029d-ble-adv",
+      "features": [
+        "ble-gatt-xip",
+        "ble-gatt-event-driven",
+        "ble-gatt-dle",
+        "ble-gatt-freertos"
+      ],
+      "target": "thumbv8m.main-none-eabi",
+      "port": "ARM_CM33_NTZ/non_secure",
+      "tree": [
+        "fr8029d-bringup v0.1.0 (devices/firmware/fr8029d-bringup)|ble-adv-cold,ble-adv-cold-xip,ble-adv-probe,ble-connect-probe,ble-gatt-board,ble-gatt-dle,ble-gatt-event-driven,ble-gatt-freertos,ble-gatt-probe,ble-gatt-profile,ble-gatt-xip",
+        "|-- ble-controller v0.1.0 (devices/crates/ble-controller)|data-length,external-wake",
+        "|   |-- bt-hci v0.10.0|uuid",
+        "|   |   |-- bt-hci-transport v0.1.0|",
+        "|   |   |   |-- embedded-io v0.7.1|",
+        "|   |   |   `-- embedded-io-async v0.7.0|",
+        "|   |   |       `-- embedded-io v0.7.1|",
+        "|   |   |-- btuuid v0.1.1|uuid",
+        "|   |   |   `-- uuid v1.29.0|",
+        "|   |   |-- embassy-sync v0.8.0|",
+        "|   |   |   |-- cfg-if v1.0.5|",
+        "|   |   |   |-- critical-section v1.2.0|restore-state-bool",
+        "|   |   |   |-- embedded-io-async v0.7.0| (*)",
+        "|   |   |   |-- futures-core v0.3.34|",
+        "|   |   |   |-- futures-sink v0.3.34|",
+        "|   |   |   `-- heapless v0.9.4|",
+        "|   |   |       |-- hash32 v0.3.1|",
+        "|   |   |       |   `-- byteorder v1.5.0|",
+        "|   |   |       `-- stable_deref_trait v1.2.1|",
+        "|   |   |-- embedded-io v0.7.1|",
+        "|   |   |-- embedded-io-async v0.7.0| (*)",
+        "|   |   |-- futures-intrusive v0.5.0|",
+        "|   |   |   |-- futures-core v0.3.34|",
+        "|   |   |   `-- lock_api v0.4.14|atomic_usize,default",
+        "|   |   |       `-- scopeguard v1.2.0|",
+        "|   |   `-- heapless v0.9.4| (*)",
+        "|   `-- embedded-io v0.7.1|",
+        "|-- ble-host-trouble v0.1.0 (devices/crates/ble-host-trouble)|compact-peripheral,extended-mtu,peripheral",
+        "|   |-- ble-controller v0.1.0 (devices/crates/ble-controller)|data-length,external-wake (*)",
+        "|   |-- embassy-sync v0.8.0| (*)",
+        "|   |-- portable-atomic v1.15.0|critical-section,default,fallback",
+        "|   |   `-- critical-section v1.2.0|restore-state-bool",
+        "|   |-- static_cell v2.1.1|",
+        "|   |   `-- portable-atomic v1.15.0|critical-section,default,fallback (*)",
+        "|   `-- trouble-host v0.8.0 (https://github.com/embassy-rs/trouble?rev=91bb97cc8e915f1c88089b6663b053906051cb76#91bb97cc)|connection-event-queue-size-4,default-packet-pool,default-packet-pool-mtu-27,default-packet-pool-size-4,gatt,l2cap-rx-queue-size-2,l2cap-tx-queue-size-2,peripheral",
+        "|       |-- bt-hci v0.10.0|uuid (*)",
+        "|       |-- embassy-futures v0.1.2|",
+        "|       |-- embassy-sync v0.8.0| (*)",
+        "|       |-- embassy-time v0.5.1|",
+        "|       |   |-- cfg-if v1.0.5|",
+        "|       |   |-- critical-section v1.2.0|restore-state-bool",
+        "|       |   |-- document-features v0.2.12 (proc-macro)|default",
+        "|       |   |   `-- litrs v1.0.1|",
+        "|       |   |-- embassy-time-driver v0.2.2|tick-hz-1_000_000",
+        "|       |   |   `-- document-features v0.2.12 (proc-macro)|default (*)",
+        "|       |   |-- embedded-hal v0.2.7|",
+        "|       |   |   |-- nb v0.1.3|",
+        "|       |   |   |   `-- nb v1.1.0|",
+        "|       |   |   `-- void v1.0.2|",
+        "|       |   |-- embedded-hal v1.0.0|",
+        "|       |   |-- embedded-hal-async v1.0.0|",
+        "|       |   |   `-- embedded-hal v1.0.0|",
+        "|       |   `-- futures-core v0.3.34|",
+        "|       |-- embedded-io v0.7.1|",
+        "|       |-- futures v0.3.34|",
+        "|       |   |-- futures-channel v0.3.34|futures-sink,sink",
+        "|       |   |   |-- futures-core v0.3.34|",
+        "|       |   |   `-- futures-sink v0.3.34|",
+        "|       |   |-- futures-core v0.3.34|",
+        "|       |   |-- futures-io v0.3.34|",
+        "|       |   |-- futures-sink v0.3.34|",
+        "|       |   |-- futures-task v0.3.34|",
+        "|       |   `-- futures-util v0.3.34|futures-sink,sink",
+        "|       |       |-- futures-core v0.3.34|",
+        "|       |       |-- futures-sink v0.3.34|",
+        "|       |       |-- futures-task v0.3.34|",
+        "|       |       `-- pin-project-lite v0.2.19|",
+        "|       |-- heapless v0.9.4| (*)",
+        "|       |-- static_cell v2.1.1| (*)",
+        "|       `-- zerocopy v0.8.63|",
+        "|-- bt-hci v0.10.0|uuid (*)",
+        "|-- critical-section v1.2.0|restore-state-bool",
+        "|-- embassy-sync v0.8.0| (*)",
+        "|-- embassy-time v0.5.1| (*)",
+        "|-- embassy-time-driver v0.2.2|tick-hz-1_000_000 (*)",
+        "|-- fr8029d-chip v0.1.0 (devices/chips/freqchip/fr802x/fr8029d)|factory-trim,qspi,radio,radio-xip,timer0",
+        "|   |-- critical-section v1.2.0|restore-state-bool",
+        "|   `-- fr802x-common v0.1.0 (devices/chips/freqchip/fr802x/common)|factory-trim,qspi,radio-records,radio-registers,timer0",
+        "|-- heapless v0.9.4| (*)",
+        "`-- moteframe-ble v0.2.0 (crates/moteframe-ble)|"
+      ],
+      "qemu": [],
+      "load": 77384,
+      "static": 1892,
+      "ram": {
+        "free": 64668,
+        "largest_gap": 64000,
+        "offsets": {
+          "msp": 19968,
+          "task_stacks": 2560,
+          "reserved_diagnostics": 21760,
+          "static": 0
+        }
+      },
+      "msp": 1792,
+      "task_stacks": [
+        1024,
+        16384
+      ],
+      "tcb": [
+        76,
+        76
+      ],
+      "image_limit": 81920,
+      "static_limit": 2560,
+      "overlay": 0,
+      "vectors": 320,
+      "entry": "0x10002141",
+      "msp_top": "0x20008500",
+      "segments": [
+        "0x10002000 -> 0x10002000 76948/76948",
+        "0x10014c94 -> 0x20003000 436/1892"
+      ],
+      "sections": [
+        ".vectors 0x10002000 320",
+        ".text 0x10002140 76612",
+        ".ARM.exidx 0x10014c84 16",
+        ".data 0x20003000 436",
+        ".bss 0x200031b8 1452",
+        ".freertos_stacks 0x20003a00 17408",
+        ".diagnostics 0x20008500 256"
+      ],
+      "payload_sha256": "2ae660178ceab2a69aaf997b5b3d9b434291255407f8380df6ecd5ff770f17a7",
+      "elf_sha256": "d75fe7ff30db766da738f0fa1fb416d4c79609134e60de6c27f64e3d7201492c"
+    },
+    {
+      "key": [
+        "fr8029dp",
+        "heartbeat",
+        "freertos",
+        "off"
+      ],
+      "binary": "fr8029dp-heartbeat",
+      "features": [
+        "freertos"
+      ],
+      "target": "thumbv8m.main-none-eabi",
+      "port": "ARM_CM33_NTZ/non_secure",
+      "tree": [
+        "fr8029dp-bringup v0.1.0 (devices/firmware/fr8029dp-bringup)|freertos"
+      ],
+      "qemu": [],
+      "load": 4036,
+      "static": 2372,
+      "ram": {
+        "free": 7868,
+        "largest_gap": 7868,
+        "offsets": {
+          "msp": 10240,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [
+        1024,
+        1024
+      ],
+      "tcb": [
+        68,
+        68
+      ],
+      "image_limit": 12288,
+      "static_limit": 10240,
+      "overlay": 0,
+      "vectors": 268,
+      "entry": "0x20002111",
+      "msp_top": "0x20008000",
+      "segments": [
+        "0x20002000 -> 0x20002000 4028/4028",
+        "0x20002fbc -> 0x20005000 8/8"
+      ],
+      "sections": [
+        ".vectors 0x20002000 268",
+        ".text 0x20002110 3739",
+        ".ARM.exidx 0x20002fac 16",
+        ".data 0x20005000 8",
+        ".bss 0x20005008 2364"
+      ],
+      "payload_sha256": "2d831dd3d4c889d79f91224a13a077a3d45577ba4ca75a7cb1a511919b1bebe9",
+      "elf_sha256": "37a06460b7b117710dd22dd9ba17a598a18b80c9b5a545ab53f43c04e19119b5"
+    },
+    {
+      "key": [
+        "fr8029dp",
+        "ble-scan",
+        "freertos",
+        "off"
+      ],
+      "binary": "fr8029dp-heartbeat",
+      "features": [
+        "ble-scan",
+        "freertos"
+      ],
+      "target": "thumbv8m.main-none-eabi",
+      "port": "ARM_CM33_NTZ/non_secure",
+      "tree": [
+        "fr8029dp-bringup v0.1.0 (devices/firmware/fr8029dp-bringup)|ble-scan,freertos",
+        "`-- fr8029dp-chip v0.1.0 (devices/chips/freqchip/fr802x/fr8029dp)|radio-scan",
+        "    `-- fr802x-common v0.1.0 (devices/chips/freqchip/fr802x/common)|factory-trim,radio-records,radio-registers,radio-scan"
+      ],
+      "qemu": [],
+      "load": 13264,
+      "static": 3612,
+      "ram": {
+        "free": 484,
+        "largest_gap": 484,
+        "offsets": {
+          "msp": 4096,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [
+        1024,
+        2048
+      ],
+      "tcb": [
+        68,
+        68
+      ],
+      "image_limit": 18432,
+      "static_limit": 4096,
+      "overlay": 0,
+      "vectors": 268,
+      "entry": "0x20002111",
+      "msp_top": "0x20008000",
+      "segments": [
+        "0x20002000 -> 0x20002000 13256/13256",
+        "0x200053c8 -> 0x20006800 8/8"
+      ],
+      "sections": [
+        ".vectors 0x20002000 268",
+        ".text 0x20002110 12968",
+        ".ARM.exidx 0x200053b8 16",
+        ".data 0x20006800 8",
+        ".bss 0x20006808 3604"
+      ],
+      "payload_sha256": "83486748d328bd1f23f2f750754f52a26cccb6704c0c5a86995584bfb01defce",
+      "elf_sha256": "a5a64ee704b4ce13e2ffcabe9ea803f4684442806b8034f845bee84b8644d48c"
+    },
+    {
+      "key": [
+        "fr8029dp",
+        "ab-ota",
+        "freertos",
+        "off"
+      ],
+      "binary": "fr8029dp-heartbeat",
+      "features": [
+        "ab-ota",
+        "freertos"
+      ],
+      "target": "thumbv8m.main-none-eabi",
+      "port": "ARM_CM33_NTZ/non_secure",
+      "tree": [
+        "fr8029dp-bringup v0.1.0 (devices/firmware/fr8029dp-bringup)|ab-ota,freertos",
+        "|-- moteframe-ota v0.1.0 (devices/crates/moteframe-ota)|maintenance-status,release-auth,sha256",
+        "|   |-- p256 v0.14.0|arithmetic,digest,ecdsa,ecdsa-core,sha2,sha256",
+        "|   |   |-- ecdsa v0.17.1|algorithm,der,digest",
+        "|   |   |   |-- der v0.8.3|oid,zeroize",
+        "|   |   |   |   |-- const-oid v0.10.3|",
+        "|   |   |   |   `-- zeroize v1.9.0|",
+        "|   |   |   |-- digest v0.11.3|block-api,default,mac,oid",
+        "|   |   |   |   |-- block-buffer v0.12.1|",
+        "|   |   |   |   |   `-- hybrid-array v0.4.15|subtle,zeroize",
+        "|   |   |   |   |       |-- subtle v2.6.1|const-generics,i128",
+        "|   |   |   |   |       |-- typenum v1.20.1|const-generics",
+        "|   |   |   |   |       `-- zeroize v1.9.0|",
+        "|   |   |   |   |-- const-oid v0.10.3|",
+        "|   |   |   |   |-- crypto-common v0.2.2|rand_core",
+        "|   |   |   |   |   |-- hybrid-array v0.4.15|subtle,zeroize (*)",
+        "|   |   |   |   |   `-- rand_core v0.10.1|",
+        "|   |   |   |   `-- ctutils v0.4.8|subtle",
+        "|   |   |   |       |-- cmov v0.5.4|",
+        "|   |   |   |       `-- subtle v2.6.1|const-generics,i128",
+        "|   |   |   |-- elliptic-curve v0.14.3|arithmetic,digest,ff,group,sec1",
+        "|   |   |   |   |-- base16ct v1.0.0|",
+        "|   |   |   |   |-- crypto-bigint v0.7.11|hybrid-array,rand_core,subtle,zeroize",
+        "|   |   |   |   |   |-- cpubits v0.1.1|",
+        "|   |   |   |   |   |-- ctutils v0.4.8|subtle (*)",
+        "|   |   |   |   |   |-- hybrid-array v0.4.15|subtle,zeroize (*)",
+        "|   |   |   |   |   |-- num-traits v0.2.19|",
+        "|   |   |   |   |   |   [build-dependencies]",
+        "|   |   |   |   |   |   `-- autocfg v1.5.1|",
+        "|   |   |   |   |   |-- rand_core v0.10.1|",
+        "|   |   |   |   |   |-- subtle v2.6.1|const-generics,i128",
+        "|   |   |   |   |   `-- zeroize v1.9.0|",
+        "|   |   |   |   |-- crypto-common v0.2.2|rand_core (*)",
+        "|   |   |   |   |-- digest v0.11.3|block-api,default,mac,oid (*)",
+        "|   |   |   |   |-- ff v0.14.0|",
+        "|   |   |   |   |   |-- rand_core v0.10.1|",
+        "|   |   |   |   |   `-- subtle v2.6.1|const-generics,i128",
+        "|   |   |   |   |-- group v0.14.0|",
+        "|   |   |   |   |   |-- ff v0.14.0| (*)",
+        "|   |   |   |   |   |-- rand_core v0.10.1|",
+        "|   |   |   |   |   `-- subtle v2.6.1|const-generics,i128",
+        "|   |   |   |   |-- hybrid-array v0.4.15|subtle,zeroize (*)",
+        "|   |   |   |   |-- rand_core v0.10.1|",
+        "|   |   |   |   |-- sec1 v0.8.1|ctutils,default,der,point,subtle,zeroize",
+        "|   |   |   |   |   |-- base16ct v1.0.0|",
+        "|   |   |   |   |   |-- ctutils v0.4.8|subtle (*)",
+        "|   |   |   |   |   |-- der v0.8.3|oid,zeroize (*)",
+        "|   |   |   |   |   |-- hybrid-array v0.4.15|subtle,zeroize (*)",
+        "|   |   |   |   |   |-- subtle v2.6.1|const-generics,i128",
+        "|   |   |   |   |   `-- zeroize v1.9.0|",
+        "|   |   |   |   |-- subtle v2.6.1|const-generics,i128",
+        "|   |   |   |   `-- zeroize v1.9.0|",
+        "|   |   |   |-- rfc6979 v0.6.0|",
+        "|   |   |   |   |-- crypto-bigint v0.7.11|hybrid-array,rand_core,subtle,zeroize (*)",
+        "|   |   |   |   `-- hmac v0.13.0|",
+        "|   |   |   |       `-- digest v0.11.3|block-api,default,mac,oid (*)",
+        "|   |   |   |-- signature v3.0.0|digest,rand_core",
+        "|   |   |   |   |-- digest v0.11.3|block-api,default,mac,oid (*)",
+        "|   |   |   |   `-- rand_core v0.10.1|",
+        "|   |   |   `-- zeroize v1.9.0|",
+        "|   |   |-- elliptic-curve v0.14.3|arithmetic,digest,ff,group,sec1 (*)",
+        "|   |   |-- primefield v0.14.0|",
+        "|   |   |   |-- crypto-bigint v0.7.11|hybrid-array,rand_core,subtle,zeroize (*)",
+        "|   |   |   |-- crypto-common v0.2.2|rand_core (*)",
+        "|   |   |   |-- ff v0.14.0| (*)",
+        "|   |   |   |-- rand_core v0.10.1|",
+        "|   |   |   |-- subtle v2.6.1|const-generics,i128",
+        "|   |   |   `-- zeroize v1.9.0|",
+        "|   |   |-- primeorder v0.14.0|",
+        "|   |   |   |-- elliptic-curve v0.14.3|arithmetic,digest,ff,group,sec1 (*)",
+        "|   |   |   |-- primefield v0.14.0| (*)",
+        "|   |   |   `-- wnaf v0.14.1|",
+        "|   |   |       |-- ff v0.14.0| (*)",
+        "|   |   |       |-- group v0.14.0| (*)",
+        "|   |   |       |-- hybrid-array v0.4.15|subtle,zeroize (*)",
+        "|   |   |       `-- primefield v0.14.0| (*)",
+        "|   |   `-- sha2 v0.11.3|",
+        "|   |       |-- cfg-if v1.0.5|",
+        "|   |       `-- digest v0.11.3|block-api,default,mac,oid (*)",
+        "|   `-- sha2 v0.10.9|",
+        "|       |-- cfg-if v1.0.5|",
+        "|       `-- digest v0.10.7|block-buffer,core-api,default",
+        "|           |-- block-buffer v0.10.4|",
+        "|           |   `-- generic-array v0.14.7|more_lengths",
+        "|           |       `-- typenum v1.20.1|const-generics",
+        "|           |       [build-dependencies]",
+        "|           |       `-- version_check v0.9.5|",
+        "|           `-- crypto-common v0.1.7|",
+        "|               |-- generic-array v0.14.7|more_lengths (*)",
+        "|               `-- typenum v1.20.1|const-generics",
+        "`-- p256 v0.14.0|arithmetic,digest,ecdsa,ecdsa-core,sha2,sha256 (*)",
+        "[build-dependencies]",
+        "`-- p256 v0.14.0|arithmetic,digest,ecdsa,ecdsa-core,sha2,sha256",
+        "    |-- ecdsa v0.17.1|algorithm,der,digest",
+        "    |   |-- der v0.8.3|oid,zeroize",
+        "    |   |   |-- const-oid v0.10.3|",
+        "    |   |   `-- zeroize v1.9.0|",
+        "    |   |-- digest v0.11.3|block-api,default,mac,oid",
+        "    |   |   |-- block-buffer v0.12.1|",
+        "    |   |   |   `-- hybrid-array v0.4.15|subtle,zeroize",
+        "    |   |   |       |-- subtle v2.6.1|const-generics,i128",
+        "    |   |   |       |-- typenum v1.20.1|const-generics",
+        "    |   |   |       `-- zeroize v1.9.0|",
+        "    |   |   |-- const-oid v0.10.3|",
+        "    |   |   |-- crypto-common v0.2.2|rand_core",
+        "    |   |   |   |-- hybrid-array v0.4.15|subtle,zeroize (*)",
+        "    |   |   |   `-- rand_core v0.10.1|",
+        "    |   |   `-- ctutils v0.4.8|subtle",
+        "    |   |       |-- cmov v0.5.4|",
+        "    |   |       `-- subtle v2.6.1|const-generics,i128",
+        "    |   |-- elliptic-curve v0.14.3|arithmetic,digest,ff,group,sec1",
+        "    |   |   |-- base16ct v1.0.0|",
+        "    |   |   |-- crypto-bigint v0.7.11|hybrid-array,rand_core,subtle,zeroize",
+        "    |   |   |   |-- cpubits v0.1.1|",
+        "    |   |   |   |-- ctutils v0.4.8|subtle (*)",
+        "    |   |   |   |-- hybrid-array v0.4.15|subtle,zeroize (*)",
+        "    |   |   |   |-- num-traits v0.2.19|",
+        "    |   |   |   |   [build-dependencies]",
+        "    |   |   |   |   `-- autocfg v1.5.1|",
+        "    |   |   |   |-- rand_core v0.10.1|",
+        "    |   |   |   |-- subtle v2.6.1|const-generics,i128",
+        "    |   |   |   `-- zeroize v1.9.0|",
+        "    |   |   |-- crypto-common v0.2.2|rand_core (*)",
+        "    |   |   |-- digest v0.11.3|block-api,default,mac,oid (*)",
+        "    |   |   |-- ff v0.14.0|",
+        "    |   |   |   |-- rand_core v0.10.1|",
+        "    |   |   |   `-- subtle v2.6.1|const-generics,i128",
+        "    |   |   |-- group v0.14.0|",
+        "    |   |   |   |-- ff v0.14.0| (*)",
+        "    |   |   |   |-- rand_core v0.10.1|",
+        "    |   |   |   `-- subtle v2.6.1|const-generics,i128",
+        "    |   |   |-- hybrid-array v0.4.15|subtle,zeroize (*)",
+        "    |   |   |-- rand_core v0.10.1|",
+        "    |   |   |-- sec1 v0.8.1|ctutils,default,der,point,subtle,zeroize",
+        "    |   |   |   |-- base16ct v1.0.0|",
+        "    |   |   |   |-- ctutils v0.4.8|subtle (*)",
+        "    |   |   |   |-- der v0.8.3|oid,zeroize (*)",
+        "    |   |   |   |-- hybrid-array v0.4.15|subtle,zeroize (*)",
+        "    |   |   |   |-- subtle v2.6.1|const-generics,i128",
+        "    |   |   |   `-- zeroize v1.9.0|",
+        "    |   |   |-- subtle v2.6.1|const-generics,i128",
+        "    |   |   `-- zeroize v1.9.0|",
+        "    |   |-- rfc6979 v0.6.0|",
+        "    |   |   |-- crypto-bigint v0.7.11|hybrid-array,rand_core,subtle,zeroize (*)",
+        "    |   |   `-- hmac v0.13.0|",
+        "    |   |       `-- digest v0.11.3|block-api,default,mac,oid (*)",
+        "    |   |-- signature v3.0.0|digest,rand_core",
+        "    |   |   |-- digest v0.11.3|block-api,default,mac,oid (*)",
+        "    |   |   `-- rand_core v0.10.1|",
+        "    |   `-- zeroize v1.9.0|",
+        "    |-- elliptic-curve v0.14.3|arithmetic,digest,ff,group,sec1 (*)",
+        "    |-- primefield v0.14.0|",
+        "    |   |-- crypto-bigint v0.7.11|hybrid-array,rand_core,subtle,zeroize (*)",
+        "    |   |-- crypto-common v0.2.2|rand_core (*)",
+        "    |   |-- ff v0.14.0| (*)",
+        "    |   |-- rand_core v0.10.1|",
+        "    |   |-- subtle v2.6.1|const-generics,i128",
+        "    |   `-- zeroize v1.9.0|",
+        "    |-- primeorder v0.14.0|",
+        "    |   |-- elliptic-curve v0.14.3|arithmetic,digest,ff,group,sec1 (*)",
+        "    |   |-- primefield v0.14.0| (*)",
+        "    |   `-- wnaf v0.14.1|",
+        "    |       |-- ff v0.14.0| (*)",
+        "    |       |-- group v0.14.0| (*)",
+        "    |       |-- hybrid-array v0.4.15|subtle,zeroize (*)",
+        "    |       `-- primefield v0.14.0| (*)",
+        "    `-- sha2 v0.11.3|",
+        "        |-- cfg-if v1.0.5|",
+        "        |-- cpufeatures v0.3.1|",
+        "        |   `-- libc v0.2.186|",
+        "        `-- digest v0.11.3|block-api,default,mac,oid (*)"
+      ],
+      "qemu": [],
+      "load": 4036,
+      "static": 2372,
+      "ram": {
+        "free": 7868,
+        "largest_gap": 7868,
+        "offsets": {
+          "msp": 10240,
+          "static": 0
+        }
+      },
+      "msp": 2048,
+      "task_stacks": [
+        1024,
+        1024
+      ],
+      "tcb": [
+        68,
+        68
+      ],
+      "image_limit": 12288,
+      "static_limit": 10240,
+      "overlay": 0,
+      "vectors": 268,
+      "entry": "0x20002111",
+      "msp_top": "0x20008000",
+      "segments": [
+        "0x20002000 -> 0x20002000 4028/4028",
+        "0x20002fbc -> 0x20005000 8/8"
+      ],
+      "sections": [
+        ".vectors 0x20002000 268",
+        ".text 0x20002110 3739",
+        ".ARM.exidx 0x20002fac 16",
+        ".data 0x20005000 8",
+        ".bss 0x20005008 2364"
+      ],
+      "payload_sha256": "2d831dd3d4c889d79f91224a13a077a3d45577ba4ca75a7cb1a511919b1bebe9",
+      "elf_sha256": "d2943050e2d8fde19cfb4f58ec2354ef956d0427c218cb038269a3b1965eff19"
+    }
+  ]
+}

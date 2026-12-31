@@ -37,6 +37,7 @@ def kernel(folder):
     top = output(*git, "rev-parse", "--show-toplevel")
     return (bool(top) and Path(top).resolve() == folder.resolve()
             and all((folder/f).is_file() for f in ("tasks.c", "list.c", "include/FreeRTOS.h",
+                                                   "portable/GCC/ARM_CM3/port.c",
                                                    "portable/GCC/ARM_CM33_NTZ/non_secure/port.c"))
             and output(*git, "rev-parse", "HEAD") == KERNEL
             and output(*git, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching") == "")
@@ -60,7 +61,7 @@ def checks():
     yield "clean FreeRTOS-Kernel V11.2.0 (FREERTOS_KERNEL_DIR)", kernel(kernel_path())
     cargo = Path(os.environ.get("CARGO_HOME", Path.home()/".cargo"))
     yield "cached advisory database", any((cargo/"advisory-dbs").glob("*/crates/*/RUSTSEC-*.md"))
-    manifests = [ROOT/"Cargo.toml", ROOT/"devices/Cargo.toml",
+    manifests = [ROOT/"Cargo.toml", ROOT/"devices/Cargo.toml", ROOT/"devices/runtimes/Cargo.toml",
                  *sorted(ROOT.glob("devices/firmware/*/Cargo.toml")), *sorted(ROOT.glob("examples/*/Cargo.toml"))]
     for manifest in manifests:
         ok = rust and bool(output("cargo", "metadata", "--frozen", "--format-version", "1",

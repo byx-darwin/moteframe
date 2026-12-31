@@ -10,7 +10,7 @@
 
 **历史可选服务验收**（`100ac12` 加当时工作区改动）　裸机和 FreeRTOS 的 release 镜像均通过全关、单开和全开预算。参考启动和 M4 全开均通过 QEMU 回放。故障 40 请求未知资源，确认拒绝时模拟时钟门控值与 UART 发送计数为零，日志与诊断首错一致。另通过 17 项故障回归。[构建配置、资源增量与 ELF SHA-256](../../crates/moteframe-services/README.md)。当时未上板，实际栈水位和时序待测。
 
-目标为《MH1902T 芯片简介 V1.4》§1.2 的 SC300 / ARMv7-M，使用 `thumbv7m-none-eabi`。裸机和 FreeRTOS 共享[芯片驱动](../../chips/megahunt/mh1902t/src/peripherals.rs)及[参考启动流程](src/reference.rs)。默认只依赖本固件和 MH1902T 芯片包。可选驱动按需引入依赖，主控固件不集成 BLE 协议栈。实机记录使用 `sdk-reference` 导出的测试 HEX，具体配置见各节。两种模型仅供模拟，三种 ELF 均不可直接作为产品固件。
+目标为《MH1902T 芯片简介 V1.4》§1.2 的 SC300 / ARMv7-M，使用 `thumbv7m-none-eabi`。裸机和 FreeRTOS 共享[芯片驱动](../../chips/megahunt/mh1902t/src/peripherals.rs)及[参考启动流程](src/reference.rs)。默认依赖 MH1902T 芯片包及[启动包](../../runtimes/mh1902t-rt/README.md)。可选驱动按需引入依赖，主控固件不集成 BLE 协议栈。实机记录使用 `sdk-reference` 导出的测试 HEX，具体配置见各节。两种模型仅供模拟，三种 ELF 均不可直接作为产品固件。
 
 | 必选配置（三选一） | 产物 | 验证范围 |
 |---|---|---|
@@ -18,9 +18,20 @@
 | `sdk-reference` | `mh1902t-reference` | [参考布局](reference.x)，访问 MH1902T 真实寄存器地址。各配置均做离线链接检查，最小配置已验实机心跳。FreeRTOS 台架配置见 [UART1](#uart1-实机验收) 和 [UART2](#uart2-实机验收) 实机验收 |
 | `sdk-replay` | `mh1902t-replay` | 保留参考向量和入口，启用 UART1 或 UART2 的回放另用模拟代码区。[模拟外设](src/replay.rs)配合 MPS2 Timer1 驱动 IRQ9，QEMU 验证中断和异常 |
 
+## 启动代码与链接布局
+
+[最终入口](src/reference.rs)绑定启动模板和异常处理器，裸机与 FreeRTOS 共用 49 项向量表。
+[移交片段](src/reference.s)在 VTOR 切换前清除上次启动遗留的外设占用标志。[构建脚本](build.rs)
+将选定的内存布局和[公共段模板](../../runtimes/mh1902t-rt/sections.x)组合到 `OUT_DIR`。
+串口回放继续使用独立的[模拟代码区](uart1_replay.x)。`offline-model` 保留[模型专用入口](src/reset.s)
+及 16 个内核向量，只共享 RAM 初始化和段布局。内核编译、任务与串口中断服务仍由参考固件负责。
+
+[阶段 1 对照](../../../examples/external-mh1902t/README.md)仅验证离线构建和模拟行为。
+下文的历史镜像、输入摘要与台架记录均对应各自原始版本。
+
 ## M1～M3 实现与限制
 
-- M1 启动与时钟。参考 SDK 的 `ModuleDemo/Flash` 链接示例、`startup_mhscpu.s`、`mhscpu.h` 和 `mhscpu_sysctrl.c`。假定引导程序以特权线程模式移交，镜像起点 `0x01001000`，映射区起始 4 KiB 留空，镜像预算 32 KiB，RAM 从 `0x20000000` 起取 64 KiB。[复位入口](src/reference.s)设置 MSP、VTOR，清理遗留中断及睡眠状态，复制数据并清零 BSS。16 个内核向量后保留 33 个外部槽至 DAC，未使用槽进入异常处理。沿用移交时的 PLL，复读 HCLK、PCLK 毫秒计数，拒绝不稳定、越界和波特率误差超过 3% 的配置。只打开所需 APB 门控，复位 UART0 和整个 TIMM0，启动必须独占该定时器模块。
+- M1 启动与时钟。参考 SDK 的 `ModuleDemo/Flash` 链接示例、`startup_mhscpu.s`、`mhscpu.h` 和 `mhscpu_sysctrl.c`。假定引导程序以特权线程模式移交，镜像起点 `0x01001000`，映射区起始 4 KiB 留空，镜像预算 32 KiB，RAM 从 `0x20000000` 起取 64 KiB。[复位入口](../../runtimes/mh1902t-rt/src/lib.rs)设置 MSP、VTOR，清理遗留中断及睡眠状态，复制数据并清零 BSS。16 个内核向量后保留 33 个外部槽至 DAC，未使用槽进入异常处理。沿用移交时的 PLL，复读 HCLK、PCLK 毫秒计数，拒绝不稳定、越界和波特率误差超过 3% 的配置。只打开所需 APB 门控，复位 UART0 和整个 TIMM0，启动必须独占该定时器模块。
 - M2 外设。对照 `mhscpu_gpio.c`、`mhscpu_uart.c`、`mhscpu_timer.c` 与 `ModuleDemo/SysTick`。GPIO 支持输入、上拉、推挽、原子置位和复位。IODR 高 16 位为实际输入，低 16 位为输出锁存。基础配置按 `ModuleDemo/UART/UART_Polling` 先将 PA0、PA1 复用为 UART0 RX、TX，再写入分频值，清除并复核 DLAB，配置 115200 8N1。不驱动未知板级负载。每次心跳尝试接收一个字节并计数，发送一个点号，发送前后分别限时检查 TEMT。写后超时禁止自动重发。当前接收仅供低频验证。TIMM0 通道 0 停用时清 EOI、选周期模式，再装入 PCLK 对应的 100 ms 计数并启动。随后清 NVIC 挂起位、启用 IRQ9，优先级 12。中断内读 EOI 并确认挂起位解除，不调用内核。
 - M3 调度。裸机使用最低优先级的 1 kHz SysTick 和 WFI。FreeRTOS 使用同一 HCLK 计数计算节拍，采用 V11.2.0 GCC/ARM_CM3 和[静态任务桥](../../runtimes/freertos/moteframe_freertos.h)，接管 SVC、PendSV、SysTick，禁用动态分配。心跳周期 100 tick。默认一次延时 100 tick，启用 UART1 或 UART2 时每 tick 唤醒一次以消费数据。空闲任务执行 WFI。若任务连续 6 次定时器中断未推进则终止。两个计时源同时停摆仍需独立看门狗兜底。
 
@@ -227,7 +238,7 @@ python3 -B scripts/assurance.py device mh1902t
 
 [UART2 模型](src/uart2_replay.rs)通过 NVIC 置待决进入 IRQ29，检查异常号 45，分别核对两路复位、中断、收发字节、首错和隔离结果。每种运行方式另验 24 个 UART2 单开场景、7 个双路场景和 5 个与 M4 及服务组合的故障场景。覆盖 DLAB 延迟及卡死、清理失败、换脚、线路错误、超时、队列溢出和重启中断失败。恢复前还验证仅接收器忙时拒绝重启，屏蔽中断读回异常时只写一次。
 
-[故障注入脚本](check_faults.py)在临时副本上运行，26 组全部通过，其中 4 组专门检验 UART2 特性开关、IRQ29 向量、单路故障和双路隔离。组数与上述模拟场景数分开统计。回放按运行方式和镜像分别核对实际完成的故障编号及次数。选错镜像、故障号不适用、重复替代其他场景、缩短 DLAB 延迟、交换或重复双路关停均须被拒绝。模拟器以第二次复位为起点独立计时，将两拍等待缩短为一拍时，空闲、残留字节和接收器忙三种反例均应失败。244 B 合成输入按 20 次 12 B 加 1 次 4 B 分批注入并逐字节核对。此结果仅覆盖模拟调度，无法证明实际连续吞吐或对端行为。
+[故障注入脚本](check_faults.py)在临时副本上运行。UART2 引入时的 26 组全部通过，其中 4 组专门检验 UART2 特性开关、IRQ29 向量、单路故障和双路隔离。组数与上述模拟场景数分开统计。回放按运行方式和镜像分别核对实际完成的故障编号及次数。选错镜像、故障号不适用、重复替代其他场景、缩短 DLAB 延迟、交换或重复双路关停均须被拒绝。模拟器以第二次复位为起点独立计时，将两拍等待缩短为一拍时，空闲、残留字节和接收器忙三种反例均应失败。244 B 合成输入按 20 次 12 B 加 1 次 4 B 分批注入并逐字节核对。此结果仅覆盖模拟调度，无法证明实际连续吞吐或对端行为。
 
 下表为 macOS arm64、Rust 1.100.1、Apple Clang 21.0.0、`thumbv7m-none-eabi`、`sdk-reference`、release 默认 `s` 的 ELF。增量与本次同配置关闭 `uart2` 比较。静态 RAM 包括 FreeRTOS 两个 1,024 B 任务栈，MSP 另留 2,048 B。实机波形、并发压力和栈水位未测。
 
@@ -323,6 +334,8 @@ python3 -B scripts/assurance.py device mh1902t
 
 ## 离线复现
 
+[独立接入与迁移前对照](../../../examples/external-mh1902t/README.md)记录了 UART 全关、单开和双开时的依赖树、Release 加载区、静态 RAM、任务栈和模拟故障出口。该对照沿用本工程的构建与回放入口，工作区外的正例只使用公开芯片库。
+
 从 MoteFrame 根目录运行。先备好仓库 Rust 工具链、`thumbv7m-none-eabi` 标准库、支持 ARM 的 Clang、Python 3、QEMU 的 `qemu-system-arm` 和干净的 FreeRTOS-Kernel V11.2.0 Git 检出（`0adc196d4bd52a2d91102b525b0aafc1e14a2386`）。可复用已有的内核检出。脚本不下载 SDK、不连接硬件。
 
 ```sh
@@ -351,11 +364,12 @@ cargo build --frozen --manifest-path devices/firmware/mh1902t-bringup/Cargo.toml
 
 通用模型的两版均从复位向量执行，复制初始数据，清除预写非零值的 BSS。模拟时钟 25 MHz，SysTick 使用内核时钟，重装值 24,999。连续 3 次心跳每次相隔 100–101 tick，另由 MPS2 的 APB Timer 0 核对每次间隔为 98–102 ms 模拟时间。QEMU 开启 `-icount`，不使用主机墙钟判断。临时 ELF 的 `INITIALIZED` 改错 1 bit 后，仅退出码 1 且只输出 `FAIL INIT_DATA_ERROR` 才算正确拒绝。
 
+[主机构建包](../../runtimes/freertos/README.md)仅随 `freertos` 启用并按选中的最终二进制目标链接。`OUT_DIR/moteframe-freertos/inputs.txt` 保存实际编译输入记录。
 FreeRTOS 各配置每次构建都检查固定提交、暂存区、工作区、额外文件和参与编译的内核源文件及头文件原始字节。即使复用已有目标目录且源码时间戳不变，也会重新检查并编译 4 个 C 文件。裸机模型仍沿用 Cargo 缓存。请使用独立干净的内核检出，避免在其中保存构建产物。
 
 Clang 优先搜索固定内核的 `include` 和 `portable/GCC/ARM_CM3`。为防止带引号的包含语句先选中本地文件，构建前还会检查固件 `freertos/`、共享桥 `devices/runtimes/freertos/` 和 `freertos/freestanding/`。这些目录只要出现与内核或端口同名的头文件，即使内容相同也会被拒绝。
 
-[故障注入](check_faults.py)只改临时副本，共 26 组。其中 UART2 单开和双路共存占 4 组，UART1 占 5 组，覆盖开关、向量、模拟布局、中断故障及只收观察模式。两版均拦截 16 B MSP、参考计时器停摆、HardFault 和跳过 BSS 清零。裸机拦截 SysTick 周期翻倍。FreeRTOS 拦截错误时钟配置、任务延时翻倍、心跳任务栈减半和内核检出异常。内核组包括源码修改、额外头文件、暂存区异常及被索引标志隐藏的头文件修改。另有两组分别验证保留文件大小和时间戳的修改，以及在上述 3 个目录分别放入 `task.h` 和 `portmacro.h` 的 6 种冲突。恢复干净输入后均能重新构建。
+[故障注入](check_faults.py)只改临时副本，共 36 组。内核构建新增 7 组，覆盖裸机绕过、环境隔离、重复构建、错误端口、路径重定向、错误版本和桥接头遮蔽。启动包新增 3 组，覆盖内核向量与重复调度异常入口、向量长度与 MSP 对齐、切换 VTOR 前的串口归属清理。仅改公共段脚本也必须触发最终链接，恢复后完整 ELF 需逐字节一致。其余用例中 UART2 单开和双路共存占 4 组，UART1 占 5 组，覆盖开关、向量、模拟布局、中断故障及只收观察模式。两版均拦截 16 B MSP、参考计时器停摆、HardFault 和跳过 BSS 清零。裸机拦截 SysTick 周期翻倍。FreeRTOS 拦截错误时钟配置、任务延时翻倍、心跳任务栈减半和内核检出异常。内核组包括源码修改、额外头文件、暂存区异常及被索引标志隐藏的头文件修改。另有两组分别验证保留文件大小和时间戳的修改，以及在上述 3 个目录分别放入 `task.h` 和 `portmacro.h` 的 6 种冲突。恢复干净输入后均能重新构建。
 
 M1～M3 的 5 组参考入口故障覆盖以下情形。两版拦截参考入口侵占启动保留区、遗漏 BSS 清零和 IRQ9 指错，并在各自的回放程序中执行下表 18 个场景。除诊断外，逐次比对启动标志、点号、接收寄存器读取、有效接收计数和启动错误位。FreeRTOS 另测将参考内核时钟错设为 50 MHz，预期诊断 17。每次核对指定故障码和退出状态，超时或其他异常都不能算通过。
 

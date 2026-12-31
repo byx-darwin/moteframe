@@ -1,0 +1,31 @@
+{
+  "runtime_sha256": "978403ee1b4a1375d256d405a7382dce0c4ff3feac63881b2ee757020e26790d",
+  "capture": {
+    "head": "1fb3d1a2cc40c9e9e0b77cf986e0606eee05fa0a",
+    "source_sha256": "a4dd1303fc621cc17fb7d8ed5b75418ebae9d8046f2c4143263a82593fe9a46d",
+    "collector_sha256": "7d65a46f357b905e739cb9c9c1203ba93ee10285639d2d481f7ca5e0f9050256"
+  },
+  "inputs": {
+    "devices/firmware/mh1902t-bringup/Cargo.lock": "3b67de988cd4587f0c5ba0557502005881f0d3837966cb7c4cce5f4ccd077682",
+    "devices/firmware/mh1902t-bringup/Cargo.toml": "e125d86da4dbd2ceee7159c671c0eba92481454a86147cd20d8321dd577edf1c",
+    "devices/firmware/mh1902t-bringup/build.rs": "36a05001a602c6c612fe0f6758b3780088e8aed393fad69d22e1d45f3fb970ee",
+    "devices/firmware/mh1902t-bringup/freertos/freestanding/stdlib.h": "ce000079f632d0b706a2b5402d187f93800267ae674280a70488d55ccc496700",
+    "devices/firmware/mh1902t-bringup/freertos/freestanding/string.h": "d280289bc4e6be95004ae48505af5b38510a3270e8d059dc8b858aeeb5557e93",
+    "devices/runtimes/Cargo.lock": "5e5445781e17842372e396f4480deef97942589e7553f08750a85d572dcd21fc",
+    "devices/runtimes/Cargo.toml": "1ad2de2b9b34d34b3c84f3e6f246571dffa5c1cc6f61d67729f1de3b3b1f8d27",
+    "devices/runtimes/freertos/Cargo.toml": "5392316466ebea4fc7f4c684981085cffd8b41a314e1ca6176f2a7e1fabff822",
+    "devices/runtimes/freertos/src/lib.rs": "f5e3a8aa97770a548321e34fb7b9f4024cd26d6597e96d3579be41c96d8c3283",
+    "devices/runtimes/freertos/src/verify.rs": "460a81fb951607df90b5d7e6a04af2b8e220b22bf477aff88de296c51dbc24e0"
+  },
+  "elf_sha256": {
+    "mh1902t/offline-model/freertos/off": "2ed6892e8369eb2ae944c230ab2aba323eed06fc0476b7aa688f13cb39418a2b",
+    "mh1902t/sdk-reference/freertos/off": "642642dceec837c8305f10855ab099189814c3e5cc0c3a7ca965c81abb8c1261",
+    "mh1902t/sdk-reference/freertos/uart1": "46210ee700aab43cb17ba47a6fe950ab0b0a745fac7e3b4b6aa82997d0786098",
+    "mh1902t/sdk-reference/freertos/uart2": "ef8fbfe0c25478a31b6892606c68b1d8a3c77df0c7d1c0f8532b741a1a694008",
+    "mh1902t/sdk-reference/freertos/uart1+uart2": "f3319ff0ea2dd2630a2f2c566ab5c923db84c42d60f6c2b25e93cd0d4aa4882d",
+    "mh1902t/sdk-replay/freertos/off": "fb7776407e0a067933e1cfc31b6f66f52182813d2e2c8f10bc0ae08e62155348",
+    "mh1902t/sdk-replay/freertos/uart1": "1e881b2936f4306d8dced9c6f039b11a8575cfca95d6dd3ccef045116b9cd9b8",
+    "mh1902t/sdk-replay/freertos/uart2": "2025c2539ba7c1a8f68358db0e945c94715cd1deb1a158d85c1c8c620edca7c7",
+    "mh1902t/sdk-replay/freertos/uart1+uart2": "cf1eb34873dff003be879e9a4c52898b770ce80d154466921a6845fe3e32acce"
+  }
+}

@@ -38,6 +38,9 @@ RUST_FILES = {
 }
 PACKAGE_DOCS = {"moteframe-storage": {"storage-config-snapshot.md"}}
 ROOT_FILES = {
+    "examples/external-mh1902t/Cargo.toml", "examples/external-mh1902t/Cargo.lock",
+    "examples/external-mh1902t/build.rs", "examples/external-mh1902t/src/standalone.rs",
+    "examples/external-mh1902t/src/lib.rs", "examples/external-mh1902t/README.md",
     "examples/external-services/Cargo.toml", "examples/external-services/Cargo.lock",
     "examples/external-services/src/main.rs",
     "embedded-skills.lock.json",
@@ -96,6 +99,8 @@ ROOT_FILES = {
     "docs/ui-configuration-review-r02.md", "docs/ui-configuration-implementation.md", "docs/ui-configuration.md", "docs/plans/2026-11-02-ui-configuration.md",
 }
 SCRIPTS = {
+    "scripts/migration_baseline.py", "scripts/probes/migration-baseline.json",
+    "scripts/probes/migration-runtime.json", "scripts/probes/migration-build.json", "scripts/tests/test_migration.py",
     "scripts/release_linux.py", "scripts/release_link.py", "scripts/release-linux.lock.json",
     "scripts/tests/test_linux_release.py",
     "scripts/arm_image.py", "scripts/python_cases.py", "scripts/tests/test_maintenance.py",
@@ -316,6 +321,11 @@ DEVICE_TOP_LEVEL = {
     "devices/chips/freqchip/fr802x/fr8029dp/tests/board_resources.rs",
     "devices/chips/freqchip/fr802x/fr8029dp/tests/psram.rs",
     "devices/runtimes/cortex-m/compact_memory.s",
+    "devices/runtimes/Cargo.toml", "devices/runtimes/Cargo.lock",
+    "devices/runtimes/mh1902t-rt/Cargo.toml", "devices/runtimes/mh1902t-rt/src/lib.rs",
+    "devices/runtimes/mh1902t-rt/sections.x", "devices/runtimes/mh1902t-rt/README.md",
+    "devices/runtimes/freertos/Cargo.toml", "devices/runtimes/freertos/README.md",
+    "devices/runtimes/freertos/src/lib.rs", "devices/runtimes/freertos/src/verify.rs",
     "devices/runtimes/freertos/moteframe_freertos.h", "devices/runtimes/freertos/verify.rs",
     "devices/docs/superpowers/specs/2026-11-26-fr8029d-sdk-ble-parity.md",
     "devices/docs/superpowers/plans/2026-11-25-fr8029d-event-driven-runtime.md",
@@ -324,7 +334,7 @@ DEVICE_SOURCE_SUFFIXES = {
     ".rs", ".toml", ".lock", ".s", ".py", ".c", ".h", ".md", ".json", ".tcl",
     ".x", ".cfg", ".mjs", ".html", ".txt", ".css", ".ld", ".js", ".sh",
 }
-DEVICE_BUILD_DIRS = {"devices/target", "devices/firmware/mh1902t-bringup/target"} | {f"devices/firmware/{name}/target" for name in DEVICE_FIRMWARE}
+DEVICE_BUILD_DIRS = {"devices/target", "devices/runtimes/target", "devices/firmware/mh1902t-bringup/target"} | {f"devices/firmware/{name}/target" for name in DEVICE_FIRMWARE}
 
 
 def contained(path, root):
@@ -422,7 +432,7 @@ def validate_files(root):
                 directories.remove(name)
             elif path.relative_to(root).as_posix() in (
                 {"examples/ui-low-memory/target", "examples/device-foundation/target",
-                 "examples/external-services/target"} | DEVICE_BUILD_DIRS
+                 "examples/external-services/target", "examples/external-mh1902t/target"} | DEVICE_BUILD_DIRS
             ):
                 directories.remove(name)
         for name in files:
@@ -450,10 +460,14 @@ def validate_files(root):
                     errors.append("private/platform identifier: " + relative)
                 if re.search(r"include_(?:bytes|str)!", text):
                     errors.append("embedded resource: " + relative)
-                # Only this digest-locked, host-only FFI probe can use unsafe here.
+                # Only this exact target binary may instantiate the startup assembly.
+                # Keep the host FFI exception separate and assembly-free.
+                startup = (relative == "examples/external-mh1902t/src/standalone.rs"
+                           and hashlib.sha256(path.read_bytes()).hexdigest()
+                           == "5973acf897a26ab16574902348db6092a982b1dc7e2446e2c960f3e4362c3c09")
                 assembly = re.search(r"\b(?:global_|naked_)?asm\s*!", text)
                 unsafe = re.search(r"\bunsafe\s+(?:\{|impl\b|extern\b|fn\b)", text)
-                if assembly or (unsafe and relative != "scripts/probes/ffi.rs"):
+                if (assembly and not startup) or (unsafe and relative != "scripts/probes/ffi.rs"):
                     errors.append("unsafe/platform code: " + relative)
     return errors
 

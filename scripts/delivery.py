@@ -941,6 +941,25 @@ def normal_dependencies(node, packages):
             yield target
 
 
+def framework_providers(framework):
+    """Enumerate the reviewed workspaces, including checkouts predating the runtime."""
+    manifests = [framework / "Cargo.toml", framework / "devices/Cargo.toml"]
+    runtime = framework / "devices/runtimes/Cargo.toml"
+    if runtime.exists():
+        manifests.append(runtime)
+    providers = {}
+    for manifest in manifests:
+        raw = subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--no-deps", "--frozen",
+                                       "--manifest-path", str(manifest)], cwd=ROOT,
+                                      stderr=subprocess.DEVNULL, timeout=30)
+        for package in json.loads(raw)["packages"]:
+            name = package["name"]
+            if name in providers:
+                raise ValueError("duplicate framework package")
+            providers[name] = Path(package["manifest_path"]).resolve()
+    return providers
+
+
 def resolved(record, manifest, framework=ROOT):
     """Resolve one standalone product. Never execute a build script or product binary."""
     check_config(ROOT, framework, manifest.parent)
@@ -966,12 +985,7 @@ def resolved(record, manifest, framework=ROOT):
         raise ValueError("disabled release bin or different selection")
     if "artifact" in record and Path(binary["src_path"]).resolve() != manifest.parent.resolve()/record["artifact"]["source"]:
         raise ValueError("wrong product bin source")
-    providers = {}
-    for base in (framework, framework / "devices"):
-        raw = subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--no-deps", "--frozen",
-                                       "--manifest-path", str(base / "Cargo.toml")], cwd=ROOT,
-                                      stderr=subprocess.DEVNULL, timeout=30)
-        providers.update({p["name"]: Path(p["manifest_path"]).resolve() for p in json.loads(raw)["packages"]})
+    providers = framework_providers(framework)
     # Dev and build edges cannot count as linked product providers.
     seen, work, actual = set(), [root], {}
     while work:
@@ -982,7 +996,11 @@ def resolved(record, manifest, framework=ROOT):
         node, pkg = nodes[key], packages[key]
         work.extend(normal_dependencies(node, packages))
         name = pkg["name"]
-        if key == root or name not in providers:
+        if key == root:
+            continue
+        if name == "mh1902t-rt" and name not in providers:
+            raise ValueError("selected runtime unavailable in the reviewed framework")
+        if name not in providers:
             continue
         rev = record["revision"]
         uri = "git+https://github.com/byx-darwin/moteframe"

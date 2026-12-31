@@ -79,6 +79,11 @@ class BoundaryTests(unittest.TestCase):
             "README", "rust-coding", "runtime-safety", "module-design", "hal-contract", "downstream", "verification", "history"
         ))
         approved.extend([
+            "examples/external-mh1902t/Cargo.toml", "examples/external-mh1902t/Cargo.lock",
+            "examples/external-mh1902t/src/standalone.rs", "examples/external-mh1902t/build.rs",
+            "scripts/probes/migration-runtime.json", "scripts/probes/migration-build.json",
+            "examples/external-mh1902t/src/lib.rs", "examples/external-mh1902t/README.md",
+            "scripts/migration_baseline.py", "scripts/probes/migration-baseline.json", "scripts/tests/test_migration.py",
             "examples/external-services/Cargo.toml", "examples/external-services/Cargo.lock",
             "examples/external-services/src/main.rs", "scripts/guide_cases.py", "scripts/check_product.py",
             "scripts/acceptance.py", "scripts/sdk_probe.py", "scripts/tests/test_acceptance.py",
@@ -112,6 +117,8 @@ class BoundaryTests(unittest.TestCase):
             "scripts/acceptance_report.local.py", "scripts/profile_checks.local.py", "scripts/probes/profile-tests.local.json", "scripts/device_evidence.local.py", "scripts/probes/flash-private.tcl", "docs/plans/2026-12-08-private.md",
             "docs/standards/history.local.md", "docs/standards/verification.raw.md",
             "docs/standards/private.md", "scripts/probes/sdk-private.json",
+            "examples/external-mh1902t/src/local.rs", "examples/external-mh1902t/build.local.rs",
+            "scripts/probes/migration.hex",
             "examples/external-services/src/local.rs", "scripts/other_review.py",
             "scripts/probes/ffi-copy.rs", "scripts/probes/ffi.h", "scripts/probes/sdk-private.c",
             "embedded-skills.local.json", "scripts/probes/private-policy.json", "scripts/private_sdk.h",
@@ -199,6 +206,8 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(len(errors), 2)
 
     def test_should_ignore_only_the_reviewed_standalone_example_build_directory(self):
+        self.write("examples/external-mh1902t/target/private.bin", "local build")
+        self.assertTrue(BOUNDARY.validate_tracked(["examples/external-mh1902t/target/private.bin"]))
         self.write("examples/external-services/target/private.bin", "local build")
         self.assertTrue(BOUNDARY.validate_tracked(["examples/external-services/target/private.bin"]))
         self.write("examples/ui-low-memory/target/private.bin", "local build")
@@ -275,6 +284,19 @@ class BoundaryTests(unittest.TestCase):
             "devices/firmware/fr8029dp-bringup/captures/flash.bin",
         ]
         self.assertEqual(len(BOUNDARY.validate_tracked(unreviewed)), len(unreviewed))
+
+    def test_runtime_workspace_is_an_exact_allowlist(self):
+        base = "devices/runtimes/"
+        files = ["Cargo.toml", "Cargo.lock", "mh1902t-rt/Cargo.toml", "mh1902t-rt/src/lib.rs",
+                 "mh1902t-rt/sections.x", "mh1902t-rt/README.md", "freertos/Cargo.toml",
+                 "freertos/src/lib.rs", "freertos/src/verify.rs", "freertos/README.md",
+                 "freertos/verify.rs", "freertos/moteframe_freertos.h"]
+        self.assertEqual(BOUNDARY.validate_tracked([base + path for path in files]), [])
+        for path in ("target/probe.elf", "mh1902t-rt/build.rs", "mh1902t-rt/src/extra.rs",
+                     "mh1902t-rt/real.ld", "other-runtime/Cargo.toml", "mh1902t-rt/target/a.bin",
+                     "freertos/build.rs", "freertos/Cargo.lock", "freertos/src/private.rs",
+                     "freertos/kernel/tasks.c", "freertos/FreeRTOSConfig.h", "freertos/target/lib.a"):
+            self.assertTrue(BOUNDARY.validate_tracked([base + path]), path)
 
     def test_mh1902t_model_excludes_sdk_and_device_files(self):
         chip = "devices/chips/megahunt/mh1902t/"
@@ -418,6 +440,18 @@ class BoundaryTests(unittest.TestCase):
     def test_should_reject_embedded_external_resources(self):
         self.write("crates/moteframe-core/src/lib.rs", 'const X: &[u8] = include_bytes!("secret");')
         self.assertTrue(any("embedded resource" in e for e in BOUNDARY.validate_files(self.root)))
+
+    def test_startup_assembly_is_limited_to_the_reviewed_final_binary(self):
+        path = "examples/external-mh1902t/src/standalone.rs"
+        code = (SCRIPT.parents[1] / path).read_text()
+        self.write(path, code)
+        self.assertEqual(BOUNDARY.validate_files(self.root), [])
+        self.write(path, code + '\nglobal_asm!("nop");\n')
+        self.assertEqual(BOUNDARY.validate_files(self.root), ["unsafe/platform code: " + path])
+        self.write(path, code)
+        library = "examples/external-mh1902t/src/lib.rs"
+        self.write(library, code)
+        self.assertEqual(BOUNDARY.validate_files(self.root), ["unsafe/platform code: " + library])
 
     def test_host_probe_exception_excludes_assembly(self):
         path = "scripts/probes/ffi.rs"

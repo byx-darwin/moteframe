@@ -1,0 +1,317 @@
+"""The migration witness must fail closed even when no ARM toolchain is installed."""
+import unittest
+import copy
+import json
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+from subprocess import CompletedProcess
+
+from scripts import check_product as product
+
+
+class ConsumerTest(unittest.TestCase):
+    def test_independent_startup_graph(self):
+        fw = Path("/consumer")
+        chip = Path("/chip")
+        runtime = Path("/runtime")
+        graph = ("external-mh1902t v0.1.0 (/consumer)|startup\n|-- mh1902t-chip v0.1.0 (/chip)|\n"
+                 "`-- mh1902t-rt v0.1.0 (/runtime)|\n[build-dependencies]\n`-- mh1902t-rt v0.1.0 (/runtime)|\n")
+        product.check_mh_features(graph, (), fw, chip, runtime)
+        for wrong in (graph.replace("(/runtime)", "(/other)", 1), graph.replace("[build-dependencies]\n", ""),
+                      graph.replace("v0.1.0 (/runtime)", "v0.1.1 (/runtime)"), graph.split("[build")[0],
+                      graph + "mh1902t-bringup v0.1.0 (/fw)|\n"):
+            with self.subTest(graph=wrong), self.assertRaises(ValueError):
+                product.check_mh_features(wrong, (), fw, chip, runtime)
+
+    def test_startup_rejects_reserved_and_misrouted_vectors(self):
+        symbols = dict(__stack_top=0x20008000, Reset=1, HardFault=3, Unexpected=5, Svc=7,
+                       PendSv=9, SysTick=11, Uart1Irq=13, Uart2Irq=15)
+        words = [0x20008000, 1, 5, 3, 5, 5, 5, 0, 0, 0, 0, 7, 5, 0, 9, 11] + [5] * 33
+        words[22], words[45] = 13, 15
+        selected = ("uart1", "uart2")
+        product.check_startup_vectors(words, symbols, selected)
+        for index in range(49):
+            changed = words.copy()
+            changed[index] ^= 2
+            with self.subTest(slot=index), self.assertRaises(ValueError):
+                product.check_startup_vectors(changed, symbols, selected)
+        for wrong in (dict(symbols, SysTick=9), dict(symbols, HardFault=2)):
+            with self.assertRaises(ValueError):
+                product.check_startup_vectors(words, wrong, selected)
+        with self.assertRaises(ValueError):
+            product.check_startup_vectors(words, symbols, ("uart1",))
+
+    def test_standalone_chip_consumer(self):
+        import tomllib
+
+        sample = product.ROOT / "examples/external-mh1902t"
+        self.assertTrue((sample / "Cargo.lock").is_file(), "missing independent frozen MH1902T consumer")
+        manifest = tomllib.loads((sample / "Cargo.toml").read_text())
+        self.assertIn("workspace", manifest)
+        self.assertEqual(set(manifest["dependencies"]), {"mh1902t-chip", "mh1902t-rt"})
+        self.assertFalse(manifest["dependencies"]["mh1902t-chip"]["default-features"])
+        template = {"version": "=0.1.0", "path": "../../devices/runtimes/mh1902t-rt",
+                    "default-features": False, "optional": True}
+        self.assertEqual(manifest["dependencies"]["mh1902t-rt"], template)
+        self.assertEqual(manifest["build-dependencies"], {"mh1902t-rt": template})
+        self.assertEqual(manifest["features"], {"default": [], "uart1": ["mh1902t-chip/uart1"],
+                                                "uart2": ["mh1902t-chip/uart2"], "startup": ["dep:mh1902t-rt"]})
+        self.assertEqual(manifest["bin"][0]["required-features"], ["startup"])
+        source = "\n".join((sample / name).read_text() for name in ("src/lib.rs", "src/standalone.rs", "build.rs"))
+        for private in ("bringup", "#[path", "include!", "include_str!", "include_bytes!"):
+            self.assertNotIn(private, source)
+
+    def test_forwarding_and_unexpected_dependency(self):
+        graph = "external-mh1902t v0.1.0 (/product)|uart2\nmh1902t-chip v0.1.0 (/chip)|uart2\n"
+        product.check_mh_features(graph, ("uart2",), Path("/product"), Path("/chip"))
+        for wrong in (graph.replace("/chip", "/other"), graph.replace("|uart2", "|uart1", 1),
+                      graph.replace("/chip)|uart2", "/chip)|default,uart2"),
+                      graph + "other v0.1.0 (/other)|\n"):
+            with self.subTest(graph=wrong), self.assertRaises(ValueError):
+                product.check_mh_features(wrong, ("uart2",), Path("/product"), Path("/chip"))
+
+
+class MigrationTest(unittest.TestCase):
+    def setUp(self):
+        from scripts import migration_baseline
+        self.m = migration_baseline
+
+    def test_failures_must_have_the_expected_cause(self):
+        line = "rust-lld: error: cannot find entry symbol Reset; not setting start address"
+        self.m.expect_failure(CompletedProcess([], 101, "", "  = note: " + line + "\n"), line)
+        for status, out, err in ((0, "", line), (-9, "", line), (101, line, ""),
+                                 (101, "", "error: missing toolchain"), (101, "", line.replace("Reset", "Reset2")),
+                                 (101, "", line + "\nrust-lld: error: unrelated unresolved symbol"),
+                                 (101, "", line + "\nerror[E0425]: unrelated"),
+                                 (101, "", line + "\nerror: unrelated compiler failure"),
+                                 (101, "", line + "\n= note: " + line)):
+            with self.subTest(status=status, err=err), self.assertRaises(ValueError):
+                self.m.expect_failure(CompletedProcess([], status, out, err), line)
+
+    def test_variants_are_complete_and_unique(self):
+        mh = {("mh1902t", mode, runtime, ports)
+              for mode in ("sdk-reference", "sdk-replay") for runtime in ("bare", "freertos")
+              for ports in ("off", "uart1", "uart2", "uart1+uart2")}
+        mh.update(("mh1902t", "offline-model", runtime, "off") for runtime in ("bare", "freertos"))
+        fr = {(chip, "heartbeat", runtime, "off") for chip in ("fr8026d", "fr8029dp")
+              for runtime in ("bare", "freertos")}
+        fr.update(("fr8029d", "xip", runtime, "off") for runtime in ("bare", "freertos"))
+        fr.update({("fr8029d", "xip-event-dle", "freertos", "off"), ("fr8029dp", "ble-scan", "freertos", "off"),
+                   ("fr8029dp", "ab-ota", "freertos", "off")})
+        self.assertCountEqual([p.key for p in self.m.variants()], mh | fr)
+
+    def test_tree_redaction_preserves_features_and_rejects_foreign_paths(self):
+        raw = f"0demo v0.1.0 ({product.ROOT}/examples/external-mh1902t)|uart2\n1other v2.3.0|a,b\n"
+        self.assertEqual(self.m.normalize_tree(raw),
+                         ["0demo v0.1.0 (examples/external-mh1902t)|uart2", "1other v2.3.0|a,b"])
+        for wrong in (raw.replace(str(product.ROOT), "/unrelated"), raw.replace("external-", "../external-"),
+                      raw.replace(str(product.ROOT), "file:///checkout"), ""):
+            with self.subTest(reason="foreign path or empty tree"), self.assertRaises(ValueError):
+                self.m.normalize_tree(wrong)
+
+    def test_profile_budget_is_checked_even_when_both_reports_agree(self):
+        reference = json.loads(self.m.BASE.read_text())
+        expected = {("mh1902t", "sdk-reference", "freertos", "uart1+uart2"): (32768, 63488, [1024, 1024], [68, 68]),
+                    ("fr8029dp", "ble-scan", "freertos", "off"): (18432, 4096, [1024, 2048], [68, 68]),
+                    ("fr8029d", "xip-event-dle", "freertos", "off"): (81920, 2560, [1024, 16384], [76, 76])}
+        for item in reference["rows"]:
+            if tuple(item["key"]) in expected:
+                self.assertEqual((item.get("image_limit"), item.get("static_limit"), item["task_stacks"], item["tcb"]),
+                                 expected.pop(tuple(item["key"])))
+        self.assertFalse(expected)
+        for change in (dict(load=0), dict(static=10**9), dict(overlay=1), dict(tcb=[68, 68]),
+                       dict(elf_sha256="bad"), dict(qemu=["unverified"]), dict(msp=True),
+                       dict(ram={"free": 40, "largest_gap": 42}), dict(static_limit=True)):
+            sample = copy.deepcopy(reference)
+            sample["rows"][0].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.m.compare(sample, sample)
+
+    def test_replay_overlay_has_its_own_file_and_memory_extent(self):
+        class Header(dict):
+            name = ".sim"
+
+            def data(self):
+                return bytes(self["p_filesz"])
+
+        segment = Header(p_type="PT_LOAD", p_vaddr=0x100000, p_paddr=0x100000, p_flags=5,
+                         p_filesz=16, p_memsz=16, p_offset=24)
+        section = Header(sh_addr=0x100000, sh_offset=24, sh_size=16, sh_flags=6, sh_type="SHT_PROGBITS")
+        self.m.check_overlay(segment, section)
+        for corrupt in (dict(p_memsz=20), dict(p_filesz=20), dict(p_offset=23), dict(p_paddr=0x100004),
+                        dict(p_vaddr=0x100004), dict(p_flags=7)):
+            with self.subTest(corrupt=corrupt), self.assertRaises(ValueError):
+                self.m.check_overlay(Header(segment, **corrupt), section)
+        for corrupt in (dict(sh_size=12), dict(sh_offset=28), dict(sh_type="SHT_NOBITS"), dict(sh_flags=3)):
+            with self.subTest(corrupt=corrupt), self.assertRaises(ValueError):
+                self.m.check_overlay(segment, Header(section, **corrupt))
+
+    def test_source_identity_includes_pending_code_without_self_reference(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(product, "ROOT", Path(d)):
+            root = Path(d)
+            (root / "scripts/probes").mkdir(parents=True)
+            files = ["chip.rs", "scripts/probes/migration-baseline.json", "scripts/probes/migration-runtime.json",
+                     "scripts/probes/migration-build.json", "embedded-skills.lock.json"]
+            for name in files:
+                (root / name).write_bytes(b"first")
+            def git(*args, **kwargs):
+                return "a"*40 if "rev-parse" in args[0] else "\0".join(files).encode() + b"\0"
+
+            with patch.object(product.subprocess, "check_output", side_effect=git):
+                before = self.m.capture_identity()
+                for name in files[1:]:
+                    (root / name).write_bytes(b"derived")
+                self.assertEqual(self.m.capture_identity(), before)
+                (root / "chip.rs").write_bytes(b"changed")
+                after = self.m.capture_identity()
+                self.assertEqual(before["head"], after["head"])
+                self.assertNotEqual(before["source_sha256"], after["source_sha256"])
+
+    def test_local_repeat_preserves_the_anchor_and_strict_default(self):
+        original = json.loads(self.m.BASE.read_text())
+        local = copy.deepcopy(original)
+        local["capture"]["head"] = "b"*40
+        local["rows"][0]["elf_sha256"] = "c"*64
+        with self.assertRaises(ValueError):
+            self.m.compare(original, local)
+        self.m.check_local_reference(original, local)
+        self.m.compare(local, copy.deepcopy(local))
+        for mutate in (lambda r: r.update(framework="d"*40),
+                       lambda r: r["capture"].update(source_sha256="e"*64),
+                       lambda r: r["capture"].update(collector_sha256="f"*64),
+                       lambda r: r["inputs"].clear(),
+                       lambda r: r["rows"][0].update(load=100),
+                       lambda r: r["rows"][0]["tree"].append("other")):
+            wrong = copy.deepcopy(local)
+            mutate(wrong)
+            with self.assertRaises(ValueError):
+                self.m.check_local_reference(original, wrong)
+        other = copy.deepcopy(local)
+        other["rows"][0]["payload_sha256"] = "c"*64
+        with self.assertRaises(ValueError):
+            self.m.compare(local, other)
+
+    def test_repeat_checks_the_fresh_capture_even_when_elf_is_identical(self):
+        local = json.loads(self.m.BASE.read_text())
+        for field in ("source_sha256", "collector_sha256"):
+            changed = copy.deepcopy(local)
+            changed["capture"][field] = "a"*64
+            # Changed sources can still reproduce the historical ELF in the default mode.
+            self.m.compare(local, changed)
+            with self.subTest(field=field), patch.object(self.m, "collect", return_value=changed), \
+                    patch.object(self.m, "build_reference", return_value=local), \
+                    patch("sys.argv", ["probe", "--against", str(self.m.BASE)]), \
+                    self.assertRaisesRegex(ValueError, field):
+                self.m.main()
+
+    def test_record_cannot_overwrite_or_certify_an_existing_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "old.json"
+            path.write_text("retained")
+            with patch.object(self.m, "collect") as collect, patch("sys.argv", ["probe", "--record", str(path)]):
+                with self.assertRaises(FileExistsError):
+                    self.m.main()
+                collect.assert_not_called()
+            self.assertEqual(path.read_text(), "retained")
+
+    def test_public_consumer_artifact_is_for_the_requested_target(self):
+        with tempfile.TemporaryDirectory() as base:
+            out = Path(base)
+            lib = out / product.MH_TARGET / "release/libexternal_mh1902t.rlib"
+            lib.parent.mkdir(parents=True)
+            lib.write_bytes(b"archive")
+            item = dict(reason="compiler-artifact", target={"name": "external_mh1902t", "kind": ["lib"]},
+                        filenames=[str(lib)])
+            product.check_mh_artifact(json.dumps(item), out)
+            for wrong in (dict(item, filenames=[str(out / lib.name)]), dict(item, target={"name": "other"}),
+                          dict(item, filenames=[]), dict(item, reason="compiler-message")):
+                with self.assertRaises(ValueError):
+                    product.check_mh_artifact(json.dumps(wrong), out)
+            lib.unlink()
+            with self.assertRaises(ValueError):
+                product.check_mh_artifact(json.dumps(item), out)
+
+    def test_build_delta_only_changes_mh_freertos_host_edges_and_file_identity(self):
+        before = self.m.runtime_reference()
+        after = self.m.build_reference()
+        self.m.compare(after, after)
+        self.assertEqual(after["inputs"], self.m.inputs())
+        self.assertEqual(before["rejections"][:-1], after["rejections"][:-1])
+        self.assertEqual(after["rejections"][-1], "shadowed-bridge")
+        for original, row in zip(before["rows"], after["rows"], strict=True):
+            if row["key"][0] != "mh1902t" or row["key"][2] != "freertos":
+                self.assertEqual(original, row)
+                continue
+            self.assertEqual(row["tree"][:-2], original["tree"][:-1])
+            self.assertEqual(row["tree"][-2], original["tree"][-1].replace("`--", "|--"))
+            self.assertEqual(row["tree"][-1], "`-- moteframe-firmware-build v0.1.0 (devices/runtimes/freertos)|")
+            self.assertEqual(row, dict(original, tree=row["tree"], elf_sha256=row["elf_sha256"]))
+        for mutate in (lambda d: d.update(runtime_sha256="a"*64),
+                       lambda d: d.update(payload_sha256={}), lambda d: d.update(tree=[]),
+                       lambda d: d["inputs"].update({"devices/runtimes/freertos/verify.rs": "a"*64}),
+                       lambda d: d["inputs"].popitem(), lambda d: d["elf_sha256"].popitem(),
+                       lambda d: d["elf_sha256"].update({"fr8029d/xip/freertos/off": "d"*64}),
+                       lambda d: d["elf_sha256"].update({"mh1902t/offline-model/bare/off": "b"*64}),
+                       lambda d: d["capture"].update(head="a"*40)):
+            delta = json.loads(self.m.BUILD.read_bytes())
+            mutate(delta)
+            with self.subTest(change=mutate), self.assertRaises(ValueError):
+                self.m.apply_build_delta(self.m.RUNTIME.read_bytes(), delta)
+
+    def test_stage_one_cannot_rewrite_layout_or_fr(self):
+        base = json.loads(self.m.BASE.read_bytes())
+        current = self.m.runtime_reference()
+        self.m.compare(current, current)
+        for original, row in zip(base["rows"], current["rows"], strict=True):
+            if original["key"][0] != "mh1902t":
+                self.assertEqual(original, row)
+            else:
+                allowed = {"tree", "elf_sha256", "payload_sha256"}
+                self.assertEqual(row.keys(), original.keys())
+                self.assertEqual({k: v for k, v in row.items() if k not in allowed},
+                                 {k: v for k, v in original.items() if k not in allowed})
+        delta = json.loads(self.m.RUNTIME.read_bytes())
+        for mutate in (lambda d: d.update(base_sha256="c"*64), lambda d: d.update(load=1),
+                       lambda d: d["inputs"].update({"devices/runtimes/freertos/verify.rs": "d"*64}),
+                       lambda d: d["inputs"].popitem(), lambda d: d["elf_sha256"].popitem(),
+                       lambda d: d["elf_sha256"].update({"fr8029d/xip/bare/off": "d"*64}),
+                       lambda d: d["payload_sha256"].update({"mh1902t/offline-model/bare/off": "b"*64}),
+                       lambda d: d["payload_sha256"].popitem(), lambda d: d["capture"].update(head="a"*40)):
+            wrong = copy.deepcopy(delta)
+            mutate(wrong)
+            with self.assertRaises(ValueError):
+                self.m.apply_runtime_delta(self.m.BASE.read_bytes(), wrong)
+        with self.assertRaises(ValueError):
+            self.m.apply_runtime_delta(self.m.BASE.read_bytes() + b" ", delta)
+        changed = copy.deepcopy(current)
+        changed["rows"][0]["tree"].pop()
+        with self.assertRaises(ValueError):
+            self.m.compare(current, changed)
+
+    def test_captured_baseline_rejects_substitution_and_drift(self):
+        path = product.ROOT / "scripts/probes/migration-baseline.json"
+        self.assertTrue(path.is_file(), "missing reviewed baseline data")
+        original = json.loads(path.read_text())
+        self.m.compare(original, original)
+        for mutator in (
+            lambda obj: obj["rows"].pop(),
+            lambda obj: obj["rows"].__setitem__(1, obj["rows"][0]),
+            lambda obj: obj["rows"][0].update(load=0),
+            lambda obj: obj["rows"][-1].update(port="ARM_CM3"),
+            lambda obj: obj["rows"][0]["tree"].append("1unexpected v0.1.0|"),
+            lambda obj: obj["rows"][0].update(payload_sha256="0"*64),
+            lambda obj: obj["tools"].update(clang="0.0.1"),
+            lambda obj: obj.update(kernel="0"*40),
+            lambda obj: obj["rejections"].pop(),
+        ):
+            sample = copy.deepcopy(original)
+            mutator(sample)
+            with self.assertRaises(ValueError):
+                self.m.compare(original, sample)
+        with self.assertRaises(ValueError):
+            self.m.compare(sample, sample)
+
+
+if __name__ == "__main__":
+    unittest.main()

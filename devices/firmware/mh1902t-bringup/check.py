@@ -87,10 +87,16 @@ def check_image(image, freertos=False, *, reference=False, uart1=False, uart2=Fa
             require(size == 4 * vector_count and vectors[:2] == (top, entry) and entry == symbols["Reset"][0]
                     and all(vectors[i] & 1 for i in (1, 3, 11, 14, 15)),
                     "Invalid exception vectors")
+            fallback = "Unexpected" if reference else "ModelFault"
+            core = {3: "HardFault", 11: "Svc", 14: "PendSv", 15: "SysTick"}
+            for slot in range(2, 16):
+                if slot in (7, 8, 9, 10, 13):
+                    require(vectors[slot] == 0, f"Wrong vector: reserved {slot}")
+                else:
+                    handler = core.get(slot, fallback)
+                    require(handler in symbols and vectors[slot] == symbols[handler][0] and vectors[slot] & 1,
+                            f"Wrong vector: {handler} at {slot}")
             if reference:
-                for slot, handler in [(2, "Unexpected"), (3, "HardFault"), (11, "Svc"),
-                                      (14, "PendSv"), (15, "SysTick")]:
-                    require(handler in symbols and vectors[slot] == symbols[handler][0], f"Wrong vector: {handler}")
                 handlers = {9: "Timer0"}
                 if uart1:
                     handlers[6] = "Uart1Irq"
@@ -167,9 +173,16 @@ def build(profile, freertos, options=()):
         expected.append("embedded-hal")
     if "i2c" in options:
         expected.append("moteframe-i2c")
+    expected.append("mh1902t-rt")
     if any(feature in options for feature in SERVICES):
         expected.append("moteframe-services")
-    require([line.split()[0] for line in tree.splitlines()] == expected, "Unexpected dependency graph: " + tree)
+    require([line.split()[0] for line in tree.splitlines()] == expected, "Unexpected target dependency graph")
+    host = cargo("tree", *features, "--edges", "build", "--prefix", "none", "--format", "{p}")
+    runtimes = ROOT.parents[1] / "runtimes"
+    builders = [tree.splitlines()[0], f"mh1902t-rt v0.1.0 ({runtimes}/mh1902t-rt)"]
+    if freertos:
+        builders.append(f"moteframe-firmware-build v0.1.0 ({runtimes}/freertos)")
+    require(host.splitlines() == builders, "Unexpected MH1902T build dependencies")
     cargo("clippy", *features, "--", "-D", "warnings")
     output = cargo("build", *features, "--message-format=json-render-diagnostics")
     images = [item["executable"] for item in map(json.loads, output.splitlines())

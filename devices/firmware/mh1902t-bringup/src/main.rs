@@ -10,7 +10,18 @@ use core::{
 
 // SAFETY: model.x defines the aligned bounds and 16 core vectors. Reset
 // initializes .data and .bss with interrupts masked before entering Rust.
-global_asm!(include_str!("reset.s"));
+global_asm!(
+    include_str!("reset.s"),
+    mh1902t_rt::init_ram!(
+        r"    /* QEMU starts with zero-filled RAM. Detect skipped BSS initialization. */
+    ldr r0, =BEATS
+    movs r1, #1
+    str r1, [r0]
+"
+    ),
+    "bl model_main",
+    "b ModelFault"
+);
 
 const PERIOD: u32 = 100;
 const COOKIE: u32 = 0x1902_0001;

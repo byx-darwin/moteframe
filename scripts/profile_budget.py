@@ -43,8 +43,10 @@ def providers(tree):
     for row in tree.splitlines():
         identity, flags = row.removesuffix(" (*)").split("|")
         name = identity.split()[0]
+        if name == "moteframe-firmware-build":
+            raise ValueError("host build helper in the normal target graph")
         if name in {"ble-controller", "fr802x-common", "ble-host-trouble", "trouble-host",
-                    "fr8029dp-chip", "fr8029d-chip", "mh1902t-chip", "moteframe-ota",
+                    "fr8029dp-chip", "fr8029d-chip", "mh1902t-chip", "mh1902t-rt", "moteframe-ota",
                     "moteframe-services", "moteframe-i2c", "p256"} and ids.setdefault(name, identity) != identity:
             raise ValueError(f"multiple providers for {name}")
         result.setdefault(name, set()).update(filter(None, flags.split(",")))

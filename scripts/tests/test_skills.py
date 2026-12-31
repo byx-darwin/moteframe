@@ -26,6 +26,13 @@ class GuideTests(unittest.TestCase):
     def inventory(self):
         return check.inventory(self.root, self.approved)[0]
 
+    def test_freertos_build_inputs_are_locked(self):
+        base = "devices/runtimes/freertos/"
+        names = ("Cargo.toml", "README.md", "src/lib.rs", "src/verify.rs", "verify.rs", "moteframe_freertos.h")
+        self.assertEqual({path for path in check.RESOURCES if path.startswith(base)}, {base + n for n in names})
+        for name in ("Cargo.toml", "Cargo.lock", "build.rs", "check.py", "check_faults.py"):
+            self.assertIn("devices/firmware/mh1902t-bringup/" + name, check.RESOURCES)
+
     def test_only_visible_guide_entries_count(self):
         entry = self.index.read_text().strip()
         for hidden in (entry.splitlines()[-1].split("|")[2].strip(), f"`{entry}`", f"<!-- {entry} -->", f"```md\n{entry}\n```", "[demo][missing]"):

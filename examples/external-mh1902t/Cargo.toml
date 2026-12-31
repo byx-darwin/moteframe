@@ -1,0 +1,34 @@
+[package]
+name = "external-mh1902t"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+rust-version = "1.100.1"
+
+[workspace]
+resolver = "3"
+
+[features]
+default = []
+startup = ["dep:mh1902t-rt"]
+uart1 = ["mh1902t-chip/uart1"]
+uart2 = ["mh1902t-chip/uart2"]
+
+[dependencies]
+mh1902t-chip = { path = "../../devices/chips/megahunt/mh1902t", version = "=0.1.0", default-features = false }
+mh1902t-rt = { path = "../../devices/runtimes/mh1902t-rt", version = "=0.1.0", default-features = false, optional = true }
+
+[build-dependencies]
+mh1902t-rt = { path = "../../devices/runtimes/mh1902t-rt", version = "=0.1.0", default-features = false, optional = true }
+
+[[bin]]
+name = "external-mh1902t-startup"
+path = "src/standalone.rs"
+required-features = ["startup"]
+test = false
+bench = false
+
+[profile.release]
+panic = "abort"
+opt-level = "s"

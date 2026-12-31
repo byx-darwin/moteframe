@@ -143,7 +143,7 @@ class GuideTests(unittest.TestCase):
                 patch.object(check_product, "fingerprint", return_value=(revision, "unchanged")), \
                 patch.object(check_product, "check_revision", side_effect=[None, ValueError("mode changed")]), \
                 patch.object(check_product, "host_product"), patch.object(check_product, "arm_product"), \
-                patch.object(check_product, "check_conflict"), \
+                patch.object(check_product, "mh_product"), patch.object(check_product, "check_conflict"), \
                 patch.object(subprocess, "check_output", return_value="toolchain"), \
                 self.assertRaisesRegex(ValueError, "mode changed"):
             check_product.main()

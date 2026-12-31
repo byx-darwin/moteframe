@@ -106,10 +106,17 @@ const OPTIONAL: bool = cfg!(any(
     feature = "uart2"
 ));
 
-// SAFETY: reference.x binds the initial MSP, 49 vectors and RAM initialization.
-global_asm!(include_str!("reference.s"), optional = const OPTIONAL as u32,
-            uart1 = const cfg!(feature="uart1") as u32,
-            uart2 = const cfg!(feature="uart2") as u32);
+// SAFETY: privileged ROM handoff, reference.x reserves the MSP. Before
+// VTOR, clear only our stale ownership words while r2 is zero. The final
+// binary supplies each enabled interrupt and the non-returning C entry.
+global_asm!(
+    mh1902t_rt::startup!(include_str!("reference.s")),
+    entry = sym reference_main,
+    timer0 = const 1,
+    optional = const OPTIONAL as u32,
+    uart1 = const cfg!(feature="uart1") as u32,
+    uart2 = const cfg!(feature="uart2") as u32,
+);
 #[unsafe(no_mangle)]
 static INITIALIZED: AtomicU32 = AtomicU32::new(0x1902_0001);
 #[unsafe(no_mangle)]

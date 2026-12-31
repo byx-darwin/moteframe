@@ -13,6 +13,8 @@ name = "mh1902t-bringup"
 version = "0.1.0"
 dependencies = [
  "mh1902t-chip",
+ "mh1902t-rt",
+ "moteframe-firmware-build",
  "moteframe-services",
 ]
 
@@ -23,6 +25,14 @@ dependencies = [
  "embedded-hal",
  "moteframe-i2c",
 ]
+
+[[package]]
+name = "mh1902t-rt"
+version = "0.1.0"
+
+[[package]]
+name = "moteframe-firmware-build"
+version = "0.1.0"
 
 [[package]]
 name = "moteframe-i2c"

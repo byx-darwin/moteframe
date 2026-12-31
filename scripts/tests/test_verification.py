@@ -149,9 +149,14 @@ class Preparation(unittest.TestCase):
             self.assertFalse(doctor.kernel(doctor.kernel_path()))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            cm3 = "portable/GCC/ARM_CM3/port.c"
             for f in ("tasks.c", "list.c", "include/FreeRTOS.h", "portable/GCC/ARM_CM33_NTZ/non_secure/port.c"):
                 (root/f).parent.mkdir(parents=True, exist_ok=True)
                 (root/f).touch()
+            with patch.object(doctor, "output", side_effect=[tmp, doctor.KERNEL, ""]):
+                self.assertFalse(doctor.kernel(root))
+            (root/cm3).parent.mkdir(parents=True)
+            (root/cm3).touch()
             with patch.object(doctor, "output", side_effect=[tmp, doctor.KERNEL, ""]):
                 self.assertTrue(doctor.kernel(root))
             with patch.object(doctor, "output", return_value=tmp):
@@ -768,7 +773,7 @@ class Logs(unittest.TestCase):
                              f"PASS {runtime} reference handoff, IRQ9{serial}, three beats and bad init rejection"])
         faults = [f"{case.split('.')[-1]} ({case}) ... ok" for case in ev.FAULTS]
         text = "\n".join([cd.MODEL_COMMAND, *qemu, cd.FAULT_COMMAND, *faults, f"Ran {len(faults)} tests in 0s", "OK"])
-        self.assertIn("26/26", cd.analyze("mh1902t", text))
+        self.assertIn("36/36", cd.analyze("mh1902t", text))
         self.assertIn("17/17 SDK replays", cd.analyze("mh1902t", text))
         for bad in (text.replace(" ... ok", " ... skipped", 1), text.replace(" ... ok", " ... ERROR", 1),
                     text.replace(faults[0], faults[0][:-2]+"skipped\n"+faults[0]),
@@ -776,6 +781,10 @@ class Logs(unittest.TestCase):
                     text.replace("test_uart1_rx_hex", "test_uart1_overlay"),
                     text.replace("test_uart2_faults", "test_uart2_vector"),
                     text.replace("test_uart2_dual", "test_uart2_feature"),
+                    text.replace("test_kernel_port", "test_kernel_version"),
+                    text.replace("test_kernel_environment", "test_kernel_bare"),
+                    text.replace("test_kernel_redirect", "test_kernel_owner"),
+                    text.replace("test_shadow_bridge", "test_shadow_headers"),
                     text.replace(", IRQ29 RX/TX", ", IRQ6 RX/TX", 1),
                     text.replace("sdk-replay,uart1,uart2 ", "sdk-replay,uart2 ", 1),
                     text.replace(faults[0], faults[1]), text.replace(qemu[0], ""), text.replace(qemu[1], "other")):
@@ -1165,6 +1174,6 @@ class Logs(unittest.TestCase):
             text, passed = ar.report(folder, revision, source, budgets=failed_export)
             self.assertFalse(passed)
             self.assertEqual(failed_export, {})
-            self.assertIn("25/26", text)
+            self.assertIn("model faults 35/36", text)
             self.assertIn("test_hardfault_is_not_bad_data skipped", text)
             self.assertIn("incomplete or failed · completed/success", text)

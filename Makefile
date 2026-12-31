@@ -32,19 +32,24 @@ endif
 
 fmt:
 	cargo fmt --all -- --check
+	cargo fmt --manifest-path devices/runtimes/Cargo.toml --all -- --check
 
 format:
 	cargo fmt --all
+	cargo fmt --manifest-path devices/runtimes/Cargo.toml --all
 
 lint:
+	cargo clippy --manifest-path devices/runtimes/Cargo.toml --frozen --workspace --all-targets -- -D warnings
 	cargo clippy --workspace --all-targets --all-features --offline --locked -- -D warnings
 	cargo clippy --workspace --lib --all-features --target $(TARGET) --offline --locked -- -D warnings
 
 test:
+	cargo test --manifest-path devices/runtimes/Cargo.toml --frozen --workspace
 	cargo test --workspace --all-targets --all-features --offline --locked
 	cargo test --workspace --doc --all-features --offline --locked
 
 doc:
+	RUSTDOCFLAGS='-D warnings' cargo doc --manifest-path devices/runtimes/Cargo.toml --frozen --workspace --no-deps
 	RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --all-features --offline --locked
 
 .PHONY: doctor doctor-strict
@@ -63,7 +68,7 @@ fr29-combo:
 assurance:
 	"$(PYTHON)" -B scripts/assurance.py
 
-.PHONY: skills guide-tests external-product firmware-summary
+.PHONY: skills guide-tests external-product firmware-summary migration-baseline
 skills:
 	"$(PYTHON)" -B scripts/check_skills.py
 
@@ -72,6 +77,9 @@ guide-tests: skills
 
 external-product:
 	"$(PYTHON)" -B scripts/check_product.py
+
+migration-baseline:
+	"$(PYTHON)" -B -m scripts.migration_baseline
 
 .PHONY: sdk-switch sdk-sanitize callback-miri power-replay peripheral-summary
 sdk-sanitize:
@@ -159,7 +167,7 @@ firmware-budget:
 
 supply-chain:
 	cargo deny --offline --locked check --disable-fetch
-	@set -e; for manifest in devices/Cargo.toml devices/firmware/*/Cargo.toml; do \
+	@set -e; for manifest in devices/Cargo.toml devices/runtimes/Cargo.toml devices/firmware/*/Cargo.toml; do \
 		echo "Auditing $$manifest"; \
 		cargo deny --manifest-path "$$manifest" --offline --locked check --config devices/deny.toml --disable-fetch; \
 	done

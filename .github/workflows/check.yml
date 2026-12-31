@@ -32,8 +32,9 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends tcl
           fi
-          cargo fetch --locked
-          cargo fetch --locked --manifest-path devices/Cargo.toml
+          for manifest in Cargo.toml devices/Cargo.toml devices/runtimes/Cargo.toml devices/firmware/*/Cargo.toml examples/*/Cargo.toml; do
+            cargo fetch --locked --manifest-path "$manifest"
+          done
       - name: Install Gitleaks for the worktree scan regression
         id: gitleaks_setup
         run: |
@@ -68,9 +69,6 @@ jobs:
           cargo install --locked --version 0.19.8 cargo-deny
           cargo install --locked --version 1.47.0 typos-cli
           cargo deny fetch db
-          for manifest in devices/Cargo.toml devices/firmware/*/Cargo.toml examples/*/Cargo.toml; do
-            cargo fetch --locked --manifest-path "$manifest"
-          done
       - name: Check dependency policy and spelling
         id: policy
         run: |
