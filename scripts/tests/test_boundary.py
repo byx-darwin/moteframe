@@ -90,7 +90,7 @@ class BoundaryTests(unittest.TestCase):
             "scripts/probes/migration-exti.json", "scripts/uart_probe.py",
             "scripts/mh1902t_layout.py", "scripts/layout_probe.py",
             "scripts/probes/uart-irq/layout.lock", "scripts/probes/uart-irq/layout.rs",
-            "scripts/probes/uart-irq/peripherals.rs",
+            "scripts/probes/uart-irq/peripherals.rs", "scripts/probes/uart-irq/nor.rs",
             "scripts/probes/uart-irq/Cargo.lock", "scripts/probes/uart-irq/build.rs", "scripts/probes/uart-irq/main.rs",
             "scripts/probes/freertos-task/Cargo.lock", "scripts/probes/freertos-task/build.rs",
             "scripts/probes/freertos-task/main.rs", "scripts/probes/freertos-task/policy.c",
@@ -334,6 +334,8 @@ class BoundaryTests(unittest.TestCase):
             chip + "src/peripherals/adc/external.rs", chip + "tests/external_adc.rs",
             chip + "src/peripherals/i2c/step.rs", chip + "tests/i2c_step.rs",
             chip + "src/peripherals/qspi.rs", chip + "tests/qspi.rs",
+            chip + "src/peripherals/qspi/offline.rs", chip + "src/peripherals/qspi/offline/window.rs",
+            chip + "tests/qspi_model.rs",
             chip + "tests/edges.rs", chip + "tests/gpio.rs", chip + "tests/pwm2.rs",
             chip + "tests/optional.rs", chip + "tests/uart1.rs", chip + "tests/uart2.rs",
             *(chip + "src/peripherals/" + module + ".rs" for module in ("edges", "gpio", "i2c", "spi", "pwm", "watchdog", "adc", "uart", "uart1", "uart2")),
@@ -490,7 +492,8 @@ class BoundaryTests(unittest.TestCase):
             self.assertEqual(BOUNDARY.validate_files(self.root), ["unsafe/platform code: " + path])
 
     def test_uart_probe_unsafe_does_not_extend_to_build_script_or_edits(self):
-        for path in ("scripts/probes/uart-irq/layout.rs", "scripts/probes/uart-irq/main.rs"):
+        for path in ("scripts/probes/uart-irq/layout.rs", "scripts/probes/uart-irq/main.rs",
+                     "scripts/probes/uart-irq/nor.rs"):
             code = (SCRIPT.parents[1] / path).read_text()
             self.write(path, code)
             self.assertEqual(BOUNDARY.validate_files(self.root), [])

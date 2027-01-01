@@ -331,7 +331,7 @@ def main():
             check_conflict(base / "arm", env)
             if expected is not None:
                 # The pinned CI lane provides QEMU, the model Python and kernel.
-                for extra in ([], ["--qspi-read"]):
+                for extra in ([], ["--qspi-read"], ["--qspi-model"]):
                     subprocess.run([sys.executable, "-B", "-m", "scripts.layout_probe", *extra],
                                    cwd=ROOT, env=env, check=True, timeout=300)
     finally:

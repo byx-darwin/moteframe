@@ -275,6 +275,24 @@ GPIO = (
     "restricted_pads_reject_unpowered_or_foreign_functions",
 )
 
+QSPI_MODEL = (
+    "nor_bad_geometry_boot_protection_and_partial_grants_fail_closed",
+    "nor_boundary_stop_preserves_verified_prefix_without_continuation",
+    "nor_diagnostics_do_not_print_storage_or_source_bytes",
+    "nor_each_uart_needs_hardware_headroom_with_an_inflight_character",
+    "nor_either_edge_latch_can_veto_the_blackout",
+    "nor_exact_grant_cannot_be_widened_for_erase_or_program",
+    "nor_execution_clock_and_unbounded_costs_are_not_admissible",
+    "nor_forbidden_transition_on_last_page_prevents_first_write",
+    "nor_preissue_faults_change_neither_bytes_nor_window",
+    "nor_program_cut_every_byte_retains_verified_prefix_and_blocks_reentry",
+    "nor_sector_cut_blocks_later_sector_even_when_all_bytes_look_erased",
+    "nor_splits_unaligned_pages_and_sector_crossings",
+    "nor_stale_cache_timeout_and_mismatches_poison_both_operations",
+    "nor_tick_supervision_and_independent_watchdog_require_positive_slack",
+    "nor_unserviced_pages_share_time_fifo_and_edge_limits",
+)
+
 QSPI_READ = (
     "qspi_cache_controller_and_final_drain_are_bounded",
     "qspi_deadline_excludes_late_completion_and_repeated_commands",
@@ -579,7 +597,7 @@ CHECKS = {
                 (rust, RUNNER + RUNNER_SIGNED), (rust, RUNNER + RUNNER_SIGNED),
                 (rust, BOOT + RUNNER + RUNNER_SIGNED + TRACE),
                 (rust, BOOT + AB + AB_SIGNED, SIGNED_IMAGES), (rust, BOOT + RADIO), None, None, None),
-    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + EDGES + EXTERNAL_ADC + GPIO + I2C_STEP + PWM2 + QSPI_READ + OPTIONS + UART1 + UART2), None, None, None, None,
+    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + EDGES + EXTERNAL_ADC + GPIO + I2C_STEP + PWM2 + QSPI_READ + QSPI_MODEL + OPTIONS + UART1 + UART2), None, None, None, None,
                 None, None, None, None, None, (task_probe,), (uart_probe,), (qemu,), (python_suite, FAULTS)),
     "recovery": ((flash,), (python_suite, RECOVERY)),
 }

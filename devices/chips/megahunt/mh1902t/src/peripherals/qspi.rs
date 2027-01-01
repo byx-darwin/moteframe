@@ -3,6 +3,9 @@
 //! independent port. The supplied port is an offline model only.
 use core::{fmt, ops::Range};
 
+#[cfg(feature = "qspi-model")]
+pub mod offline;
+
 /// Start of the MH1902T XIP aperture. Its width does not establish capacity.
 pub const BASE: u32 = 0x0100_0000;
 const BOOT: u32 = 4096;

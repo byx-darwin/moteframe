@@ -542,6 +542,16 @@ class LayoutPolicyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 Layout.parse(policy("bare", base))
 
+    def test_synthetic_scratch_excludes_partial_and_complete_image_overlap(self):
+        from scripts.layout_probe import Layout, policy
+        for runtime in ("bare", "freertos"):
+            for base in (0x01020100, 0x01040000, 0x01040F00):
+                self.assertEqual(Layout.parse(policy(runtime, base)).image_start, base)
+                with self.assertRaisesRegex(ValueError, "overlaps synthetic scratch"):
+                    policy(runtime, base, qspi_model=True)
+            for base in (0x01020000, 0x01041000):
+                self.assertEqual(Layout.parse(policy(runtime, base, qspi_model=True)).image_start, base)
+
     def test_fixed_consumer_policy_and_relocated_model_are_distinct(self):
         from dataclasses import replace
         from scripts.mh1902t_layout import Layout

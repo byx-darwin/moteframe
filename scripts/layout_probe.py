@@ -19,10 +19,13 @@ PASS = "PASS layout vtor irq15 uart1 uart2 adc i2c"
 MODEL_BASE = 0x00100000
 TARGET_BASE = 0x01008000
 LIMIT = 128 * 1024
+SCRATCH = 0x01040000
 
 
-def policy(runtime, base):
+def policy(runtime, base, *, qspi_model=False):
     """Explicit example assumptions, never defaults for a physical part."""
+    if qspi_model and base < SCRATCH + 4096 and base + LIMIT > SCRATCH:
+        raise ValueError("application window overlaps synthetic scratch")
     reserved = [[0x01000000, 0x01001000]]
     if base > 0x01001000:
         reserved.append([0x01001000, base])
@@ -50,15 +53,15 @@ def substitute(text, old, new):
     return text.replace(old, new)
 
 
-def prepare(work, base, qspi_read=False):
+def prepare(work, base, qspi_read=False, qspi_model=False):
     """Specialize only the generated workspace. Preserve the frozen UART migration inputs."""
     work.mkdir()
     uart_probe.prepare(work)
     manifest = work / "Cargo.toml"
     pair = "default-features=false}\nmh1902t-rt ="
     features = ["external-adc", "i2c-step"]
-    if qspi_read:
-        features.append("qspi-read")
+    if qspi_model or qspi_read:
+        features.append("qspi-model" if qspi_model else "qspi-read")
     manifest.write_text(substitute(manifest.read_text(), pair,
                                    "default-features=false, features=" + json.dumps(features) + "}\nmh1902t-rt ="))
     shutil.copyfile(uart_probe.SOURCE / "layout.lock", work / "Cargo.lock")
@@ -77,14 +80,25 @@ def prepare(work, base, qspi_read=False):
     shutil.copyfile(uart_probe.SOURCE / "layout.rs", main.with_name("layout.rs"))
     (main.parent / "layout").mkdir()
     shutil.copyfile(uart_probe.SOURCE / "peripherals.rs", main.parent / "layout/peripherals.rs")
-    if qspi_read:
+    if qspi_model or qspi_read:
         layout = main.with_name("layout.rs")
-        code = substitute(layout.read_text(), "mod peripherals;", "mod peripherals;\nmod qspi;")
+        modules = "mod peripherals;\nmod qspi;"
+        qspi = (uart_probe.SOURCE / "qspi.rs").read_text()
+        if qspi_model:
+            modules = "mod nor;\n" + modules + f"\n\nconst SCRATCH: u32 = {SCRATCH:#x};"
+            shutil.copyfile(uart_probe.SOURCE / "nor.rs", main.parent / "layout/nor.rs")
+            # Keep the running image out of the synthetic grant. Expose only
+            # one extra scratch sector above both example image windows.
+            qspi = substitute(qspi, "&[BASE + 4096..BASE + 65_536, BASE + 196_608..BASE + 524_288]",
+                              "super::nor::EXCLUDED")
+            marker = "                    let start = BASE + 65_536;"
+            qspi = substitute(qspi, marker, "                    super::nor::exercise(found);\n" + marker)
+        (main.parent / "layout/qspi.rs").write_text(qspi)
+        code = substitute(layout.read_text(), "mod peripherals;", modules)
         layout.write_text(substitute(code, "    super::boot()", "    qspi::exercise();\n    super::boot()"))
-        shutil.copyfile(uart_probe.SOURCE / "qspi.rs", main.parent / "layout/qspi.rs")
 
 
-def build(work, freertos, qspi_read=False):
+def build(work, freertos, qspi_read=False, qspi_model=False):
     """Resolve only public packages with a separate frozen consumer lock."""
     toolchain = doctor.output("rustup", "show", "active-toolchain")
     if not toolchain:
@@ -106,7 +120,9 @@ def build(work, freertos, qspi_read=False):
     rt = uart_probe.RUNTIMES
     root = f"uart-irq v0.0.0 ({work})|{features}"
     startup = f"mh1902t-rt v0.1.0 ({rt}/mh1902t-rt)|"
-    extra = ",qspi-read" if qspi_read else ""
+    extra = ",qspi-read" if qspi_read or qspi_model else ""
+    if qspi_model:
+        extra = ",qspi-model" + extra
     chip = f"mh1902t-chip v0.1.0 ({uart_probe.CHIP})|adc,external-adc,i2c,i2c-step{extra},uart1,uart2"
     i2c = f"moteframe-i2c v0.2.0 ({uart_probe.ROOT}/crates/moteframe-i2c)|controller"
     irq = f"mh1902t-uart-irq v0.1.0 ({rt}/mh1902t-uart-irq)|uart1,uart2"
@@ -173,8 +189,14 @@ def inject(blob, layout, simulation):
     ]
     for offset, value, message in faults:
         reject(patch_word(blob, offset, value), layout, simulation, message)
-    for offset in (0, vec):
-        # Matching segment and section offsets still must not consume header or vector bytes.
+    # An eight-byte aligned RAM segment can require stricter alignment than
+    # the vector file offset. Alias an aligned word *inside* the vector table
+    # so that this mutation specifically exercises file overlap rejection.
+    alignment = max(1, struct.unpack_from("<I", blob, ram + 28)[0])
+    alias_vector = vec + (layout.ram[0] - vec) % alignment
+    if alias_vector >= vec + 49 * 4:
+        raise ValueError("no aligned vector alias for RAM")
+    for offset in (0, alias_vector):
         alias = patch_word(patch_word(blob, ram + 4, offset), data + 16, offset)
         reject(alias, layout, simulation, "overlapping ELF file regions")
     for wrong in bad_irq, swapped:
@@ -197,7 +219,7 @@ def inject(blob, layout, simulation):
     return bad_irq, swapped
 
 
-def replay(model, work, blob, wrong_irq, crossed, qspi_read=False):
+def replay(model, work, blob, wrong_irq, crossed, qspi_read=False, qspi_model=False):
     """The two words at zero emulate handoff only. IRQ dispatch must use the relocated VTOR."""
     from elftools.elf.elffile import ELFFile
     elf = ELFFile(io.BytesIO(blob))
@@ -217,13 +239,19 @@ def replay(model, work, blob, wrong_irq, crossed, qspi_read=False):
         (crossed, vectors[:8], (1, ["FAIL UART contract"])),
         (corrupted, vectors[:8], (1, ["FAIL UART contract"])),
     ]
-    if qspi_read:
+    if qspi_model or qspi_read:
         # The first byte feeds the model's status. A skipped probe would still pass.
         first = offset - 32768
         if blob[first] != 0xa5:
             raise ValueError("missing QSPI status input")
         bad_status = blob[:first] + b"\xa1" + blob[first+1:]
         cases.append((bad_status, vectors[:8], (1, ["FAIL QSPI status"])))
+        if qspi_model:
+            # Alter only the second byte. Preserve the identity and protection checks.
+            if blob[first+1] != 0xa5:
+                raise ValueError("missing QSPI readback input")
+            bad_readback = blob[:first+1] + b"\x00" + blob[first+2:]
+            cases.append((bad_readback, vectors[:8], (1, ["FAIL QSPI readback"])))
     for data, entry, expected in cases:
         boot.write_bytes(entry)
         image.write_bytes(data)
@@ -232,8 +260,8 @@ def replay(model, work, blob, wrong_irq, crossed, qspi_read=False):
             raise ValueError(f"unexpected layout replay result: {status}, expected {expected}")
 
 
-def run(out=None, image_start=TARGET_BASE, qspi_read=False):
-    policies = {rt: Layout.parse(policy(rt, image_start)) for rt in ("bare", "freertos")}
+def run(out=None, image_start=TARGET_BASE, qspi_read=False, qspi_model=False):
+    policies = {rt: Layout.parse(policy(rt, image_start, qspi_model=qspi_model)) for rt in ("bare", "freertos")}
     before = check_product.fingerprint()
     if not doctor.kernel(doctor.kernel_path()):
         raise ValueError("prepare clean FreeRTOS-Kernel V11.2.0")
@@ -247,7 +275,7 @@ def run(out=None, image_start=TARGET_BASE, qspi_read=False):
         for simulation, base in ((False, image_start), (True, MODEL_BASE)):
             mapping = "mps2" if simulation else "target"
             work = Path(directory).resolve() / mapping
-            prepare(work, base, qspi_read)
+            prepare(work, base, qspi_read, qspi_model)
             lock = (work / "Cargo.lock").read_bytes()
             for runtime in ("bare", "freertos"):
                 if runtime == "freertos":
@@ -255,21 +283,26 @@ def run(out=None, image_start=TARGET_BASE, qspi_read=False):
                 layout = policies[runtime]
                 if simulation:
                     layout = replace(layout, image_start=base, flash=(base, base + LIMIT), reserved=())
-                elf = build(work, runtime == "freertos", qspi_read)
+                elf = build(work, runtime == "freertos", qspi_read, qspi_model)
                 blob = elf.read_bytes()
                 row = inspect(blob, layout, simulation=simulation)
                 if not 32768 < row["load_bytes"] <= LIMIT or row["vtor"] != base:
                     raise ValueError("wrong large image or base")
                 wrong = inject(blob, layout, simulation)
                 if simulation:
-                    replay(model, work, blob, *wrong, qspi_read=qspi_read)
+                    replay(model, work, blob, *wrong, qspi_read=qspi_read, qspi_model=qspi_model)
                     row["qemu"] = PASS
-                    if qspi_read:
+                    if qspi_model or qspi_read:
                         row["qspi_fault"] = "FAIL QSPI status"
+                    if qspi_model:
+                        row["qspi_model_fault"] = "FAIL QSPI readback"
                 else:
-                    files[f"{runtime}.toml"] = policy(runtime, image_start)
-                if qspi_read:
+                    files[f"{runtime}.toml"] = policy(runtime, image_start, qspi_model=qspi_model)
+                if qspi_model or qspi_read:
                     row["qspi_read"] = True
+                if qspi_model:
+                    row["qspi_model"] = True
+                    row["scratch"] = [SCRATCH, SCRATCH + 4096]
                 name = f"{mapping}-{runtime}"
                 rows[name] = row
                 files[name + ".elf"] = blob
@@ -294,7 +327,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, help="new external evidence directory")
     parser.add_argument("--qspi-read", action="store_true", help="exercise the read-only QSPI model at startup")
+    parser.add_argument("--qspi-model", action="store_true",
+                        help="exercise QSPI identification and simulated RAM-only erase, program and readback")
     parser.add_argument("--image-start", type=lambda s: int(s, 0), default=TARGET_BASE,
                         help="target link address in the synthetic Flash window (decimal or 0x...)")
     args = parser.parse_args()
-    run(args.out, args.image_start, args.qspi_read)
+    run(args.out, args.image_start, args.qspi_read, args.qspi_model)

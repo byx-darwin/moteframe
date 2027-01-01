@@ -107,6 +107,7 @@ SCRIPTS = {
     "scripts/mh1902t_layout.py", "scripts/layout_probe.py",
     "scripts/probes/uart-irq/layout.lock", "scripts/probes/uart-irq/layout.rs",
     "scripts/probes/uart-irq/peripherals.rs", "scripts/probes/uart-irq/qspi.rs",
+    "scripts/probes/uart-irq/nor.rs",
     "scripts/probes/uart-irq/Cargo.lock", "scripts/probes/uart-irq/build.rs", "scripts/probes/uart-irq/main.rs",
     "scripts/probes/freertos-task/Cargo.lock", "scripts/probes/freertos-task/build.rs",
     "scripts/probes/freertos-task/main.rs", "scripts/probes/freertos-task/policy.c",
@@ -149,6 +150,8 @@ SCRIPTS = {
     "scripts/tests/test_fr8029dp_ble_acceptance.py", "scripts/tests/test_bench.py",
 }
 QEMU_PROBES = {
+    # One boot-only borrow of a private static sector, guarded by an atomic swap.
+    "scripts/probes/uart-irq/nor.rs": "7dcb7a77efb87c44959bc0c17e2d8ed09a964d65acc2024659baa5f522fbaa29",
     "scripts/probes/uart-irq/layout.rs": "6f82abf3d2809f4b1fc1310d729d133268247624be81f67c7ed31fe22a5c465c",
     "scripts/probes/freertos-task/main.rs": "9b5693572a2bad506087c849b1797033a2b0b24d2cf8d0fa67929cf702144d35",
     "scripts/probes/uart-irq/main.rs": "1e6e435ea3ddd452c07bc13f688d769216f9e87f5407d6323b8543df972d5f14",
@@ -182,6 +185,8 @@ DEVICE_TOP_LEVEL = {
     "devices/chips/megahunt/mh1902t/src/peripherals/spi.rs",
     "devices/chips/megahunt/mh1902t/src/peripherals/pwm.rs",
     "devices/chips/megahunt/mh1902t/src/peripherals/qspi.rs",
+    "devices/chips/megahunt/mh1902t/src/peripherals/qspi/offline.rs",
+    "devices/chips/megahunt/mh1902t/src/peripherals/qspi/offline/window.rs",
     "devices/chips/megahunt/mh1902t/src/peripherals/watchdog.rs",
     "devices/chips/megahunt/mh1902t/src/peripherals/adc.rs",
     "devices/chips/megahunt/mh1902t/src/peripherals/adc/external.rs",
@@ -196,6 +201,7 @@ DEVICE_TOP_LEVEL = {
     "devices/chips/megahunt/mh1902t/tests/i2c_step.rs",
     "devices/chips/megahunt/mh1902t/tests/pwm2.rs",
     "devices/chips/megahunt/mh1902t/tests/qspi.rs",
+    "devices/chips/megahunt/mh1902t/tests/qspi_model.rs",
     "devices/chips/megahunt/mh1902t/tests/optional.rs",
     "devices/firmware/mh1902t-bringup/src/optional.rs",
     "devices/firmware/mh1902t-bringup/src/optional_replay.rs",

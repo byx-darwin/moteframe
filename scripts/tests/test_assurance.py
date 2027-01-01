@@ -1194,6 +1194,7 @@ class Assurance(unittest.TestCase):
         self.assertEqual(len(set(evidence.UART1)), 26)
         self.assertEqual(len(set(evidence.UART2)), 14)
         self.assertEqual(len(set(evidence.QSPI_READ)), 16)
+        self.assertEqual(len(set(evidence.QSPI_MODEL)), 15)
         self.assertEqual((len(evidence.FAULTS), len(evidence.RECOVERY), len(evidence.REPLAY)), (40, 16, 17))
         self.assertEqual(evidence.CHECKS.keys(), assurance.DEVICE_GROUPS.keys())
         for name, checks in evidence.CHECKS.items():
@@ -1214,7 +1215,8 @@ class Assurance(unittest.TestCase):
                                  text.replace("... ok", "... ignored", 1), text.replace(check[1][0], "replacement"),
                                  text.replace("0 filtered", "1 filtered")]
                     if evidence.UART1[0] in check[1]:
-                        variants.extend(text.replace(test, "another_test", 1) for test in evidence.UART1 + evidence.UART2 + evidence.QSPI_READ)
+                        variants.extend(text.replace(test, "another_test", 1) for test in evidence.UART1 + evidence.UART2
+                                        + evidence.QSPI_READ + evidence.QSPI_MODEL)
                     if len(check) == 3:
                         variants.append(text.replace(check[2][0], "replacement"))
                 if check[0] is evidence.task_probe:
