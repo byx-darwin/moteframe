@@ -12,6 +12,8 @@ pub mod gpio;
 pub mod i2c;
 #[cfg(feature = "pwm")]
 pub mod pwm;
+#[cfg(feature = "qspi-read")]
+pub mod qspi;
 #[cfg(feature = "spi")]
 pub mod spi;
 #[cfg(any(feature = "uart1", feature = "uart2"))]

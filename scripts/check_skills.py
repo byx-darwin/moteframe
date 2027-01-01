@@ -348,7 +348,7 @@ RESOURCES = (
     "scripts/probes/migration-exti.json", "scripts/uart_probe.py",
     "scripts/mh1902t_layout.py", "scripts/layout_probe.py",
     "scripts/probes/uart-irq/layout.lock", "scripts/probes/uart-irq/layout.rs",
-    "scripts/probes/uart-irq/peripherals.rs",
+    "scripts/probes/uart-irq/peripherals.rs", "scripts/probes/uart-irq/qspi.rs",
     "scripts/probes/uart-irq/Cargo.lock", "scripts/probes/uart-irq/build.rs", "scripts/probes/uart-irq/main.rs",
     "scripts/probes/migration-tasks.json", "scripts/runtime_probe.py",
     "scripts/probes/freertos-task/Cargo.lock", "scripts/probes/freertos-task/build.rs",

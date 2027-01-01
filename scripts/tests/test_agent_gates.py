@@ -148,10 +148,11 @@ class GuideTests(unittest.TestCase):
                 patch.object(subprocess, "run") as launch, \
                 self.assertRaisesRegex(ValueError, "mode changed"):
             check_product.main()
-        launch.assert_called_once()
-        self.assertEqual(launch.call_args.args[0], [sys.executable, "-B", "-m", "scripts.layout_probe"])
-        self.assertTrue(launch.call_args.kwargs["check"])
-        self.assertEqual(launch.call_args.kwargs["env"]["CARGO_NET_OFFLINE"], "true")
+        probe = [sys.executable, "-B", "-m", "scripts.layout_probe"]
+        self.assertEqual([call.args[0] for call in launch.call_args_list], [probe, [*probe, "--qspi-read"]])
+        for call in launch.call_args_list:
+            self.assertTrue(call.kwargs["check"])
+            self.assertEqual(call.kwargs["env"]["CARGO_NET_OFFLINE"], "true")
 
     def test_skip_pass_and_failure_are_distinct(self):
         for status in ("ignored", "FAILED"):

@@ -331,8 +331,9 @@ def main():
             check_conflict(base / "arm", env)
             if expected is not None:
                 # The pinned CI lane provides QEMU, the model Python and kernel.
-                subprocess.run([sys.executable, "-B", "-m", "scripts.layout_probe"],
-                               cwd=ROOT, env=env, check=True, timeout=300)
+                for extra in ([], ["--qspi-read"]):
+                    subprocess.run([sys.executable, "-B", "-m", "scripts.layout_probe", *extra],
+                                   cwd=ROOT, env=env, check=True, timeout=300)
     finally:
         after = fingerprint()
         if expected is not None:

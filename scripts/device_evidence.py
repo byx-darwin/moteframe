@@ -275,6 +275,25 @@ GPIO = (
     "restricted_pads_reject_unpowered_or_foreign_functions",
 )
 
+QSPI_READ = (
+    "qspi_cache_controller_and_final_drain_are_bounded",
+    "qspi_deadline_excludes_late_completion_and_repeated_commands",
+    "qspi_exact_identity_and_both_protection_bytes_must_match",
+    "qspi_first_failure_prevents_reissue_or_stale_success",
+    "qspi_full_span_protection_and_boot_are_symmetric",
+    "qspi_invalid_exclusions_never_reach_the_port",
+    "qspi_isolation_survives_faults_at_each_command_boundary",
+    "qspi_last_idle_is_required_even_after_matching_id",
+    "qspi_last_observation_cannot_start_an_uncollectable_read",
+    "qspi_lost_duplicate_wrong_and_changed_replies_isolate",
+    "qspi_model_refuses_busy_id_and_overlapping_launches",
+    "qspi_model_returns_only_verified_immutable_ranges",
+    "qspi_no_truncation_at_24_bits_or_integer_wrap",
+    "qspi_nor_busy_waits_only_within_both_budgets",
+    "qspi_only_status_and_identity_after_cache_and_nor_idle",
+    "qspi_rejects_bad_profiles_before_io",
+)
+
 PWM2 = (
     "claim_rejects_channel_alias_in_both_orders",
     "cold_stop_is_verified_without_ever_starting_pwm",
@@ -560,7 +579,7 @@ CHECKS = {
                 (rust, RUNNER + RUNNER_SIGNED), (rust, RUNNER + RUNNER_SIGNED),
                 (rust, BOOT + RUNNER + RUNNER_SIGNED + TRACE),
                 (rust, BOOT + AB + AB_SIGNED, SIGNED_IMAGES), (rust, BOOT + RADIO), None, None, None),
-    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + EDGES + EXTERNAL_ADC + GPIO + I2C_STEP + PWM2 + OPTIONS + UART1 + UART2), None, None, None, None,
+    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + EDGES + EXTERNAL_ADC + GPIO + I2C_STEP + PWM2 + QSPI_READ + OPTIONS + UART1 + UART2), None, None, None, None,
                 None, None, None, None, None, (task_probe,), (uart_probe,), (qemu,), (python_suite, FAULTS)),
     "recovery": ((flash,), (python_suite, RECOVERY)),
 }

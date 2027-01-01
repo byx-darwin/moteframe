@@ -237,6 +237,77 @@ I²C0 分步写入及模拟 STOP 确认、PC5 采样释放和 PC4 默认调试�
 
 这些检查没有验证 ROM 移交、实装容量、硬件时序、Flash 擦写或 OTA 安装。
 
+## Flash 阶段 1 · 只读识别
+
+[`mh1902t-chip` 的 `qspi-read`](../../devices/chips/megahunt/mh1902t/src/peripherals/qspi.rs)
+默认关闭，独立于 `spi`，不引入其他包。裸机和 FreeRTOS 共用同一套无堆接口。
+仓内只提供离线 `Model` 和有界的 `ReadPort` 契约。没有物理控制器后端，也没有原始指令、
+写使能、改保护、擦写、刷新缓存或 ROM 调用入口。32 KiB 参考工程继续关闭此功能。
+
+**器件前提**　按原厂《MH1902T MDK JLINK 配置 V1.1》2.2 节保留首 4 KiB。
+SDK 的 `mhscpu.h`、`mhscpu_qspi.h/.c`、`mhscpu_cache.h/.c` 及 Flash 示例给出
+映射基址、24 位偏移、读命令、256 B 页和 4 KiB 扇区的依据。原厂读 ID 和读状态函数会
+等待缓存且未设置等待上限，错误返回值还可与数据重合。此处单独报告端口故障。
+原厂下载工具说明中的 Flash 加密选项也意味着不能假定映射数据与原始数据相同。
+
+- 调用方用独立证据指定 `Profile`，包括线上顺序的三字节 JEDEC ID、总字节数、页和扇区、
+  空闲 SR1/SR2 精确值及升序不重叠的绝对地址保护区。只接受 SDK 列出的候选厂商子集、
+  明确支持 1-1-1 的 `05/9F/35` 读命令、SR1 的 WIP/WEL 位和指数容量编码的器件。
+  仅在档案指定的密度为 13 至 24 且 `1 << 密度` 等于声明字节数时接受。
+  型号、容量编码和保护位定义须逐器件确认。完整 ID 匹配后才允许读 SR2。
+  不按厂商字节猜测型号，不从 BP 位推导物理保护范围。
+- `Probe::new` 在端口访问前检查档案和预算。单一任务用单调回绕时钟调用 `step(now)`，
+  每次最多一次观察和一次发起。先读 SR1 等待 WIP 清零，再核对 ID、SR2、SR1 和最终空闲。
+  `Ok(None)` 时让出任务。截止 tick 不可用，剩余步数也会独立耗尽。最后一步只能观察或收尾。
+  端口必须独占，报告缓存和控制器忙、FIFO 故障及新鲜完成，不能在回调内自旋。
+  首错锁定后不再访问端口。丢弃对象不能证明硬件已空闲，必须保持隔离至外部受控复位。
+- `Identification::offset` 和 `address` 双向核对整段非空范围和所有排除区，
+  使用左闭右开区间。先检查上限和加减溢出，不截断高位。
+  `view` 只借用等容量、不可变的模型切片。识别快照不代表当前缓存一致或具有写权限。
+
+从框架根目录执行。ARM 探针沿用上一节准备好的工具链、外部内核和模拟器。
+
+```sh
+cargo test --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --no-default-features --features qspi-read --test qspi
+out=$(mktemp -d)
+python3 -B -m scripts.layout_probe --image-start 0x01010000 --out "$out/off"
+python3 -B -m scripts.layout_probe --image-start 0x01010000 --qspi-read --out "$out/on"
+```
+
+**离线记录**　基于 `cc183d41076bb1896678c0cf0bb765640f66c484` 加本批改动，运行编号
+`mh1902t-flash1-offline-cc183d4-pi1fLfUb`。[16 项主机测试](../../devices/chips/megahunt/mh1902t/tests/qspi.rs)
+覆盖档案、保护边界、地址别名、回绕、时钟停走、迟到响应、拒绝发起和故障隔离。
+[独立消费者](../../scripts/probes/uart-irq/qspi.rs)沿用阶段 0 的 128 KiB 合成窗口和负载。
+Rust 1.100.1、`thumbv7m-none-eabi`、Release、优化 s、LTO、单代码生成单元，
+FreeRTOS V11.2.0 使用 ARM_CM3。目标链接在 `0x01010000`，MPS2 另链在 `0x00100000`。
+
+| 运行时 | 关闭时加载 B | 启用时加载 B | 静态 RAM B | MSP B | 剩余 RAM B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 裸机 | 49340 | 50796 | 408 | 2048 | 63080 |
+| FreeRTOS | 52412 | 53868 | 2792 | 2048 | 60696 |
+
+两种映射的加载量相同。增量包含离线模型和故障断言。回放在调度器启动前先验证两次忙后成功、
+ID 和状态错配、永久忙超时、映射和保护区，再执行原有双串口、IRQ15、ADC 和 I²C0 检查。
+独立翻转合成负载的状态位必须命中 `FAIL QSPI status` 出口。保留阶段 0 的四类动态反例。
+
+| 映射与运行时 | qspi-read | ELF SHA-256 |
+| --- | --- | --- |
+| target-bare | 关闭 | `f1736e226cce573834fa3843007b6c784711dacf27c4ffc0864564bd3386f69a` |
+| target-freertos | 关闭 | `bfac15f82fb5d508f8ad2c693ecfc91bdb14e59c4b326ea50ff4f9d2f4909e74` |
+| mps2-bare | 关闭 | `f16337d2a03c5216151701ac0ff27f57855a9420660d79d2e034f2f41c12b26f` |
+| mps2-freertos | 关闭 | `77855b171bbfecf848242ebfa6c270b1b40c6adbae9f6ca295c1c1cf86db17f0` |
+| target-bare | 启用 | `b5006f4045b1dd5ae1d9e1300ef82cb03d9f55871e4f6b9ae7dcf7f90a7709b2` |
+| target-freertos | 启用 | `f081e43f257d32df852362952d67647d0dfcdbafa6eb4838aa8e8c63cd4edeca` |
+| mps2-bare | 启用 | `725ffd60ef8c5df7ecb009b26a20db71754cd532e7d9b3d8ba71703c7f4c4324` |
+| mps2-freertos | 启用 | `4487aa52bc3547e60d5cccccd4a62139fd87311c2368a160e09ef85917c4e7a8` |
+
+以本轮起点在同一工作树采集的基线为对照，默认关闭时 18 份 MH1902T 和 9 份 FR 镜像的
+ELF、加载区摘要及资源记录逐项一致，10 个拒绝用例结果一致。旧的 EXTI 记录基于不同源码，
+本轮改动前后均与它存在相同的摘要差异及两份 FR 镜像的加载量差异，未改写历史记录。
+
+实际板型的 NOR、寄存器打包顺序、硬件保护、缓存一致性、同片 XIP、时限和栈水位均未实测。
+模型 ELF 禁止烧录。此阶段不验收 OTA 安装或掉电恢复。
+
 ## 迁移前的离线测量
 
 参考源码基于 `1fb3d1a2cc40c9e9e0b77cf986e0606eee05fa0a`，内核提交为
