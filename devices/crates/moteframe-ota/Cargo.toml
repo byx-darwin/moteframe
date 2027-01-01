@@ -12,8 +12,13 @@ workspace = true
 
 [features]
 maintenance-status = []
+durable = ["sha256"]
 release-auth = ["maintenance-status", "sha256", "dep:p256"]
 sha256 = ["dep:sha2"]
+
+[[test]]
+name = "durable"
+required-features = ["durable"]
 
 [dependencies]
 sha2 = { version = "=0.10.9", optional = true, default-features = false }

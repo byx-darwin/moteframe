@@ -22,7 +22,7 @@ CASES = {
     "bare_host_4": (1, 10, (), "1d85714b0b546c878fb26aa4ce0eeb407764f921c3feaea0c930a60712388da6"),
     "bare_host_5": (21, 71, (), "0c0c4f88b95bd7dddd874a0d4dc692ee51d14655a608c1665760696a0bf5f177"),
     "bare_host_6": (21, 75, (), "98f3b89e40e571dd542c9381d12a1470e3fe223477ec70985914c5f20068b69a"),
-    "gatt_dle_1": (79, 569, (), "1bbaa2833d36fb28c7eddfd85708575b608f4b7a3a2d543eae7bdf9f5343d40f"),
+    "gatt_dle_1": (80, 593, (), "3a21ac18d36ce31c2f988531a5f22f3f14712b8535b1c8c6aafe183f9be52bbf"),
     "gatt_dle_2": (21, 80, (), "8ff1bc11e67fe0aeeb6ea9dc4087fcbc3e41b09222c567c285d966b3094b8357"),
     "gatt_dle_3": (21, 84, (), "e4912a3a642add0946cc2318ec5bd1639b0fc44f2c0e499917f61bfd952c3228"),
     "psram_1": (10, 95, ("actual_role_slot_images_resume_and_confirm_or_roll_back",), "58e6650ca956d4380a1a4e2feefbce1276503a28c790d2b1dff16002200cfad9"),

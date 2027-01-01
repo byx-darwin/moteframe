@@ -13,6 +13,8 @@ mod scan;
 #[cfg(feature = "sha256")]
 pub use scan::{ImageScan, manifest};
 mod crc;
+#[cfg(feature = "durable")]
+pub mod durable;
 pub mod journal;
 #[cfg(feature = "release-auth")]
 pub mod release;

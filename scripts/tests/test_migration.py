@@ -551,6 +551,15 @@ class LayoutPolicyTests(unittest.TestCase):
                     policy(runtime, base, qspi_model=True)
             for base in (0x01020000, 0x01041000):
                 self.assertEqual(Layout.parse(policy(runtime, base, qspi_model=True)).image_start, base)
+            for base in (0x01008100, 0x01040000, 0x01050000, 0x01060000):
+                with self.assertRaises(ValueError):
+                    policy(runtime, base, ota=True)
+            for base in (0x01008000, 0x01010000, 0x01020000):
+                parsed = Layout.parse(policy(runtime, base, ota=True))
+                self.assertEqual(parsed.image_start, base)
+                self.assertEqual(parsed.msp_bytes, 32768 if runtime == "bare" else 2048)
+                if runtime == "freertos":
+                    self.assertEqual(parsed.tasks["worker"], [32768, 76])
 
     def test_fixed_consumer_policy_and_relocated_model_are_distinct(self):
         from dataclasses import replace

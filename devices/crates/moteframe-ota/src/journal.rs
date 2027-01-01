@@ -4,9 +4,9 @@
 use crate::crc_update;
 use core::ops::Range;
 
-const COMMIT_OFFSET: u32 = 256;
-const COMMIT_BYTES: usize = 8;
-const COMMIT_TAG: [u8; 4] = *b"MFJC";
+pub(crate) const COMMIT_OFFSET: u32 = 256;
+pub(crate) const COMMIT_BYTES: usize = 8;
+pub(crate) const COMMIT_TAG: [u8; 4] = *b"MFJC";
 
 /// Exclusive access to the journal sectors in physical NOR flash.
 pub trait Medium {
@@ -76,7 +76,7 @@ pub struct Journal<C, const BODY: usize> {
 
 type LocatedRecord<S> = Option<(u32, Record<S>)>;
 
-fn checksum(body: &[u8]) -> [u8; 4] {
+pub(crate) fn checksum(body: &[u8]) -> [u8; 4] {
     (!crc_update(u32::MAX, body)).to_le_bytes()
 }
 

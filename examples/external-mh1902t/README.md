@@ -397,6 +397,96 @@ python3 -B -m scripts.layout_probe --image-start 0x01010000 --qspi-model --out "
 继续执行双 UART、IRQ15、ADC 和 I²C0 的原有正常路径及反例。
 擦写模拟在调度器启动之前完成。回放未启用 TIMM0，也未测并发中断延迟、栈水位或硬件擦写。
 
+## Flash 阶段 3 · 可恢复的候选镜像接收
+
+[接收器](../../devices/crates/moteframe-ota/src/durable/mod.rs)由 `moteframe-ota` 的
+`durable` 特性启用，自动启用 `sha256`。保留同步接口和原有默认特性。接收层使用 `no_std`、
+固定缓冲区和泛型介质端口，裸机与 FreeRTOS 共用。仅离线样例的
+[介质适配器](../../scripts/probes/uart-irq/ota_port.rs)需要 `mh1902t-chip/qspi-model`。
+它把阶段 2 的 `offline::Image` 当作 NOR，不触碰控制器，不修改启动选择、运行区或回滚计数。
+
+### 3A 逐步接收
+
+可运行的[共用示例](../../scripts/probes/uart-irq/ota.rs)包含首次接收、丢弃会话、核准续传和重复完成。
+示例中的循环用于快进模拟时钟。实际调度时，在有未完成请求时每轮调用一次 `rx.poll(now, authorized)`。
+
+1. 在传输会话外建立唯一 `Storage::new(backend)`。通过 [Layout](../../devices/crates/moteframe-ota/src/durable/layout.rs)
+   声明 Flash、受保护前缀、固定运行区、候选区、两个独立日志扇区、SRAM 和向量表长度。
+   介质以 4096 B 擦除、256 B 编程，所有区间左闭右开。每次接入重新核准发布身份、
+   单调序号、运行地址和精确长度的清单，序号必须大于已确认值。
+2. `Receiver::open(&mut storage, &layout, release, confirmed, limits, now)` 开始只读重建。
+   驱动至 `Poll::Ready`。仅 `Event::Empty` 可发 `Command::Begin`。收到 `Event::ResumeAt(n)`
+   只能回送 `Command::Resume(n)`。`Event::Verified` 表示本地已有通过复核的候选。
+3. 用 `rx.start(command, now)` 排队。等 `Event::Receiving` 后再用
+   `Command::Data(rx.progress().received, bytes)` 顺序提交 1～256 B，每次等 `Event::Accepted`。
+   忙时拒绝第二条命令并保留第一条。重复、漏包、乱序或过早结束会终止本次接收。
+   `received` 包括 RAM 内的数据，`verified` 已逐页读回，只有 `durable` 可作为重连依据。
+4. 每步除纯权限检查外最多一次[介质调用](../../devices/crates/moteframe-ota/src/durable/storage.rs)。
+   `read` 和 `submit` 返回 `Pending` 均保证尚未发出。受理后只查 `complete`，按票号确认并逐页读回。
+   每个请求同时限制轮询次数和单调时钟跨度，时限在 `1..2^31` 个 tick 内。
+   撤权立即传入 `false`。断连后停止收包。已发出的命令无法撤销，丢失确认、结果不明、
+   读回不符或未完成时丢弃接收器都会隔离相应操作。检查 `Storage::suspect`，禁止自动重试。
+   复位后由板级先确认控制器静止、缓存一致、介质可信并隔离旧通知，不能靠重建所有者清除疑点。
+
+### 3B 双副本断点
+
+[接收日志](../../devices/crates/moteframe-ota/src/durable/log.rs)专用两个扇区。
+首个有效向量页通过检查后先记录零偏移。每个非末尾完整扇区读回后才推进断点。
+保留旧副本，重查前驱，擦除另一扇区，写入并读回 84 B 的 `MFR3` 正文，再在偏移 256
+写入 8 B 的校验与 `MFJC` 提交标记，重扫两份日志后才确认。
+正文绑定发布、布局、代次、偏移、前缀 SHA-256 和完成状态。代次用环绕顺序比较。
+代次半圈歧义、同代冲突、跨发布、进度倒退或脏介质没有有效副本均拒绝。
+前缀式擦除断电模型中，首字节守卫被擦掉的副本即使残留旧标记也不能胜出。
+
+重连时重新读取介质前缀，匹配日志后才报告断点，舍弃未提交的尾部。对端声明的进度没有决定权。
+前缀一致只证明本地连续。错误数据也可能形成一致的中间断点，最终校验仍会拒绝。
+需要重新下载时，由板级另行授权退役旧日志并回到空白状态。日志校验不能代替来源认证。
+
+### 3C 候选复核与离线验收
+
+`Release::pinned` 只接受调用方已认证的固定输入，不能直接填入对端字段。另启 `release-auth` 可用
+`Release::signed` 校验 MFU1。板级负责把受信布局映射到固定运行地址，在轮询之外完成签名校验。
+`Command::Finish` 从介质重新检查初始栈、Thumb 入口和非空向量的运行范围，
+按原始长度核对 CRC32、SHA-256，逐字节检查最后一个擦除扇区的剩余部分均为 `0xff`。
+通过后提交完成记录。重复完成与再次打开均只读复核。此阶段只产生候选状态，不执行安装或跳转。
+
+```sh
+cargo test --frozen --manifest-path devices/Cargo.toml -p moteframe-ota --no-default-features --features durable --test durable
+cargo test --frozen --manifest-path devices/Cargo.toml -p moteframe-ota --all-features --release
+out=$(mktemp -d)
+python3 -B -m scripts.layout_probe --ota --image-start 0x01010000 --out "$out/ota"
+```
+
+基于 `83a57539f739c7e9f670b9846622fe0aafd00355` 加本批改动，运行编号
+`mh1902t-flash3-offline-83a5753-nmrXGydG`。沿用阶段 2 的工具链和内核。
+[独立探针](../../scripts/ota_probe.py)在仓库外使用[独立锁文件](../../scripts/probes/uart-irq/ota.lock)。
+主机 Debug 和 Release 取两个目标 ELF 的 `PT_LOAD` 实际文件内容，按加载地址排列，
+对齐间隙填 `0xff`，通过标准输入送入[主机消费者](../../scripts/probes/uart-irq/ota_host.rs)。
+两者均从 4096 B 恢复，另用补到 128 KiB 的合成数据覆盖候选区最后一页。
+表中命令数和轮询数对应原长度的完整正常流程，包含断点、重复完成和重开复核。
+
+| 目标 | 加载 B | 候选跨度 B | 静态 RAM B | MSP B | 剩余 RAM B | 介质命令 / 轮询 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 裸机 | 80712 | 80720 | 4544 | 32768 | 28224 | 402 / 6225 |
+| FreeRTOS | 83788 | 83792 | 38672 | 2048 | 24816 | 418 / 6469 |
+
+| 候选加载字节 | SHA-256 |
+| --- | --- |
+| 裸机 | `db70c4d80148734bdb7e723f8bf661ba8fc76e04a7236825fa376d3ad6e447c4` |
+| FreeRTOS | `cc3540eb7ac513a5d70a72e529b2c8ad3b5632a080bde77979366058d9cd7cda` |
+
+目标链接在 `0x01010000`，MPS2 另链在 `0x00100000`。合成夹具假设 512 KiB Flash、
+64 KiB RAM，候选始于 `0x01050000`，两个日志扇区紧接候选区。主机提供 128 KiB 候选区；
+[ARM 回放](../../scripts/probes/uart-irq/ota_arm.rs)在前台或工作任务内使用栈上 16 KiB NOR
+和 4611 B 短样本。按 15 B 分包，接收 4500 B 时已读回 4352 B，持久断点为 4096 B。
+清除接收器状态后以 239 B 续传，首扇区只擦一次、写 16 页，全程 33 条模拟擦写命令。
+两种运行时都检查 `FAIL OTA digest`、`FAIL OTA uncertain`、`FAIL OTA identity`，
+保留双 UART、IRQ15、ADC、I²C0 及 QSPI 原有回放。
+
+测试专用栈预留为裸机 MSP 或 FreeRTOS 工作栈 32768 B。工作栈、空闲栈 1024 B 和两个
+76 B TCB 已计入 FreeRTOS 静态 RAM。上述差额包含夹具与断言，未测栈水位、中断时延、
+真实介质断电行为或 1 ms 调度时限。参考工程仍使用原 32 KiB 窗口。
+
 ## 迁移前的离线测量
 
 参考源码基于 `1fb3d1a2cc40c9e9e0b77cf986e0606eee05fa0a`，内核提交为
