@@ -105,6 +105,9 @@ SCRIPTS = {
     "scripts/probes/migration-uart.json", "scripts/probes/migration-pins.json",
     "scripts/probes/migration-exti.json", "scripts/uart_probe.py",
     "scripts/mh1902t_layout.py", "scripts/layout_probe.py", "scripts/ota_probe.py",
+    "scripts/boot_probe.py", "scripts/probes/boot/boot.lock", "scripts/probes/boot/build.rs",
+    "scripts/probes/boot/loader.rs", "scripts/probes/boot/fixture.rs",
+    "scripts/probes/boot/nor.rs", "scripts/probes/boot/exercise.rs",
     "scripts/probes/uart-irq/ota.lock", "scripts/probes/uart-irq/ota.rs",
     "scripts/probes/uart-irq/ota_arm.rs", "scripts/probes/uart-irq/ota_host.rs",
     "scripts/probes/uart-irq/ota_port.rs",
@@ -153,6 +156,8 @@ SCRIPTS = {
     "scripts/tests/test_fr8029dp_ble_acceptance.py", "scripts/tests/test_bench.py",
 }
 QEMU_PROBES = {
+    # Masked reset, isolated simulator RAM and a checked MSP/Thumb handoff on MPS2 only.
+    "scripts/probes/boot/loader.rs": "b7e519dba3a211a9bc5ecc25b57a3f649f52c504610436fec741736e896eba1e",
     # One boot-only borrow of a private static sector, guarded by an atomic swap.
     "scripts/probes/uart-irq/nor.rs": "7dcb7a77efb87c44959bc0c17e2d8ed09a964d65acc2024659baa5f522fbaa29",
     "scripts/probes/uart-irq/layout.rs": "6f82abf3d2809f4b1fc1310d729d133268247624be81f67c7ed31fe22a5c465c",

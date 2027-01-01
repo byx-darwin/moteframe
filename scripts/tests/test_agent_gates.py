@@ -150,7 +150,8 @@ class GuideTests(unittest.TestCase):
             check_product.main()
         probe = [sys.executable, "-B", "-m", "scripts.layout_probe"]
         self.assertEqual([call.args[0] for call in launch.call_args_list],
-                         [probe, [*probe, "--qspi-read"], [*probe, "--qspi-model"], [*probe, "--ota"]])
+                         [probe, [*probe, "--qspi-read"], [*probe, "--qspi-model"], [*probe, "--ota"],
+                          [sys.executable, "-B", "-m", "scripts.boot_probe"]])
         for call in launch.call_args_list:
             self.assertTrue(call.kwargs["check"])
             self.assertEqual(call.kwargs["env"]["CARGO_NET_OFFLINE"], "true")

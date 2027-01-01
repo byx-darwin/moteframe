@@ -12,6 +12,8 @@
 //! on disconnect. Dropping the receiver during an outstanding mutation leaves
 //! its owner isolated even if every byte appears correct.
 
+#[cfg(feature = "boot")]
+pub mod boot;
 mod layout;
 mod log;
 mod storage;

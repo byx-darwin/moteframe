@@ -69,8 +69,8 @@ def graph():
     ]
 
 
-def host(work, env, blob, origin, row):
-    """Stream the inspected target's raw LMA bytes via stdin. Do not emit an image file."""
+def payload(blob, origin, row):
+    """Recover all LMA bytes from a previously checked ELF."""
     from elftools.elf.elffile import ELFFile
     raw = bytearray(b"\xff" * row["image_span"])
     loaded = 0
@@ -84,6 +84,12 @@ def host(work, env, blob, origin, row):
             loaded += len(data)
     if loaded != row["load_bytes"]:
         raise ValueError("incomplete OTA payload")
+    return bytes(raw)
+
+
+def host(work, env, blob, origin, row):
+    """Stream the inspected target's raw LMA bytes via stdin. Do not emit an image file."""
+    raw = payload(blob, origin, row)
     digest = hashlib.sha256(raw).hexdigest()
     local = dict(env)
     local.pop("FREERTOS_KERNEL_DIR", None)

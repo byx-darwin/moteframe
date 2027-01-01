@@ -590,5 +590,27 @@ worker=[1024,76]
                 Layout.parse(corrupt)
 
 
+class BootConsumerTest(unittest.TestCase):
+    def test_independent_loader_rejects_unreviewed_registry_pin(self):
+        from scripts import boot_probe
+        boot_probe.verify_lock()
+        source = (boot_probe.SOURCE / "boot.lock").read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            pin = Path(directory) / "boot.lock"
+            pin.write_text(source.replace('checksum = "', 'checksum = "ff', 1))
+            with patch.object(boot_probe, "SOURCE", Path(directory)), self.assertRaisesRegex(
+                    ValueError, "unreviewed"):
+                boot_probe.verify_lock()
+
+    def test_install_replay_requires_identical_debug_and_release_output(self):
+        from scripts import boot_probe
+        size = 32 + 147 + 4 * (0x76000 - boot_probe.ORIGIN)
+        a = bytes(size)
+        with patch.object(boot_probe.ota_probe, "payload", return_value=b"app"), patch.object(
+                boot_probe, "cargo", side_effect=[a, a[:-1] + b"x"]), self.assertRaisesRegex(
+                    ValueError, "inconsistent frozen boot"):
+            boot_probe.exercise(Path("/standalone"), b"", {}, boot_probe.TARGET, "bare")
+
+
 if __name__ == "__main__":
     unittest.main()

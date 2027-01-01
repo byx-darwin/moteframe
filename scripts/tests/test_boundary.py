@@ -89,9 +89,12 @@ class BoundaryTests(unittest.TestCase):
             "scripts/probes/migration-uart.json", "scripts/probes/migration-pins.json",
             "scripts/probes/migration-exti.json", "scripts/uart_probe.py",
             "scripts/mh1902t_layout.py", "scripts/layout_probe.py", "scripts/ota_probe.py",
-        "scripts/probes/uart-irq/ota.lock", "scripts/probes/uart-irq/ota.rs",
-        "scripts/probes/uart-irq/ota_arm.rs", "scripts/probes/uart-irq/ota_host.rs",
-        "scripts/probes/uart-irq/ota_port.rs",
+            "scripts/boot_probe.py", "scripts/probes/boot/boot.lock", "scripts/probes/boot/build.rs",
+            "scripts/probes/boot/loader.rs", "scripts/probes/boot/fixture.rs",
+            "scripts/probes/boot/nor.rs", "scripts/probes/boot/exercise.rs",
+            "scripts/probes/uart-irq/ota.lock", "scripts/probes/uart-irq/ota.rs",
+            "scripts/probes/uart-irq/ota_arm.rs", "scripts/probes/uart-irq/ota_host.rs",
+            "scripts/probes/uart-irq/ota_port.rs",
             "scripts/probes/uart-irq/layout.lock", "scripts/probes/uart-irq/layout.rs",
             "scripts/probes/uart-irq/peripherals.rs", "scripts/probes/uart-irq/nor.rs",
             "scripts/probes/uart-irq/Cargo.lock", "scripts/probes/uart-irq/build.rs", "scripts/probes/uart-irq/main.rs",
@@ -496,7 +499,7 @@ class BoundaryTests(unittest.TestCase):
 
     def test_uart_probe_unsafe_does_not_extend_to_build_script_or_edits(self):
         for path in ("scripts/probes/uart-irq/layout.rs", "scripts/probes/uart-irq/main.rs",
-                     "scripts/probes/uart-irq/nor.rs"):
+                     "scripts/probes/uart-irq/nor.rs", "scripts/probes/boot/loader.rs"):
             code = (SCRIPT.parents[1] / path).read_text()
             self.write(path, code)
             self.assertEqual(BOUNDARY.validate_files(self.root), [])

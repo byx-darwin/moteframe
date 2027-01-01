@@ -487,6 +487,112 @@ python3 -B -m scripts.layout_probe --ota --image-start 0x01010000 --out "$out/ot
 76 B TCB 已计入 FreeRTOS 静态 RAM。上述差额包含夹具与断言，未测栈水位、中断时延、
 真实介质断电行为或 1 ms 调度时限。参考工程仍使用原 32 KiB 窗口。
 
+## Flash 阶段 4 · 固定地址安装和回滚
+
+[二级引导模型](../../devices/crates/moteframe-ota/src/durable/boot/mod.rs)位于
+`moteframe_ota::durable::boot`。显式启用 `moteframe-ota/boot`，它带入 `durable`、
+`release-auth` 和各自依赖。裸机与 FreeRTOS 共用无堆代码，默认固件和 FR 系列不选择它。
+[独立构建](../../scripts/boot_probe.py)只给主机消费者引入 `mh1902t-chip/qspi-model`。
+引导 ELF 使用 `mh1902t-rt`、`moteframe-ota` 和 `p256`，不链接内核。
+[锁文件](../../scripts/probes/boot/boot.lock)中的外部版本和校验值必须出现在设备工作区锁文件中。
+
+### 4A 引导和授权
+
+1. 按[合成样例](../../scripts/probes/boot/fixture.rs)构造 `Map`。声明保护前缀、引导、
+   唯一运行区、两个等长副本、两份 MFU1 封套和两组各两扇区的独立日志。可另外声明保留区。
+   Flash 区间均在同一物理窗口内，采用半开区间，4 KiB 对齐且互不重叠。逻辑槽号只索引副本和封套。
+   `Map::receiver` 派生阶段 3 的接收布局。板级只授权接收方写非活动副本和接收日志。
+2. 从受保护的本地状态取得 `Trust`，包括当前发布、获准候选、策略和验证公钥。
+   `Identity::from_manifest` 计算标识，不能单独证明来源。板级将 MFU1 布局号绑定到固定地址。
+   模型核对类别、布局、运行时、角色、槽、序号、长度、P-256 签名及签名正文摘要。
+   已确认版本必须精确匹配当前值，候选序号必须更大。校验向量表长度、初始 MSP、
+   必备处理器及所有非空 Thumb 入口，入口必须位于固定地址下的已签名载荷内。
+3. 保持单一 `Storage`，每次用新授权执行 `Boot::open` 和 `poll(now, authorized)`。
+   仅首次配置可请求 `Provision`，两份启动日志必须全空，已确认副本和运行区都须通过校验。
+   日常复位调用 `PowerOn`。正常启动只读，`Ready` 返回执行入口和本代编号。
+   每步最多一次介质读、提交或完成查询。签名验证在一次调用内执行，安排独立维护窗口，
+   不放在 1 ms 任务里。时间使用相同单位的独立 32 位单调计数，相邻采样间隔小于半周期，
+   有未决操作时禁止休眠。撤权优先于截止时刻，停钟仍受轮询预算限制。若命令未确定完成，
+   保留介质隔离状态，禁止自动重发。
+
+### 4B 安装和断电恢复
+
+[主机流程](../../scripts/probes/boot/exercise.rs)以阶段 2 的[模拟 NOR](../../scripts/probes/boot/nor.rs)
+接收并重建阶段 3 会话。`Verified` 仅表示候选完整。另行授权 `Install(稳定代号)`，先复核退路、
+运行区、完整 MFR3 记录、候选原文及最后扇区填充。安装前持久化 `Installing`。
+逐扇区比较，遇差异再擦除、逐页重建和读回。短镜像将整个运行区尾部清为 `0xff`。
+再次扫描 CRC32、SHA-256、长度及向量。APP 的向量和执行入口始终指向固定运行区。
+
+[启动日志](../../devices/crates/moteframe-ota/src/durable/boot/control.rs)使用 MFB4，
+双扇区轮换，先写 128 B 正文，再于偏移 256 处提交校验值与 MFJC 标记，最后重新读取双份。
+提交前复查前一代，即使只剩一份记录也检查该状态的代号是否可达。首次安装从稳定代预留五代，
+运行区修复预留两代，已在恢复阶段则预留最后一代。代号不足时拒绝首条变更。日志校验依赖独立写保护。
+板级重新证明介质已静止且结果可判定后，仍处于 `Installing` 才能按原稳定代号和同一授权续装。
+重新检查两份镜像并从头比较，不相信上次进度。普通 `PowerOn` 放弃未完成安装。
+首次配置中断后若只有脏记录，交给受控维护流程，禁止推定空白或自动格式化。
+
+### 4C 试运行和回滚
+
+校验成功后依次提交 `Sealed` 和 `Trial`，写入并核验试运行记录才交出一次入口和凭据。
+丢失最新启动标记时，前一份封存记录也只允许恢复。未确认复位先提交 `Restoring`，
+从已确认副本恢复、验证、提交 `Stable`。恢复期间反复断电仍按扇区重新比较。
+无可信来源则停机，不从备用地址执行。
+
+仅可信本地健康监护可以把本轮凭据传给 `Confirm`，复位时必须丢弃凭据。重新核验后写入
+`Promoted` 并返回 `Advance`，该结果没有入口。板级原子更新受保护的已确认身份、版本下限和
+槽角色，再以新状态调用 `PowerOn`。更新前若断电，旧状态与同一候选授权可只读重建
+`Advance`。在此之前保留 MFR3 和封套。新状态生效后只从新确认副本修复，禁止退到旧版本。
+不得用下载完成、超时或远端消息替代健康信号。
+
+### 独立复验
+
+```sh
+cargo test --frozen --manifest-path devices/Cargo.toml -p moteframe-ota --no-default-features --features boot --test boot
+cargo test --frozen --manifest-path devices/Cargo.toml -p moteframe-ota --all-features --release
+out=$(mktemp -d)
+python3 -B -m scripts.boot_probe --out "$out/boot"
+```
+
+基于 `77b34a30972e4312099bd23b04ffbcda957495bc` 加本批改动，运行编号
+`mh1902t-flash4-offline-77b34a3-9PcGFhf5`。Rust 1.100.1，Cortex-M3，FreeRTOS V11.2.0。
+合成夹具假设 512 KiB Flash、64 KiB RAM，保留首 4 KiB，给引导 60 KiB、
+运行区和两个副本各 128 KiB。分区由消费者指定。两份封套和四个日志扇区不与运行区重叠。
+
+| 引导 ELF | VTOR | 加载 B | 地址跨度 B | 静态 RAM B | MSP 预留 B | 剩余 RAM B |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 目标链接 | `0x01001000` | 47712 | 47716 | 8 | 32768 | 32760 |
+| MPS2 | `0x00101000` | 48128 | 48132 | 8 | 32768 | 32760 |
+
+这些 ELF 使用 `thumbv7m-none-eabi` 的 Release 配置，LTO 开启，单个代码生成单元。
+引导使用 `opt-level="z"`，APP 使用 `opt-level="s"`。下表为完整 ELF 的 SHA-256，
+与阶段 3 的加载字节摘要分别记录。
+
+| ELF | SHA-256 |
+| --- | --- |
+| 目标引导 | `6cf3a4c9e4a814b3e913936e07f82ff9f540f03e7ff260bc3052e9cd56e26d68` |
+| MPS2 引导 | `15f6eeb3c59d92173e755b8bf02b3b2036290b65e575316f40fad7272ee3b1bf` |
+| 目标裸机 APP | `c0bcb73fe402fca59eacedcafb8688bfe2a071036e431f2783d5866d71ad5d27` |
+| 目标 FreeRTOS APP | `eb787b7645121976253e39073b9407ebe3e7d6d761afec5d3f5b113a22ad7de4` |
+| MPS2 裸机 APP | `5490f7fe489ee6d13a06b52555453db30c334385e6b2c5de4457c60d4b22d3db` |
+| MPS2 FreeRTOS APP | `5554116eb6f719bcec9b216c439f8ae74618932ac71c44fff4101ac3575518e3` |
+
+主机 Debug / Release 均以独立 ELF 的加载字节建立镜像，比较断点、介质命令数和四份快照。
+目标 APP 链在 `0x01010000`，裸机和 FreeRTOS 的载荷分别为 80720 和 83792 B，
+摘要与上表阶段 3 载荷一致。短包累计 4500 B 后丢弃接收器，从 4096 B 续传。
+安装中断后核准原授权并跳过已一致扇区。另测已提交的模拟擦除中途掉电，原对象保持隔离。
+[故障注入](../../devices/crates/moteframe-ota/tests/boot/reboot.rs)对安装、确认、回滚每条变更命令
+注入零字节、首字节、中点、末字节前及全部完成但丢响应五种断点。仅用独立确认静止的快照模拟冷启。
+
+[ARM 回放](../../scripts/probes/boot/loader.rs)单独把 APP 链在 `0x00110000`。
+MPS2 按合成复位向量进入引导，使用模拟器独立内存保存模拟 NOR 和受信元数据。
+两种运行时各验 17 个场景。新旧入口打印不同标记，检查续装、放弃安装、未确认回退、
+丢试运行标记、确认前后重启和损坏修复。向量、目标、签名、摘要及日志错误必须命中各自拒绝原因。
+健康事件由独立测试输入模拟，未接入实际应用监护。
+
+目标 ELF 只保留链接预算和决策代码，复位后停机。仅 MPS2 执行跳转，所有模型制品禁止烧录。
+容量、ROM 接口、保护措施、可信状态原子更新、同片擦写执行条件、栈水位及维护时限均未做实机验证。
+原 32 KiB 参考工程和 FR 引导入口保持原样。
+
 ## 迁移前的离线测量
 
 参考源码基于 `1fb3d1a2cc40c9e9e0b77cf986e0606eee05fa0a`，内核提交为

@@ -199,17 +199,20 @@ impl ReleaseManifest {
         )
     }
 
-    fn check(&self, policy: &Policy) -> Result<(), AdmissionError> {
+    fn check(&self, policy: &Policy, incumbent: Option<u8>) -> Result<(), AdmissionError> {
         let target = self.target;
         if target.class != policy.class
             || target.layout != policy.layout
             || target.runtime != policy.runtime
-            || target.slot != policy.inactive_slot
+            || target.slot != incumbent.unwrap_or(policy.inactive_slot)
             || !policy.roles[usize::from(target.role as u8 - 1)]
         {
             return Err(AdmissionError::Target);
         }
-        if self.sequence <= policy.current_sequence {
+        if match incumbent {
+            None => self.sequence <= policy.current_sequence,
+            Some(_) => self.sequence != policy.current_sequence,
+        } {
             return Err(AdmissionError::Sequence);
         }
         if !policy.image_length.contains(&word(&self.image)) {
@@ -271,12 +274,23 @@ impl Envelope {
         policy: &Policy,
         key: &VerifyingKey,
     ) -> Result<ReleaseManifest, AdmissionError> {
+        self.verify_bound(policy, key, None)
+    }
+
+    // Only the boot verifier may request equality with the trusted floor.
+    // Its caller also pins the exact signed body of that confirmed release.
+    pub(crate) fn verify_bound(
+        &self,
+        policy: &Policy,
+        key: &VerifyingKey,
+        incumbent: Option<u8>,
+    ) -> Result<ReleaseManifest, AdmissionError> {
         let (body, signature) = self
             .0
             .split_first_chunk::<MANIFEST_BYTES>()
             .ok_or(AdmissionError::Format)?;
         let release = ReleaseManifest::decode(body)?;
-        release.check(policy)?;
+        release.check(policy, incumbent)?;
         let signature = Signature::from_slice(signature).map_err(|_| AdmissionError::Signature)?;
         key.verify(body, &signature)
             .map_err(|_| AdmissionError::Signature)?;

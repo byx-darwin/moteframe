@@ -51,6 +51,10 @@ class GuideTests(unittest.TestCase):
         self.assertIn("scripts/mh1902t_layout.py", check.RESOURCES)
         self.assertIn("scripts/layout_probe.py", check.RESOURCES)
         self.assertIn("scripts/ota_probe.py", check.RESOURCES)
+        self.assertIn("scripts/boot_probe.py", check.RESOURCES)
+        self.assertEqual({path for path in check.RESOURCES if path.startswith("scripts/probes/boot/")},
+                         {"scripts/probes/boot/" + name for name in (
+                             "boot.lock", "build.rs", "loader.rs", "fixture.rs", "exercise.rs", "nor.rs")})
         self.assertIn("scripts/probes/migration-uart.json", check.RESOURCES)
         self.assertIn("scripts/probes/migration-pins.json", check.RESOURCES)
         self.assertIn("scripts/probes/migration-exti.json", check.RESOURCES)

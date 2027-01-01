@@ -251,7 +251,8 @@ def replay(model, work, blob, wrong_irq, crossed, probe):
     text = elf.get_section_by_name(".text")
     tail = elf.get_section_by_name(".symtab").get_symbol_by_name("LAYOUT_PAYLOAD")[0]["st_value"] + 32768
     offset = text["sh_offset"] + tail - text["sh_addr"]
-    if not MODEL_BASE + 32768 <= tail < MODEL_BASE + LIMIT or blob[offset] != 0xa5:
+    base = elf.get_section_by_name(".vectors")["sh_addr"]
+    if not base + 32768 <= tail < base + LIMIT or blob[offset] != 0xa5:
         raise ValueError("missing payload beyond reference window")
     corrupted = blob[:offset] + b"\x00" + blob[offset+1:]
     boot = work / "boot.bin"
@@ -289,7 +290,7 @@ def replay(model, work, blob, wrong_irq, crossed, probe):
             raise ValueError(f"unexpected layout replay result: {status}, expected {expected}")
 
 
-def run(out=None, image_start=TARGET_BASE, qspi_read=False, qspi_model=False, ota=False):
+def run(out=None, image_start=TARGET_BASE, qspi_read=False, qspi_model=False, ota=False, *, model_base=MODEL_BASE):
     probe = Probe(image_start, qspi_read or qspi_model or ota, qspi_model or ota, ota)
     specs = {rt: policy(rt, image_start, qspi_model=probe.qspi_model, ota=probe.ota) for rt in ("bare", "freertos")}
     policies = {rt: Layout.parse(raw) for rt, raw in specs.items()}
@@ -303,7 +304,7 @@ def run(out=None, image_start=TARGET_BASE, qspi_read=False, qspi_model=False, ot
     rows = {}
     files = {}
     with tempfile.TemporaryDirectory(prefix="mf-layout-") as directory:
-        for simulation, base in ((False, image_start), (True, MODEL_BASE)):
+        for simulation, base in ((False, image_start), (True, model_base)):
             mapping = "mps2" if simulation else "target"
             work = Path(directory).resolve() / mapping
             prepare(work, base, probe)

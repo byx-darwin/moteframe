@@ -73,15 +73,20 @@ impl Release {
         origin: u32,
     ) -> Result<Self, crate::release::AdmissionError> {
         let verified = proof.verify(policy, key)?;
+        Ok(Self::from_verified(&verified, origin))
+    }
+
+    #[cfg(feature = "release-auth")]
+    pub(super) fn from_verified(verified: &crate::release::ReleaseManifest, origin: u32) -> Self {
         let body = verified.encode();
         let mut image = [0; 40];
         image.copy_from_slice(&body[32..]);
-        Ok(Self::pinned(
+        Self::pinned(
             Sha256::digest(body).into(),
             verified.sequence(),
             origin,
             image,
-        ))
+        )
     }
 
     pub(super) fn len(self) -> u32 {

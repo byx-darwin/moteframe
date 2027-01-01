@@ -30,6 +30,8 @@
 
 [阶段 0～4 对照](../../../examples/external-mh1902t/README.md)仅验证离线构建和模拟行为。
 [Flash 阶段 3 的候选接收与断电续传](../../../examples/external-mh1902t/README.md#flash-阶段-3--可恢复的候选镜像接收)使用独立消费者和 RAM 模型，本参考固件仍使用 32 KiB 窗口。
+[Flash 阶段 4 的固定地址安装和回滚](../../../examples/external-mh1902t/README.md#flash-阶段-4--固定地址安装和回滚)使用独立的 60 KiB 引导预算。
+裸机和 FreeRTOS 各通过 17 项 MPS2 引导回放，目标链接仅检查布局和资源，禁止烧录模型 ELF。
 下文的历史镜像、输入摘要与台架记录均对应各自原始版本。
 
 ## M1～M3 实现与限制
