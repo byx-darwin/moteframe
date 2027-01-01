@@ -65,7 +65,7 @@
     "scripts/check_portable_modules.py": "e881bd37e137863abb2aa48421314ab3e0b5d8669285fbb9808494f4db5cd179",
     "scripts/check_product.py": "cf127c97e37b635873bd220c432aae5107ff81afeca71f5027aa116337bb0436",
     "scripts/check_skills.py": "4395b40c05d0b1e2e62146060f8344645e1a5fce2a3f11aff120b767f3528637",
-    "scripts/ci_cases.py": "ec53439c415d211a46ba1d7af432b2e90d2c708eefd30e21d9a81c40e58d4510",
+    "scripts/ci_cases.py": "e1e8ddf9d57d78c7629fe54aa7d6c8452c4385d6fd098a588bb830e036a32eb9",
     "scripts/ci_details.py": "d2d8428cfdf0e45468c0b214b19519e668dc67c9f90502cf7a368317b28c35f9",
     "scripts/contract_review.py": "d376d0634e989d1c724924a4f29ce2672c52c253130923a5e78616a70deb3569",
     "scripts/delivery.py": "636f524c7a5c664e8617a6589a4f36179fd47ff0ed37a13654045e3efd03e699",
