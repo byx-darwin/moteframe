@@ -398,6 +398,7 @@ def check_ir(ir, ports):
 
 
 def peripherals(work):
+    from scripts.mh1902t_layout import Layout, inspect
     verify_group("mh", [("mh1902t", r, key) for r in ("bare", "freertos") for key in MH])
     rows = []
     target = "thumbv7m-none-eabi"
@@ -420,6 +421,16 @@ def peripherals(work):
             check_ir(ir.read_text(), ports)
             blob = (work / target / "release" / binary).read_bytes()
             image = measure(blob, "mh1902t", rtos)
+            # The independent reader must also accept the original small
+            # image with IRQ9, folded bare traps and the reference C policy.
+            layout = Layout(flash=(0x01000000, 0x01009000), image_start=0x01001000, image_bytes=32768,
+                            ram=(0x20000000, 0x20010000), msp_bytes=2048, runtime=runtime,
+                            irqs=("timer0",), bare_traps=not rtos,
+                            tasks={"idle": (1024, 68), "heartbeat": (1024, 68)} if rtos else {})
+            result = inspect(blob, layout)
+            if (result["image_span"], result["static_bytes"], result["task_stack_bytes"]) != (
+                    image["load"], image["static"], image["task_stacks"]):
+                raise ValueError("MH1902T layout disagrees with reference budget")
             # Exercise the downstream reader against real linked reference artifacts.
             stacks = ["idle_stack", "heartbeat_stack"] if rtos else []
             identity = dict(chip="mh1902t", target=target, runtime=runtime)

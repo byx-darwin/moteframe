@@ -104,6 +104,9 @@ SCRIPTS = {
     "scripts/probes/migration-tasks.json", "scripts/runtime_probe.py",
     "scripts/probes/migration-uart.json", "scripts/probes/migration-pins.json",
     "scripts/probes/migration-exti.json", "scripts/uart_probe.py",
+    "scripts/mh1902t_layout.py", "scripts/layout_probe.py",
+    "scripts/probes/uart-irq/layout.lock", "scripts/probes/uart-irq/layout.rs",
+    "scripts/probes/uart-irq/peripherals.rs",
     "scripts/probes/uart-irq/Cargo.lock", "scripts/probes/uart-irq/build.rs", "scripts/probes/uart-irq/main.rs",
     "scripts/probes/freertos-task/Cargo.lock", "scripts/probes/freertos-task/build.rs",
     "scripts/probes/freertos-task/main.rs", "scripts/probes/freertos-task/policy.c",
@@ -146,6 +149,7 @@ SCRIPTS = {
     "scripts/tests/test_fr8029dp_ble_acceptance.py", "scripts/tests/test_bench.py",
 }
 QEMU_PROBES = {
+    "scripts/probes/uart-irq/layout.rs": "6f82abf3d2809f4b1fc1310d729d133268247624be81f67c7ed31fe22a5c465c",
     "scripts/probes/freertos-task/main.rs": "9b5693572a2bad506087c849b1797033a2b0b24d2cf8d0fa67929cf702144d35",
     "scripts/probes/uart-irq/main.rs": "1e6e435ea3ddd452c07bc13f688d769216f9e87f5407d6323b8543df972d5f14",
 }

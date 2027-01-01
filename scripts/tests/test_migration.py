@@ -42,6 +42,33 @@ class ConsumerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             product.check_startup_vectors(words, symbols, ("uart1",))
 
+    def test_reference_traps_are_explicit_and_cannot_alias_a_live_handler(self):
+        symbols = dict(__stack_top=0x20010000, Reset=1, HardFault=3, Unexpected=5, Svc=5,
+                       PendSv=5, SysTick=11)
+        words = [0x20010000, 1, 5, 3, 5, 5, 5, 0, 0, 0, 0, 5, 5, 0, 5, 11] + [5] * 33
+        with self.assertRaises(ValueError):
+            product.check_startup_vectors(words, symbols, ())
+        product.check_startup_vectors(words, symbols, (), bare_traps=True)
+        for name, slot in (("PendSv", 14), ("Svc", 11), ("SysTick", 15)):
+            modified = words.copy()
+            modified[slot] = 3
+            with self.assertRaises(ValueError):
+                product.check_startup_vectors(modified, dict(symbols, **{name: 3}), (), bare_traps=True)
+
+    def test_explicit_timer_and_exti_ownership(self):
+        symbols = dict(__stack_top=0x20010000, Reset=1, HardFault=3, Unexpected=5, Svc=7,
+                       PendSv=9, SysTick=11, Timer0=13, Exti2Irq=15)
+        words = [0x20010000, 1, 5, 3, 5, 5, 5, 0, 0, 0, 0, 7, 5, 0, 9, 11] + [5] * 33
+        words[25], words[31] = 13, 15
+        owners = ("timer0", "exti2")
+        product.check_startup_vectors(words, symbols, owners)
+        for subset in ((), owners[:1], owners[1:]):
+            with self.assertRaises(ValueError):
+                product.check_startup_vectors(words, symbols, subset)
+        words[25], words[31] = words[31], words[25]
+        with self.assertRaises(ValueError):
+            product.check_startup_vectors(words, symbols, owners)
+
     def test_standalone_chip_consumer(self):
         import tomllib
 
@@ -476,6 +503,72 @@ class MigrationTest(unittest.TestCase):
                 self.m.compare(original, sample)
         with self.assertRaises(ValueError):
             self.m.compare(sample, sample)
+
+
+class LayoutPolicyTests(unittest.TestCase):
+    def setUp(self):
+        from scripts.mh1902t_layout import Layout
+        self.layout = Layout(flash=(0x01000000, 0x01080000), image_start=0x01008000,
+                             image_bytes=128 * 1024, ram=(0x20000000, 0x20010000),
+                             msp_bytes=2048, runtime="bare", irqs=("uart1", "uart2", "exti2"),
+                             reserved=((0x01001000, 0x01008000), (0x01028000, 0x01048000)))
+
+    def test_reject_ambiguous_or_unusable_windows(self):
+        from dataclasses import replace
+        for changes in (dict(image_start=0x01000000, reserved=()), dict(image_start=0x01008080),
+                        dict(image_bytes=0), dict(image_bytes=0xffffffff), dict(image_bytes=True),
+                        dict(flash=(0x01000000, 0x01027fff)), dict(flash=(0, 0x2000000)),
+                        dict(reserved=((0x01027fff, 0x01030000),)),
+                        dict(reserved=((0x01030000, 0x01040000), (0x01034000, 0x01050000))),
+                        dict(reserved=((0x01080000, 0x01081000),)),
+                        dict(ram=(0x20000000, 0x20000000)), dict(ram=(0x20000000, 0x20020008)),
+                        dict(msp_bytes=65536), dict(msp_bytes=7), dict(msp_bytes=-8),
+                        dict(bare_traps=1), dict(runtime="freertos", bare_traps=True, tasks={"idle": (1024, 76)}),
+                        dict(min_free_ram=-1), dict(min_free_ram=65536), dict(min_free_ram=False),
+                        dict(irqs=("uart2", "uart2")), dict(irqs=("irq16",)), dict(runtime="freertos"),
+                        dict(runtime="freertos", tasks={"worker": (1024, 76), "idle": (0, 76)}),
+                        dict(runtime="bare", tasks={"worker": (1024, 76)})):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                replace(self.layout, **changes).validate()
+
+    def test_synthetic_link_starts_are_overrides_not_chip_defaults(self):
+        from scripts.layout_probe import Layout, policy, LIMIT
+        for base in (0x01001000, 0x01008000, 0x01010000, 0x01080000 - LIMIT):
+            for runtime in ("bare", "freertos"):
+                parsed = Layout.parse(policy(runtime, base))
+                self.assertEqual((parsed.image_start, parsed.runtime, parsed.image_bytes),
+                                 (base, runtime, 128 * 1024))
+        for base in (0, 0x01000000, 0x01008004, 0x01060000 + 256, 0x100000):
+            with self.assertRaises(ValueError):
+                Layout.parse(policy("bare", base))
+
+    def test_fixed_consumer_policy_and_relocated_model_are_distinct(self):
+        from dataclasses import replace
+        from scripts.mh1902t_layout import Layout
+        self.layout.validate()
+        model = replace(self.layout, image_start=0x100000, flash=(0x100000, 0x120000), reserved=())
+        with self.assertRaises(ValueError):
+            model.validate()
+        model.validate(simulation=True)
+        with self.assertRaises(ValueError):
+            self.layout.validate(simulation=True)
+        policy = b"""flash=[0x1000000,0x1080000]
+image_start=0x1008000
+image_bytes=131072
+ram=[0x20000000,0x20010000]
+msp_bytes=2048
+irqs=["uart1", "uart2", "exti2"]
+runtime="freertos"
+[tasks]
+idle=[1024,76]
+worker=[1024,76]
+"""
+        self.assertEqual(Layout.parse(policy).tasks["worker"], [1024, 76])
+        for corrupt in (b"unexpected=0\n" + policy, policy.replace(b"ram=", b"rams="),
+                        policy.replace(b"msp_bytes=2048", b'msp_bytes="2048"'),
+                        policy.replace(b"[1024,76]", b"[1024]"), b"simulation=true\n" + policy):
+            with self.assertRaises(ValueError):
+                Layout.parse(corrupt)
 
 
 if __name__ == "__main__":

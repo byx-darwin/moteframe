@@ -78,6 +78,10 @@ skills:
 guide-tests: skills
 	"$(PYTHON)" -B scripts/guide_cases.py
 
+.PHONY: mh1902t-layout
+mh1902t-layout:
+	"$(PYTHON)" -B -m scripts.layout_probe
+
 external-product:
 	"$(PYTHON)" -B scripts/check_product.py
 

@@ -49,7 +49,7 @@ python3 -B scripts/assurance.py device mh1902t
 `__data_load` 与复制、清零边界。每份 ELF 分别注入向量载荷截短、运行地址错位、
 初始化数据源越界、窗口内错址和 BSS 侵入 MSP，要求按各自原因拒绝。
 此裸机样例的串口入口只区分路由。收发逻辑由参考回放和[独立串口探针](../../scripts/uart_probe.py)验证。
-[源码边界检查](../../scripts/check_boundary.py)仅允许已核对的裸机样例、独立任务探针和串口探针在仓库的非设备目录中实例化启动汇编。
+[源码边界检查](../../scripts/check_boundary.py)仅允许已核对的裸机样例、独立任务探针、串口探针和布局探针在仓库的非设备目录中实例化启动汇编。
 修改入口后须单独复核文件、目标 ABI、汇编和向量路由，再更新边界摘要和资源清单。
 当前用受控路径重定位。独立样例的普通依赖声明须包括 `mh1902t-rt`，仅构建依赖不计。
 另有独立探针验证内核构建包和调度器链接。[独立任务探针](../../scripts/runtime_probe.py)验证完整的 FreeRTOS 模型启动和中断通知。
@@ -151,6 +151,91 @@ UART2 仍能接收。对两种运行方式分别交换两路向量，ELF 检查�
 新增可选 GPIOC 中断入口后，以该对照为起点，只更新 [启动模板](../../devices/runtimes/mh1902t-rt/src/lib.rs) 输入和采集标识。
 既有 27 组镜像均未选择 `exti2`，预期镜像、资源、依赖和故障出口保持不变。
 启用后的双路验证单列在[边沿计数](../../devices/firmware/mh1902t-bringup/README.md#pc0-与-pc1-边沿计数)。
+
+## 可配置的 ELF 布局与非默认地址回放
+
+[布局检查器](../../scripts/mh1902t_layout.py)读取调用者提供的 TOML 和未剥离的最终 ELF。
+它支持 `mh1902t-rt` 的单个连续 XIP 应用窗口和一个 SRAM 区。所有地址范围为左闭右开，大小用字节。
+`flash`、`ram` 和 `reserved` 是外部约束，不能根据链接结果倒推。检查器接受的地址包络是
+`[0x01000000, 0x02000000)` 和 `[0x20000000, 0x20020000)`，不代表芯片实装容量。
+首 4 KiB 一律保留。整个应用预算都必须位于声明的 Flash 中，且与每个保留区互斥。
+下面是独立的合成配置，原参考工程仍从 `0x01001000` 链接，窗口保持 32 KiB。
+
+```toml
+flash = [0x01000000, 0x01080000]
+reserved = [[0x01000000, 0x01001000], [0x01001000, 0x01008000], [0x01028000, 0x01080000]]
+image_start = 0x01008000
+image_bytes = 131072
+ram = [0x20000000, 0x20010000]
+msp_bytes = 2048
+min_free_ram = 4096
+runtime = "freertos"
+irqs = ["uart1", "uart2", "exti2"]
+
+[tasks]
+worker = [1024, 76]
+idle = [1024, 76]
+```
+
+`image_start` 也是 256 B 对齐的向量表地址。按实际处理器选择 `uart1`、`timer0`、`exti2`、`uart2`
+（IRQ6、9、15、29），不用时传空数组。其余外部槽必须指向 `Unexpected`。裸机用 `runtime = "bare"`
+并省略任务表。默认要求处理器地址互异。32 KiB 参考裸机的 SVC 和 PendSV 与 `Unexpected`
+同为 `fail(2)`，链接器会合并这三者。仅该类裸机策略可声明 `bare_traps = true`，要求三者恰好同址。
+FreeRTOS 逐项声明静态任务的栈和 TCB 字节数，以 `<任务名>_stack` 和
+`<任务名>_tcb` 在 BSS 中核对，作为静态 RAM 的子区间只计一次。MSP 从 SRAM 顶部向下预留。
+`min_free_ram` 是可选的剩余 RAM 下限，默认 0。检查器要求标准的 `.vectors`、`.text`、`.data` 和
+`.bss` 布局，检查 ARM ABI、入口、49 个向量、加载地址、运行地址、复制和清零范围、栈及预算。
+使用自定义节、其他任务命名或额外中断时，先扩展对应的初始化与验收契约。
+
+```sh
+# 单独检查已有的目标文件，不需要内核或 QEMU
+python3 -B -m scripts.mh1902t_layout layout.toml app.elf
+
+# 在仓库外生成独立消费者，构建两种运行时和两种映射
+make mh1902t-layout PYTHON=python3
+out=$(mktemp -d)
+python3 -B -m scripts.layout_probe --image-start 0x01008000 --out "$out/evidence"
+python3 -B -m scripts.mh1902t_layout "$out/evidence/freertos.toml" "$out/evidence/target-freertos.elf"
+```
+
+[仓外探针](../../scripts/layout_probe.py)复用双串口样例的临时副本，使用单独的
+[依赖锁](../../scripts/probes/uart-irq/layout.lock)、[启动与 IRQ15](../../scripts/probes/uart-irq/layout.rs)
+和[外设模型](../../scripts/probes/uart-irq/peripherals.rs)。旧迁移清单和探针输入保持原样。
+只在临时工作区内改链接策略。裸机清除内核路径，FreeRTOS 使用 ARM_CM3 和合成 C 策略。
+固定版本的 `make external-product` 会额外运行这组检查。本地未提交的候选直接运行 `make mh1902t-layout`。
+`--out` 仅接受仓外的新目录，输出两份目标策略、四份 ELF 和记录实际地址、SHA-256、资源与回放结果的
+`report.json`。目标 ELF 仅供离线检查，包含模拟寄存器和半主机退出，禁止烧录。
+
+阶段 0 在 `db348c00d0d9aab98f95472eaa8c8c007018ab04` 加本轮改动上用 `thumbv7m-none-eabi`
+Release 核对。下表的加载量包含 32,769 B 合成只读数据，用于在 32 KiB 边界之外实际读取并注入损坏。
+余量已经扣除静态 RAM 和 2,048 B MSP，未测量任务栈水位。
+
+| 运行时 | 目标链接 | QEMU 另链及执行 | 各自加载 B | 静态 RAM B | 剩余 RAM B |
+| --- | --- | --- | ---: | ---: | ---: |
+| 裸机 | `0x01008000` | `0x00100000` | 49340 | 408 | 63080 |
+| FreeRTOS | `0x01008000` | `0x00100000` | 52412 | 2792 | 60696 |
+
+MPS2 在 `0x01000000` 的窗口不足以容纳该样例。回放用单独链接的 ELF，在零地址只提供初始 MSP 和
+Reset 两个字。启动后读回 VTOR，核对数据复制、BSS 清零、双 UART 收发与隔离、IRQ15 实际异常号、
+I²C0 分步写入及模拟 STOP 确认、PC5 采样释放和 PC4 默认调试保护。IRQ15 由软件挂起，未注入真实引脚边沿。
+错误移交、IRQ15 错路由、串口互换和
+跨 32 KiB 边界的哨兵损坏均须进入预期失败出口。裸机每份 ELF 有 21 项静态反例，FreeRTOS 有 24 项，
+覆盖入口、向量、LMA/VMA、文件区间复用、权限、任务存储和预算错误。
+`make peripheral-summary` 还将 14 份原参考 ELF 与旧预算读取器交叉比对。该 FreeRTOS 策略的
+`idle` 和 `heartbeat` 各预留 1024 B 栈、68 B TCB，与合成模型的内核配置不同。
+
+下表为隔离工作树的合成 ELF，完整记录保存在仓外，运行编号为 `layout0-db348c00-D6gC7Qj8`。
+同一位置复编时逐字节比对。更换源码检出目录后，裸机的符号字符串表和 FreeRTOS 的代码与符号内容
+有变化，地址、段大小、资源和回放结果一致。表中摘要仅用于核对本次归档。
+
+| 映射与运行时 | ELF SHA-256 |
+| --- | --- |
+| target-bare | `c9b1f43cc8b6c96166277f9ff39f7e19abdc01658db236d694182a0f7c78ac4b` |
+| target-freertos | `36ba42c070c8dbfbf37d03047dd08547c34be50a474bc02acd712e6189ea30d9` |
+| mps2-bare | `08b1a16dac012320f939293c633b972b7880c74ae04d69e145b379b42ec367e5` |
+| mps2-freertos | `7545bdc98e502f752d4bcb67a272faeced35d187449cdfd6e88e3b14e3ac0623` |
+
+这些检查没有验证 ROM 移交、实装容量、硬件时序、Flash 擦写或 OTA 安装。
 
 ## 迁移前的离线测量
 

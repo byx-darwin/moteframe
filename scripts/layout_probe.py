@@ -1,0 +1,277 @@
+"""Build a synthetic 128 KiB XIP consumer and a separately linked MPS2 replay."""
+import argparse
+from dataclasses import replace
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import tempfile
+
+from scripts import check_product, doctor, uart_probe
+from scripts.mh1902t_layout import Layout, inspect
+
+PORTS = ("uart1", "uart2")
+PASS = "PASS layout vtor irq15 uart1 uart2 adc i2c"
+MODEL_BASE = 0x00100000
+TARGET_BASE = 0x01008000
+LIMIT = 128 * 1024
+
+
+def policy(runtime, base):
+    """Explicit example assumptions, never defaults for a physical part."""
+    reserved = [[0x01000000, 0x01001000]]
+    if base > 0x01001000:
+        reserved.append([0x01001000, base])
+    if base + LIMIT < 0x01080000:
+        reserved.append([base + LIMIT, 0x01080000])
+    ranges = ", ".join(f"[{a:#x}, {b:#x}]" for a, b in reserved)
+    text = f"""flash = [0x01000000, 0x01080000]
+reserved = [{ranges}]
+image_start = {base:#x}
+image_bytes = {LIMIT}
+ram = [0x20000000, 0x20010000]
+msp_bytes = 2048
+min_free_ram = 4096
+runtime = "{runtime}"
+irqs = ["uart1", "uart2", "exti2"]
+"""
+    if runtime == "freertos":
+        text += "[tasks]\nworker = [1024, 76]\nidle = [1024, 76]\n"
+    return text.encode()
+
+
+def substitute(text, old, new):
+    if text.count(old) != 1:
+        raise ValueError("independent UART consumer template changed")
+    return text.replace(old, new)
+
+
+def prepare(work, base):
+    """Specialize only the generated workspace. Preserve the frozen UART migration inputs."""
+    work.mkdir()
+    uart_probe.prepare(work)
+    manifest = work / "Cargo.toml"
+    pair = "default-features=false}\nmh1902t-rt ="
+    manifest.write_text(substitute(manifest.read_text(), pair,
+                                   'default-features=false, features=["external-adc", "i2c-step"]}\nmh1902t-rt ='))
+    shutil.copyfile(uart_probe.SOURCE / "layout.lock", work / "Cargo.lock")
+    build = work / "build.rs"
+    build.write_text(substitute(build.read_text(), "0x00000000, LENGTH = 64K",
+                                f"0x{base:08x}, LENGTH = 128K"))
+    main = work / "src/main.rs"
+    code = main.read_text()
+    first = code.index("// SAFETY: the model owns")
+    last = code.index("\n\nfn exit(", first)
+    code = code[:first] + "mod layout;" + code[last:]
+    queue = "queue(&UART2_PORT, &SECOND, 0x34);"
+    code = substitute(code, queue, queue + "\n    layout::pend();")
+    code = substitute(code, r'exit(c"PASS uart-irq rx tx masks fault isolated\n", true)', "layout::finish()")
+    main.write_text(code)
+    shutil.copyfile(uart_probe.SOURCE / "layout.rs", main.with_name("layout.rs"))
+    (main.parent / "layout").mkdir()
+    shutil.copyfile(uart_probe.SOURCE / "peripherals.rs", main.parent / "layout/peripherals.rs")
+
+
+def build(work, freertos):
+    """Resolve only public packages with a separate frozen consumer lock."""
+    toolchain = doctor.output("rustup", "show", "active-toolchain")
+    if not toolchain:
+        raise ValueError("prepare the project's pinned Rust toolchain")
+    env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"), RUSTUP_AUTO_INSTALL="0",
+               CARGO_NET_OFFLINE="true", RUSTUP_TOOLCHAIN=toolchain.split()[0])
+    if freertos:
+        env["FREERTOS_KERNEL_DIR"] = str(doctor.kernel_path())
+    else:
+        env.pop("FREERTOS_KERNEL_DIR", None)
+    features = "freertos,uart1,uart2" if freertos else "uart1,uart2"
+    args = ["--frozen", "--target", uart_probe.TARGET, "--no-default-features", "--features", features]
+
+    def cargo(*command):
+        return subprocess.run(["cargo", *command], cwd=work, env=env, text=True, capture_output=True,
+                              check=True, timeout=180).stdout
+
+    cargo("fmt", "--", "--check")
+    rt = uart_probe.RUNTIMES
+    root = f"uart-irq v0.0.0 ({work})|{features}"
+    startup = f"mh1902t-rt v0.1.0 ({rt}/mh1902t-rt)|"
+    chip = f"mh1902t-chip v0.1.0 ({uart_probe.CHIP})|adc,external-adc,i2c,i2c-step,uart1,uart2"
+    i2c = f"moteframe-i2c v0.2.0 ({uart_probe.ROOT}/crates/moteframe-i2c)|controller"
+    irq = f"mh1902t-uart-irq v0.1.0 ({rt}/mh1902t-uart-irq)|uart1,uart2"
+    normal, host = [root, chip, i2c, startup, irq, chip, i2c], [root, startup]
+    if freertos:
+        normal.append(f"moteframe-runtime-freertos v0.1.0 ({rt}/freertos-runtime)|")
+        host.append(f"moteframe-firmware-build v0.1.0 ({rt}/freertos)|")
+    for edge, rows in (("normal", normal), ("build", host)):
+        tree = cargo("tree", *args, "--edges", edge, "--no-dedupe", "--prefix", "none", "--format", "{p}|{f}")
+        if tree.splitlines() != rows:
+            raise ValueError(f"unexpected layout {edge} graph for {features}")
+    args += ["--release", "--bin", "uart-irq"]
+    cargo("clippy", *args, "--", "-D", "warnings")
+    cargo("build", *args)
+    return work / "target" / uart_probe.TARGET / "release/uart-irq"
+
+
+def patch_word(blob, offset, value):
+    altered = bytearray(blob)
+    struct.pack_into("<I", altered, offset, value)
+    return bytes(altered)
+
+
+def reject(blob, layout, simulation, reason):
+    try:
+        inspect(blob, layout, simulation=simulation)
+    except ValueError as error:
+        if str(error) != reason:
+            raise
+    else:
+        raise ValueError(f"accepted corrupt consumer: {reason}")
+
+
+def inject(blob, layout, simulation):
+    """Mutate the measured executable, not a report supplied by the verifier."""
+    from elftools.elf.elffile import ELFFile
+    elf = ELFFile(io.BytesIO(blob))
+    vec = elf.get_section_by_name(".vectors")["sh_offset"]
+    words = struct.unpack_from("<49I", blob, vec)
+    headers = {s["p_vaddr"]: elf["e_phoff"] + i * elf["e_phentsize"]
+               for i, s in enumerate(elf.iter_segments()) if s["p_type"] == "PT_LOAD"}
+    ram = headers[layout.ram[0]]
+    text = elf["e_shoff"] + elf.get_section_index(".text") * elf["e_shentsize"]
+    data = elf["e_shoff"] + elf.get_section_index(".data") * elf["e_shentsize"]
+    text_flags = elf.get_section_by_name(".text")["sh_flags"]
+    physical = struct.unpack_from("<I", blob, ram + 12)[0]
+    end = layout.image_start + layout.image_bytes
+    bad_irq = patch_word(blob, vec + 31*4, words[2])
+    swapped = patch_word(patch_word(blob, vec + 22*4, words[45]), vec + 45*4, words[22])
+    faults = [
+        (24, words[1] ^ 1, "wrong application entry or vector table"),
+        (vec, words[0] - 8, "unexpected startup vectors"),
+        (vec + 4, words[1] ^ 1, "unexpected startup vectors"),
+        (vec + 7*4, words[2], "unexpected startup vectors"),
+        (vec + 11*4, words[2], "unexpected startup vectors"),
+        (ram + 12, end - 4, "outside image or truncated load"),
+        (ram + 12, physical + 4, "wrong startup data source"),
+        (ram + 12, layout.image_start, "overlapping physical regions"),
+        (ram + 8, layout.ram[1], "unexpected run address"),
+        (ram + 24, 7, "unexpected RAM mapping"),
+        (ram + 28, 3, "invalid load alignment"),
+        (text + 4, 3, "invalid executable section"),
+        (text + 8, text_flags | 0x400, "invalid executable section"),
+    ]
+    for offset, value, message in faults:
+        reject(patch_word(blob, offset, value), layout, simulation, message)
+    for offset in (0, vec):
+        # Matching segment and section offsets still must not consume header or vector bytes.
+        alias = patch_word(patch_word(blob, ram + 4, offset), data + 16, offset)
+        reject(alias, layout, simulation, "overlapping ELF file regions")
+    for wrong in bad_irq, swapped:
+        reject(wrong, layout, simulation, "unexpected startup vectors")
+    reject(blob, replace(layout, image_bytes=32768), simulation, "outside image or truncated load")
+    reject(blob, replace(layout, irqs=PORTS), simulation, "inactive IRQ handler in synthetic image")
+    reject(blob, replace(layout, min_free_ram=layout.ram[1] - layout.ram[0] - layout.msp_bytes),
+           simulation, "insufficient RAM after static storage and MSP")
+    reject(blob, replace(layout, msp_bytes=4096), simulation, "wrong RAM base or MSP reservation")
+    if layout.runtime == "freertos":
+        symbols = elf.get_section_by_name(".symtab")
+        index, = (i for i, symbol in enumerate(symbols.iter_symbols()) if symbol.name == "worker_stack")
+        address = symbols["sh_offset"] + index * symbols["sh_entsize"] + 4
+        bss = elf.get_section_by_name(".bss")["sh_addr"]
+        reject(patch_word(blob, address, bss), layout, simulation, "task overlaps another static object")
+        reject(blob, replace(layout, tasks={"idle": [1024, 76]}), simulation,
+               "incorrect startup, runtime or task inventory")
+        reject(blob, replace(layout, tasks=dict(layout.tasks, worker=[512, 76])), simulation,
+               "wrong static task storage")
+    return bad_irq, swapped
+
+
+def replay(model, work, blob, wrong_irq, crossed):
+    """The two words at zero emulate handoff only. IRQ dispatch must use the relocated VTOR."""
+    from elftools.elf.elffile import ELFFile
+    elf = ELFFile(io.BytesIO(blob))
+    vectors = elf.get_section_by_name(".vectors").data()
+    text = elf.get_section_by_name(".text")
+    tail = elf.get_section_by_name(".symtab").get_symbol_by_name("LAYOUT_PAYLOAD")[0]["st_value"] + 32768
+    offset = text["sh_offset"] + tail - text["sh_addr"]
+    if not MODEL_BASE + 32768 <= tail < MODEL_BASE + LIMIT or blob[offset] != 0xa5:
+        raise ValueError("missing payload beyond reference window")
+    corrupted = blob[:offset] + b"\x00" + blob[offset+1:]
+    boot = work / "boot.bin"
+    image = work / "replay.elf"
+    for data, entry, expected in (
+            (blob, vectors[:8], (0, [PASS])),
+            (blob, vectors[:4] + vectors[8:12], (1, ["FAIL exception"])),
+            (wrong_irq, vectors[:8], (1, ["FAIL exception"])),
+            (crossed, vectors[:8], (1, ["FAIL UART contract"])),
+            (corrupted, vectors[:8], (1, ["FAIL UART contract"]))):
+        boot.write_bytes(entry)
+        image.write_bytes(data)
+        status = model.simulate(image, "-device", f"loader,file={boot},addr=0,force-raw=on")
+        if status != expected:
+            raise ValueError(f"unexpected layout replay result: {status}, expected {expected}")
+
+
+def run(out=None, image_start=TARGET_BASE):
+    policies = {rt: Layout.parse(policy(rt, image_start)) for rt in ("bare", "freertos")}
+    before = check_product.fingerprint()
+    if not doctor.kernel(doctor.kernel_path()):
+        raise ValueError("prepare clean FreeRTOS-Kernel V11.2.0")
+    spec = importlib.util.spec_from_file_location(
+        "model", uart_probe.ROOT / "devices/firmware/mh1902t-bringup/check.py")
+    model = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(model)
+    rows = {}
+    files = {}
+    with tempfile.TemporaryDirectory(prefix="mf-layout-") as directory:
+        for simulation, base in ((False, image_start), (True, MODEL_BASE)):
+            mapping = "mps2" if simulation else "target"
+            work = Path(directory).resolve() / mapping
+            prepare(work, base)
+            lock = (work / "Cargo.lock").read_bytes()
+            for runtime in ("bare", "freertos"):
+                if runtime == "freertos":
+                    uart_probe.prepare_policy(work)
+                layout = policies[runtime]
+                if simulation:
+                    layout = replace(layout, image_start=base, flash=(base, base + LIMIT), reserved=())
+                elf = build(work, runtime == "freertos")
+                blob = elf.read_bytes()
+                row = inspect(blob, layout, simulation=simulation)
+                if not 32768 < row["load_bytes"] <= LIMIT or row["vtor"] != base:
+                    raise ValueError("wrong large image or base")
+                wrong = inject(blob, layout, simulation)
+                if simulation:
+                    replay(model, work, blob, *wrong)
+                    row["qemu"] = PASS
+                else:
+                    files[f"{runtime}.toml"] = policy(runtime, image_start)
+                name = f"{mapping}-{runtime}"
+                rows[name] = row
+                files[name + ".elf"] = blob
+                if (work / "Cargo.lock").read_bytes() != lock:
+                    raise ValueError("consumer dependency lock changed")
+                print(name, json.dumps(row, sort_keys=True), flush=True)
+    if before != check_product.fingerprint() or not doctor.kernel(doctor.kernel_path()):
+        raise ValueError("layout probe inputs changed")
+    if out is not None:
+        out = out.resolve()
+        if out.is_relative_to(uart_probe.ROOT):
+            raise ValueError("save synthetic evidence outside the framework checkout")
+        out.mkdir(mode=0o700)
+        for name, data in files.items():
+            (out / name).write_bytes(data)
+        (out / "report.json").write_text(json.dumps(dict(source=before, kernel=doctor.KERNEL,
+                                                         images=rows), indent=2) + "\n")
+    print("PASS MH1902T layout: two target links, two MPS2 replays, static and runtime faults")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, help="new external evidence directory")
+    parser.add_argument("--image-start", type=lambda s: int(s, 0), default=TARGET_BASE,
+                        help="target link address in the synthetic Flash window (decimal or 0x...)")
+    args = parser.parse_args()
+    run(args.out, args.image_start)

@@ -43,9 +43,12 @@ class GuideTests(unittest.TestCase):
 
     def test_uart_irq_build_inputs_are_locked(self):
         for base, names in (("devices/runtimes/mh1902t-uart-irq/", ("Cargo.toml", "README.md", "src/lib.rs")),
-                            ("scripts/probes/uart-irq/", ("Cargo.lock", "build.rs", "main.rs"))):
+                            ("scripts/probes/uart-irq/", ("Cargo.lock", "build.rs", "main.rs", "layout.rs",
+                                                      "layout.lock", "peripherals.rs"))):
             self.assertEqual({path for path in check.RESOURCES if path.startswith(base)}, {base+n for n in names})
         self.assertIn("scripts/uart_probe.py", check.RESOURCES)
+        self.assertIn("scripts/mh1902t_layout.py", check.RESOURCES)
+        self.assertIn("scripts/layout_probe.py", check.RESOURCES)
         self.assertIn("scripts/probes/migration-uart.json", check.RESOURCES)
         self.assertIn("scripts/probes/migration-pins.json", check.RESOURCES)
         self.assertIn("scripts/probes/migration-exti.json", check.RESOURCES)

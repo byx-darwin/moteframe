@@ -145,8 +145,13 @@ class GuideTests(unittest.TestCase):
                 patch.object(check_product, "host_product"), patch.object(check_product, "arm_product"), \
                 patch.object(check_product, "mh_product"), patch.object(check_product, "check_conflict"), \
                 patch.object(subprocess, "check_output", return_value="toolchain"), \
+                patch.object(subprocess, "run") as launch, \
                 self.assertRaisesRegex(ValueError, "mode changed"):
             check_product.main()
+        launch.assert_called_once()
+        self.assertEqual(launch.call_args.args[0], [sys.executable, "-B", "-m", "scripts.layout_probe"])
+        self.assertTrue(launch.call_args.kwargs["check"])
+        self.assertEqual(launch.call_args.kwargs["env"]["CARGO_NET_OFFLINE"], "true")
 
     def test_skip_pass_and_failure_are_distinct(self):
         for status in ("ignored", "FAILED"):

@@ -88,6 +88,9 @@ class BoundaryTests(unittest.TestCase):
             "scripts/probes/migration-tasks.json", "scripts/runtime_probe.py",
             "scripts/probes/migration-uart.json", "scripts/probes/migration-pins.json",
             "scripts/probes/migration-exti.json", "scripts/uart_probe.py",
+            "scripts/mh1902t_layout.py", "scripts/layout_probe.py",
+            "scripts/probes/uart-irq/layout.lock", "scripts/probes/uart-irq/layout.rs",
+            "scripts/probes/uart-irq/peripherals.rs",
             "scripts/probes/uart-irq/Cargo.lock", "scripts/probes/uart-irq/build.rs", "scripts/probes/uart-irq/main.rs",
             "scripts/probes/freertos-task/Cargo.lock", "scripts/probes/freertos-task/build.rs",
             "scripts/probes/freertos-task/main.rs", "scripts/probes/freertos-task/policy.c",
@@ -486,14 +489,14 @@ class BoundaryTests(unittest.TestCase):
             self.assertEqual(BOUNDARY.validate_files(self.root), ["unsafe/platform code: " + path])
 
     def test_uart_probe_unsafe_does_not_extend_to_build_script_or_edits(self):
-        path = "scripts/probes/uart-irq/main.rs"
-        code = (SCRIPT.parents[1] / path).read_text()
-        self.write(path, code)
-        self.assertEqual(BOUNDARY.validate_files(self.root), [])
-        for changed in ('global_asm!("nop");', 'unsafe extern "C" { fn other(); }'):
-            self.write(path, code + "\n" + changed)
-            self.assertEqual(BOUNDARY.validate_files(self.root), ["unsafe/platform code: " + path])
-        self.write(path, code)
+        for path in ("scripts/probes/uart-irq/layout.rs", "scripts/probes/uart-irq/main.rs"):
+            code = (SCRIPT.parents[1] / path).read_text()
+            self.write(path, code)
+            self.assertEqual(BOUNDARY.validate_files(self.root), [])
+            for changed in ('global_asm!("nop");', 'unsafe extern "C" { fn other(); }'):
+                self.write(path, code + "\n" + changed)
+                self.assertEqual(BOUNDARY.validate_files(self.root), ["unsafe/platform code: " + path])
+            self.write(path, code)
         build = "scripts/probes/uart-irq/build.rs"
         self.write(build, code)
         self.assertEqual(BOUNDARY.validate_files(self.root), ["unsafe/platform code: " + build])

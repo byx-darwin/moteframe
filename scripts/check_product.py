@@ -121,17 +121,28 @@ def check_mh_artifact(messages, target_dir):
         raise ValueError("missing external MH1902T target library")
 
 
-def check_startup_vectors(words, symbols, selection):
+STARTUP_IRQS = {"uart1": (6, "Uart1Irq"), "timer0": (9, "Timer0"),
+                "exti2": (15, "Exti2Irq"), "uart2": (29, "Uart2Irq")}
+
+
+def check_startup_vectors(words, symbols, selection, *, bare_traps=False):
     """Require the final binary's handlers, including inactive and reserved slots."""
     slots = ["__stack_top", "Reset", "Unexpected", "HardFault", "Unexpected", "Unexpected", "Unexpected",
              None, None, None, None, "Svc", "Unexpected", None, "PendSv", "SysTick"] + ["Unexpected"] * 33
-    for port, irq, handler in (("uart1", 6, "Uart1Irq"), ("uart2", 29, "Uart2Irq")):
+    for port, (irq, handler) in STARTUP_IRQS.items():
         if port in selection:
             slots[16 + irq] = handler
         elif handler in symbols:
             raise ValueError("inactive IRQ handler in synthetic image")
-    handlers = set(slots) - {None, "__stack_top"}
-    if ("__stack_top" not in symbols or not handlers <= symbols.keys()
+    required = set(slots) - {None}
+    handlers = required - {"__stack_top"}
+    # The SDK reference's bare SVC and PendSV both call fail(2). LLVM
+    # folds them with Unexpected. Never infer this exception from the ELF.
+    if bare_traps:
+        if not all(symbols.get(name) == symbols.get("Unexpected") for name in ("Svc", "PendSv")):
+            raise ValueError("wrong bare trap ownership")
+        handlers -= {"Svc", "PendSv"}
+    if (not required <= symbols.keys()
             or len({symbols[h] for h in handlers}) != len(handlers)
             or any(not symbols[h] & 1 for h in handlers)
             or tuple(words) != tuple(symbols[name] if name else 0 for name in slots)):
@@ -318,6 +329,10 @@ def main():
             mh_product(base / "mh", env)
             arm_product(base / "arm", env)
             check_conflict(base / "arm", env)
+            if expected is not None:
+                # The pinned CI lane provides QEMU, the model Python and kernel.
+                subprocess.run([sys.executable, "-B", "-m", "scripts.layout_probe"],
+                               cwd=ROOT, env=env, check=True, timeout=300)
     finally:
         after = fingerprint()
         if expected is not None:
