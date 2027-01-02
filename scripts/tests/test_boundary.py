@@ -89,6 +89,9 @@ class BoundaryTests(unittest.TestCase):
             "scripts/probes/migration-uart.json", "scripts/probes/migration-pins.json",
             "scripts/probes/migration-exti.json", "scripts/uart_probe.py",
             "scripts/mh1902t_layout.py", "scripts/layout_probe.py", "scripts/ota_probe.py",
+            "scripts/sram_probe.py", "scripts/sram_image.py", "scripts/sram_cases.py",
+            "scripts/probes/sram/Cargo.lock", "scripts/probes/sram/build.rs", "scripts/probes/sram/sram.x",
+            "scripts/probes/sram/diagnostic.rs", "scripts/probes/sram/exercise.rs", "scripts/probes/sram/main.rs",
             "scripts/boot_probe.py", "scripts/probes/boot/boot.lock", "scripts/probes/boot/build.rs",
             "scripts/probes/boot/loader.rs", "scripts/probes/boot/fixture.rs",
             "scripts/probes/boot/nor.rs", "scripts/probes/boot/exercise.rs",
@@ -340,6 +343,8 @@ class BoundaryTests(unittest.TestCase):
             chip + "src/peripherals/adc/external.rs", chip + "tests/external_adc.rs",
             chip + "src/peripherals/i2c/step.rs", chip + "tests/i2c_step.rs",
             chip + "src/peripherals/qspi.rs", chip + "tests/qspi.rs",
+            chip + "src/peripherals/qspi/discovery.rs", chip + "tests/discovery.rs",
+            chip + "src/peripherals/qspi/discovery/registers.rs",
             chip + "src/peripherals/qspi/offline.rs", chip + "src/peripherals/qspi/offline/window.rs",
             chip + "tests/qspi_model.rs",
             chip + "tests/edges.rs", chip + "tests/gpio.rs", chip + "tests/pwm2.rs",
@@ -499,7 +504,8 @@ class BoundaryTests(unittest.TestCase):
 
     def test_uart_probe_unsafe_does_not_extend_to_build_script_or_edits(self):
         for path in ("scripts/probes/uart-irq/layout.rs", "scripts/probes/uart-irq/main.rs",
-                     "scripts/probes/uart-irq/nor.rs", "scripts/probes/boot/loader.rs"):
+                     "scripts/probes/uart-irq/nor.rs", "scripts/probes/boot/loader.rs",
+                     "scripts/probes/sram/main.rs"):
             code = (SCRIPT.parents[1] / path).read_text()
             self.write(path, code)
             self.assertEqual(BOUNDARY.validate_files(self.root), [])

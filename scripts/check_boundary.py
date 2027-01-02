@@ -105,6 +105,9 @@ SCRIPTS = {
     "scripts/probes/migration-uart.json", "scripts/probes/migration-pins.json",
     "scripts/probes/migration-exti.json", "scripts/uart_probe.py",
     "scripts/mh1902t_layout.py", "scripts/layout_probe.py", "scripts/ota_probe.py",
+    "scripts/sram_probe.py", "scripts/sram_image.py", "scripts/sram_cases.py",
+    "scripts/probes/sram/Cargo.lock", "scripts/probes/sram/build.rs", "scripts/probes/sram/sram.x",
+    "scripts/probes/sram/diagnostic.rs", "scripts/probes/sram/exercise.rs", "scripts/probes/sram/main.rs",
     "scripts/boot_probe.py", "scripts/probes/boot/boot.lock", "scripts/probes/boot/build.rs",
     "scripts/probes/boot/loader.rs", "scripts/probes/boot/fixture.rs",
     "scripts/probes/boot/nor.rs", "scripts/probes/boot/exercise.rs",
@@ -155,7 +158,9 @@ SCRIPTS = {
     "devices/scripts/product_spec.py", "scripts/tests/test_product_spec.py",
     "scripts/tests/test_fr8029dp_ble_acceptance.py", "scripts/tests/test_bench.py",
 }
-QEMU_PROBES = {
+ARM_PROBES = {
+    # Offline-only Cortex-M3 reset and SRAM exception traps. No debugger or MMIO.
+    "scripts/probes/sram/main.rs": "8b5a3b34b1ef1188aa0857ad7785a51dfcb377c75672c2ea7d861fa958141a96",
     # Masked reset, isolated simulator RAM and a checked MSP/Thumb handoff on MPS2 only.
     "scripts/probes/boot/loader.rs": "b7e519dba3a211a9bc5ecc25b57a3f649f52c504610436fec741736e896eba1e",
     # One boot-only borrow of a private static sector, guarded by an atomic swap.
@@ -193,6 +198,8 @@ DEVICE_TOP_LEVEL = {
     "devices/chips/megahunt/mh1902t/src/peripherals/spi.rs",
     "devices/chips/megahunt/mh1902t/src/peripherals/pwm.rs",
     "devices/chips/megahunt/mh1902t/src/peripherals/qspi.rs",
+    "devices/chips/megahunt/mh1902t/src/peripherals/qspi/discovery.rs",
+    "devices/chips/megahunt/mh1902t/src/peripherals/qspi/discovery/registers.rs",
     "devices/chips/megahunt/mh1902t/src/peripherals/qspi/offline.rs",
     "devices/chips/megahunt/mh1902t/src/peripherals/qspi/offline/window.rs",
     "devices/chips/megahunt/mh1902t/src/peripherals/watchdog.rs",
@@ -209,6 +216,7 @@ DEVICE_TOP_LEVEL = {
     "devices/chips/megahunt/mh1902t/tests/i2c_step.rs",
     "devices/chips/megahunt/mh1902t/tests/pwm2.rs",
     "devices/chips/megahunt/mh1902t/tests/qspi.rs",
+    "devices/chips/megahunt/mh1902t/tests/discovery.rs",
     "devices/chips/megahunt/mh1902t/tests/qspi_model.rs",
     "devices/chips/megahunt/mh1902t/tests/optional.rs",
     "devices/firmware/mh1902t-bringup/src/optional.rs",
@@ -511,7 +519,7 @@ def validate_files(root):
                 startup = (relative == "examples/external-mh1902t/src/standalone.rs"
                            and hashlib.sha256(path.read_bytes()).hexdigest()
                            == "5973acf897a26ab16574902348db6092a982b1dc7e2446e2c960f3e4362c3c09")
-                digest = QEMU_PROBES.get(relative)
+                digest = ARM_PROBES.get(relative)
                 probe = digest is not None and hashlib.sha256(path.read_bytes()).hexdigest() == digest
                 assembly = re.search(r"\b(?:global_|naked_)?asm\s*!", text)
                 unsafe = re.search(r"\bunsafe\s+(?:\{|impl\b|extern\b|fn\b)", text)

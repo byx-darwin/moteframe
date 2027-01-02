@@ -336,6 +336,8 @@ def main():
                                    cwd=ROOT, env=env, check=True, timeout=300)
                 subprocess.run([sys.executable, "-B", "-m", "scripts.boot_probe"],
                                cwd=ROOT, env=env, check=True, timeout=600)
+                subprocess.run([sys.executable, "-B", "-m", "scripts.sram_probe"],
+                               cwd=ROOT, env=env, check=True, timeout=300)
     finally:
         after = fingerprint()
         if expected is not None:

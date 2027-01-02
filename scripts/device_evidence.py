@@ -337,6 +337,22 @@ QSPI_MODEL = (
     "nor_unserviced_pages_share_time_fifo_and_edge_limits",
 )
 
+QSPI_DISCOVERY = (
+    "discovery_bad_first_status_and_stuck_wip_fail_closed",
+    "discovery_budget_is_shared_and_terminal_observations_are_not_retried",
+    "discovery_checks_all_profiles_even_after_a_valid_match",
+    "discovery_empty_catalog_retains_only_untrusted_evidence_and_redacts_debug",
+    "discovery_matches_reviewed_part_and_rechecks_id_before_sr2",
+    "discovery_refuses_unreviewed_mode_or_ambiguous_catalog_before_io",
+    "discovery_status_or_id_change_after_first_contact_is_terminal",
+    "discovery_unknown_or_incompatible_id_stops_before_sr2",
+    "registers_accept_fresh_wire_order_only_and_preserve_exclusivity",
+    "registers_isolate_every_fault_and_recheck_admission_before_issue",
+    "registers_latch_access_misuse_and_never_reuse_a_claim",
+    "registers_reject_stale_duplicate_reserved_and_nonread_frames",
+    "registers_timeout_disallows_late_data_even_with_a_frozen_clock",
+)
+
 QSPI_READ = (
     "qspi_cache_controller_and_final_drain_are_bounded",
     "qspi_deadline_excludes_late_completion_and_repeated_commands",
@@ -641,7 +657,7 @@ CHECKS = {
                 (rust, RUNNER + RUNNER_SIGNED), (rust, RUNNER + RUNNER_SIGNED),
                 (rust, BOOT + RUNNER + RUNNER_SIGNED + TRACE),
                 (rust, BOOT + AB + AB_SIGNED, SIGNED_IMAGES), (rust, BOOT + RADIO), None, None, None),
-    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + EDGES + EXTERNAL_ADC + GPIO + I2C_STEP + PWM2 + QSPI_READ + QSPI_MODEL + OPTIONS + UART1 + UART2), None, None, None, None,
+    "mh1902t": (None, None, (rust, CHIP), (rust, CHIP + EDGES + EXTERNAL_ADC + GPIO + I2C_STEP + PWM2 + QSPI_READ + QSPI_MODEL + QSPI_DISCOVERY + OPTIONS + UART1 + UART2), None, None, None, None,
                 None, None, None, None, None, (task_probe,), (uart_probe,), (qemu,), (python_suite, FAULTS)),
     "recovery": ((flash,), (python_suite, RECOVERY)),
 }

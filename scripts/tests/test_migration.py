@@ -612,5 +612,63 @@ class BootConsumerTest(unittest.TestCase):
             boot_probe.exercise(Path("/standalone"), b"", {}, boot_probe.TARGET, "bare")
 
 
+class SramDiagnosticTest(unittest.TestCase):
+    def test_isolated_consumer_never_resolves_a_writer_or_reference_runtime(self):
+        from scripts import sram_probe as probe
+        work = Path("/consumer")
+        graph = (f"sram-diagnostic v0.0.0 ({work})|\n"
+                 f"`-- mh1902t-chip v0.1.0 ({probe.CHIP})|qspi-discovery,qspi-read\n")
+        probe.check_graph(graph, work)
+        for altered in (graph.replace("qspi-read", "qspi-model,qspi-read"),
+                        graph.replace("qspi-discovery,", ""), graph.replace(str(probe.CHIP), "/another"),
+                        graph + "mh1902t-bringup v0.1.0 (/fw)|\n"):
+            with self.assertRaisesRegex(ValueError, "diagnostic graph"):
+                probe.check_graph(altered, work)
+
+    def test_all_sram_vectors_and_stack_are_exact(self):
+        from scripts import sram_image as image
+        start = image.START
+        entry, trap = start + 197, start + 241
+        words = [image.TOP, entry] + [0 if i in (7, 8, 9, 10, 13) else trap for i in range(2, 49)]
+        image.vectors(words, entry, trap)
+        for i in range(len(words)):
+            for bad in (0x01001001, words[i] ^ 1, words[i] ^ 8):
+                changed = words.copy()
+                changed[i] = bad
+                with self.subTest(vector=i, value=bad), self.assertRaises(ValueError):
+                    image.vectors(changed, entry, trap)
+        for pc, handler in ((entry, entry), (entry & ~1, trap), (entry, image.TOP - 1)):
+            with self.assertRaises(ValueError):
+                image.vectors([image.TOP, pc] + [handler if v else 0 for v in words[2:]], pc, handler)
+
+    def test_sram_runtime_excludes_the_entire_reserved_image_and_msp(self):
+        from scripts import sram_image as image
+        for resident in (4724, 8192):
+            self.assertEqual(image.memory(resident), dict(
+                reserved_image=8192, stack=4096, free=36864, largest_gap=36864))
+        for resident in (0, 8193, 49152):
+            with self.assertRaises(ValueError):
+                image.memory(resident)
+
+    def test_diagnostic_reports_are_bound_to_case_and_stop_point(self):
+        from scripts import sram_probe as probe
+        cases = list(probe.cases())
+        self.assertEqual(len(cases), 48)
+        self.assertEqual(len({case.name for case in cases}), len(cases))
+        self.assertEqual(len({case.request for case in cases}), len(cases))
+        for case in cases:
+            with self.subTest(case=case.name):
+                self.assertEqual(len(case.request), probe.INPUT_BYTES)
+                probe.check_report(case, case.expected)
+                changed = bytearray(case.expected)
+                for offset in range(0, len(changed), 4):
+                    changed[offset] ^= 1
+                    with self.assertRaises(ValueError):
+                        probe.check_report(case, bytes(changed))
+                    changed[offset] ^= 1
+                with self.assertRaises(ValueError):
+                    probe.check_report(case, case.expected[:-1])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -52,6 +52,11 @@ class GuideTests(unittest.TestCase):
         self.assertIn("scripts/layout_probe.py", check.RESOURCES)
         self.assertIn("scripts/ota_probe.py", check.RESOURCES)
         self.assertIn("scripts/boot_probe.py", check.RESOURCES)
+        for script in ("sram_probe", "sram_cases", "sram_image"):
+            self.assertIn(f"scripts/{script}.py", check.RESOURCES)
+        self.assertEqual({path for path in check.RESOURCES if path.startswith("scripts/probes/sram/")},
+                         {"scripts/probes/sram/" + name for name in (
+                             "Cargo.lock", "build.rs", "main.rs", "diagnostic.rs", "exercise.rs", "sram.x")})
         self.assertEqual({path for path in check.RESOURCES if path.startswith("scripts/probes/boot/")},
                          {"scripts/probes/boot/" + name for name in (
                              "boot.lock", "build.rs", "loader.rs", "fixture.rs", "exercise.rs", "nor.rs")})

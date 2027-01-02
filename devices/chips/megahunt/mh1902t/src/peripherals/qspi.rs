@@ -3,6 +3,8 @@
 //! independent port. The supplied port is an offline model only.
 use core::{fmt, ops::Range};
 
+#[cfg(feature = "qspi-discovery")]
+pub mod discovery;
 #[cfg(feature = "qspi-model")]
 pub mod offline;
 
@@ -264,6 +266,36 @@ impl Phase {
     }
 }
 
+// One absolute deadline and one finite poll count, even across first
+// contact and the subsequent strict ID check.
+#[derive(Clone, Copy)]
+struct Budget {
+    start: u32,
+    ticks: u32,
+    steps: u32,
+}
+
+impl Budget {
+    fn new(start: u32, ticks: u32, steps: u32) -> Result<Self, Error> {
+        if ticks == 0 || ticks > i32::MAX as u32 || steps == 0 {
+            return Err(Error::Budget);
+        }
+        Ok(Self {
+            start,
+            ticks,
+            steps,
+        })
+    }
+
+    fn take(&mut self, now: u32, wait: Wait) -> Result<(), Error> {
+        if now.wrapping_sub(self.start) >= self.ticks || self.steps == 0 {
+            return Err(Error::Timeout(wait));
+        }
+        self.steps -= 1;
+        Ok(())
+    }
+}
+
 /// One probe owns the port until reset. Poll from a single task. A failed
 /// probe permanently latches its first error and never accesses the port
 /// again. Dropping it does not establish idle or authorize reuse.
@@ -271,9 +303,7 @@ impl Phase {
 pub struct Probe<'a, P> {
     port: P,
     profile: Profile<'a>,
-    start: u32,
-    ticks: u32,
-    steps: u32,
+    budget: Budget,
     phase: Phase,
     pending: bool,
     wait: Wait,
@@ -291,7 +321,10 @@ impl<P> fmt::Debug for Probe<'_, P> {
 
 impl<'a, P: ReadPort> Probe<'a, P> {
     /// Validate all inputs before touching the port. Supply a monotonic
-    /// wrapping tick and a separate hard step cap in case the clock stalls.
+    /// wrapping u32 tick and a separate hard step cap in case the clock stalls.
+    /// Keep the same clock running through sleep and poll at intervals below
+    /// 2^31 ticks, including the first poll. If continuity is uncertain, stop
+    /// polling and isolate the port. Do not resume on a reset clock.
     /// # Errors
     /// Invalid profile, exclusions, zero budget or ticks greater than 2³¹−1.
     pub fn new(
@@ -301,21 +334,21 @@ impl<'a, P: ReadPort> Probe<'a, P> {
         ticks: u32,
         steps: u32,
     ) -> Result<Self, Error> {
-        if ticks == 0 || ticks > i32::MAX as u32 || steps == 0 {
-            return Err(Error::Budget);
-        }
+        let budget = Budget::new(now, ticks, steps)?;
         profile.validate()?;
-        Ok(Self {
+        Ok(Self::validated(port, profile, budget))
+    }
+
+    fn validated(port: P, profile: Profile<'a>, budget: Budget) -> Self {
+        Self {
             port,
             profile,
-            start: now,
-            ticks,
-            steps,
+            budget,
             phase: Phase::Ready,
             pending: false,
             wait: Wait::Admission,
             result: Ok(None),
-        })
+        }
     }
 
     /// At most one observation and one read request per step. Yield on
@@ -324,13 +357,21 @@ impl<'a, P: ReadPort> Probe<'a, P> {
     /// # Errors
     /// Latches the first timeout, port fault, protocol or device mismatch.
     pub fn step(&mut self, now: u32) -> Result<Option<Identification<'a>>, Error> {
+        self.poll::<true>(now)
+    }
+
+    // Once discovery has observed idle, WIP reappearing is a status
+    // change. Keep that policy out of the original probe's runtime state.
+    fn poll<const ALLOW_BUSY: bool>(
+        &mut self,
+        now: u32,
+    ) -> Result<Option<Identification<'a>>, Error> {
         if matches!(self.result, Ok(None)) {
-            self.result = if now.wrapping_sub(self.start) >= self.ticks {
-                Err(Error::Timeout(self.wait))
+            self.result = if let Err(error) = self.budget.take(now, self.wait) {
+                Err(error)
             } else {
-                self.steps -= 1;
-                match self.advance() {
-                    Ok(None) if self.steps == 0 => Err(Error::Timeout(self.wait)),
+                match self.advance::<ALLOW_BUSY>() {
+                    Ok(None) if self.budget.steps == 0 => Err(Error::Timeout(self.wait)),
                     other => other,
                 }
             };
@@ -338,7 +379,7 @@ impl<'a, P: ReadPort> Probe<'a, P> {
         self.result
     }
 
-    fn advance(&mut self) -> Result<Option<Identification<'a>>, Error> {
+    fn advance<const ALLOW_BUSY: bool>(&mut self) -> Result<Option<Identification<'a>>, Error> {
         match self.port.observe().map_err(Error::Port)? {
             Bus::CacheBusy => self.wait = Wait::Cache,
             Bus::ControllerBusy => self.wait = Wait::Controller,
@@ -348,7 +389,7 @@ impl<'a, P: ReadPort> Probe<'a, P> {
                     return Ok(Some(Identification(self.profile)));
                 };
                 // No later observation could collect a new command.
-                if self.steps == 0 {
+                if self.budget.steps == 0 {
                     return Err(Error::Timeout(Wait::Admission));
                 }
                 self.port.issue(command).map_err(Error::Port)?;
@@ -359,17 +400,17 @@ impl<'a, P: ReadPort> Probe<'a, P> {
             }
             Bus::Complete(reply) if self.pending => {
                 self.pending = false;
-                self.accept(reply)?;
+                self.accept::<ALLOW_BUSY>(reply)?;
             }
             Bus::Complete(_) => return Err(Error::Sequence),
         }
         Ok(None)
     }
 
-    fn accept(&mut self, reply: Reply) -> Result<(), Error> {
+    fn accept<const ALLOW_BUSY: bool>(&mut self, reply: Reply) -> Result<(), Error> {
         self.wait = Wait::Admission;
         self.phase = match (self.phase, reply) {
-            (Phase::Ready, Reply::Status1(sr)) if sr & WIP != 0 => {
+            (Phase::Ready, Reply::Status1(sr)) if ALLOW_BUSY && sr & WIP != 0 => {
                 self.wait = Wait::Flash;
                 Phase::Ready
             }

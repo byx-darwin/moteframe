@@ -593,6 +593,108 @@ MPS2 按合成复位向量进入引导，使用模拟器独立内存保存模拟
 容量、ROM 接口、保护措施、可信状态原子更新、同片擦写执行条件、栈水位及维护时限均未做实机验证。
 原 32 KiB 参考工程和 FR 引导入口保持原样。
 
+## Flash 阶段 5A · 首次识别与 SRAM 诊断
+
+**仅离线。** 独立工程只回放合成的寄存器观察值。没有物理 QSPI 后端、下载器、调试器、
+ROM 调用或硬件复位路径。禁止将模型 ELF 加载到设备。原 32 KiB 参考工程默认关闭此功能。
+
+### 5A-0 器件档案和准入条件
+
+| 依据 | 本阶段可用的约束 | 仍须独立核实 |
+| --- | --- | --- |
+| 《MH1902T 芯片简介 V1.4》1.2、1.4 节及图 1-1 | SC300、ARMv7-M，SRAM 有 64 和 128 KiB 档位 | 实装档位、可用连续区、ROM 和调试保留区 |
+| 《MH1902T MDK JLINK 配置 V1.1》2.2 节及 SDK 设备头 | 映射基址 `0x01000000`，参考应用避开首 4 KiB | 当前引导、安全阶段、调试访问权限和返回路径 |
+| SDK 的 `mhscpu_qspi.h/.c`、`mhscpu.h` 和 Flash 示例 | 模型限 24 位偏移、256 B 页、4 KiB 扇区。缓存忙、控制器忙、器件 WIP 分别报告 | 料号、完整 JEDEC ID、容量、读模式、保护位、加密、缓存一致性及完成标志清除语义 |
+| 《MH1902T 下载工具使用说明 V1.0》2.1.6 节和 ISP `1.1.7.27080` | 仅作为历史工具版本依据。排除现有 ISP 的 RAM 下载流程 | 只读加载、停止和退出全程无擦除、编程或保护变更的原厂证据 |
+
+SDK 缺统一的可核实发行号，按文件摘要固定。三份文档、五份 SDK 源文件与工程输入及一份 ISP 的摘要
+随离线验收记录私存。更换任一输入都要复核。SDK 示例包含擦写步骤，调试配置也可能更新 Flash。
+现有 ISP 的 RAM 下载分支会构造擦除请求，ROM 的实际行为未知。工具预置值不能证明实装型号或容量。
+SDK 的读寄存器属性、无界缓存等待及错误值与数据混用仍待澄清。诊断模型不继承这些行为。
+
+### 5A-1 首次识别
+
+仅在独立消费者的 `mh1902t-chip` 依赖启用 `default-features = false`、
+`features = ["qspi-discovery"]`。它只带入 `qspi-read`。原 `Probe::new` 继续用于已有
+完整档案的场景。[首次识别](../../devices/chips/megahunt/mh1902t/src/peripherals/qspi/discovery.rs)
+接受空表，允许保存第一次观察到的原始 ID，禁止由响应生成准入条件。
+
+```rust
+use mh1902t_chip::peripherals::qspi::{
+    Model, discovery::{Baseline, Discovery, Failure},
+};
+
+fn main() -> Result<(), Failure> {
+    let model = Model::new([0xef, 0x5a, 19], [4, 2], 0);
+    let mut scan = Discovery::new(model, Baseline::Reviewed111, &[], 0, 16, 16)?;
+    for tick in 0..3 {
+        assert_eq!(scan.step(tick)?, None);
+    }
+    assert_eq!(scan.step(3), Err(Failure::UnknownId));
+    assert_eq!(scan.observed_jedec(), Some([0xef, 0x5a, 19]));
+    Ok(())
+}
+```
+
+- 调用前单独核准 1-1-1 模式、`05` 的 WIP/WEL 语义和三字节 `9F`。`Unverified` 连端口观察也禁止。
+  目录按线上 ID 严格升序，禁止重复。逐项核验 `Device::Reviewed35(Profile)` 的容量编码、几何、空闲状态和保护区。
+  `Device::IdentityOnly` 只标记已知但缺少兼容命令的器件。部分器件的 `35` 会切换模式，`Discovery` 对 `C2` 厂商一律禁用该命令。
+  旧 `Probe::new` 仍由调用方核准完整档案和命令兼容性，缺少确认时禁止用它做首次识别。
+- 初次等待 WIP 清零，发现 WEL 立即拒绝。读取完整 ID 后，未知或不兼容器件停在此处。
+  仅精确命中已核准档案且空闲状态正确，才再次读 SR1 和整个 ID。两次一致才读 SR2，
+  再复读 SR1 并确认端口空闲。重新变忙、状态变化、响应不确定均隔离，禁止自动重试。
+- 两段共用单调回绕的 `u32` 时钟、排他截止时间和步数上限。从创建到首次轮询及相邻轮询的间隔均须小于
+  `2^31` 个时钟单位。休眠必须保持同源计时且满足间隔限制，时钟连续性或间隔不确定时停止轮询、隔离端口。
+  每步至多一次观察和一次发起，
+  遇 `Ok(None)` 让出控制权。终态重复调用不再访问端口。`Snapshot` 只报告核对过的 ID、
+  状态和档案几何，不授予读写区间、安装或引导权限。所有示例档案均为合成输入。
+
+### 5A-2 独立诊断与故障回放
+
+[模拟寄存器](../../devices/chips/megahunt/mh1902t/src/peripherals/qspi/discovery/registers.rs)
+只允许一次取得端口，用发起前复查、完成序号、回包宽度和命令码检查所有权及响应新鲜度。
+这些字段由模型定义，未假设真实寄存器有序号。释放对象不代表总线空闲。
+[独立工程](../../scripts/probes/sram/main.rs)用[同一诊断逻辑](../../scripts/probes/sram/diagnostic.rs)
+跑主机与 ARM，在临时工作区生成独立清单，使用随附的锁文件。依赖图排除 `qspi-model`、
+参考固件和两套应用运行时。应用侧裸机及 FreeRTOS 回归另行执行。
+
+从框架根目录执行。准备项目固定 Rust 工具链、`thumbv7m-none-eabi`、pyelftools 0.32
+和 Unicorn 2.1.4。省略 `--out` 即可只验证，指定时必须是仓外尚不存在的目录。
+
+```sh
+cargo test --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --no-default-features --features qspi-discovery --test discovery
+cargo test --frozen --manifest-path devices/Cargo.toml -p mh1902t-chip --no-default-features --features qspi-discovery --test discovery --release
+out=$(mktemp -d)
+python3 -B -m scripts.sram_probe --out "$out/sram"
+```
+
+**离线记录**　基于 `eb5cd160572dcc5c62c77e62dd056a56a76d6018` 加本批改动，运行编号
+`mh1902t-flash5a-offline-eb5cd16-Weyqs0FS`。Rust 1.100.1，Release，LTO，单个代码生成单元，
+`opt-level="s"`。[链接布局](../../scripts/probes/sram/sram.x)使用合成窗口
+`[0x20002000, 0x2000e000)`，49 项向量、代码、常量和初始数据全部原位装载，
+异常入口停机，不写 VTOR。模拟器提供初始 PC 和 MSP。无真实启动移交或硬件中断验收。
+
+| 装载 B | 含 BSS 驻留 B | 镜像预留 B | MSP 预留 B | 模拟栈最大使用 B | 剩余 B | 最大连续空闲 B |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4588 | 4628 | 8192 | 4096 | 1400 | 36864 | 36864 |
+
+按 48 KiB 合成窗口扣除完整的 8 KiB 镜像预留区和顶部 4 KiB 栈区。中间的连续空闲区保持未映射，
+不得把镜像页内余量或剩余窗口当作硬件上可分配的 RAM。
+
+[13 项驱动测试](../../devices/chips/megahunt/mh1902t/tests/discovery.rs)覆盖准入、状态变化、
+预算、独占和终态。[48 组输入](../../scripts/sram_cases.py)逐项比对主机 Debug、Release
+和 Cortex-M3 回执，包括命令数、停止位置、错误原因及未核准时的空几何。
+[ELF 和访问检查](../../scripts/sram_image.py)分别拒绝 27 个结构反例和 13 个模拟越界操作，
+覆盖缺失的启动重定位、XIP、外设、输入覆盖、执行数据及栈越界。额外移动合成回执至预留区末端，
+验证恰好满 8 KiB 时的越界读、跨页读及越界写，区分页内限制和未映射访问。模拟栈用量只对应这些输入。
+
+按 `PT_LOAD` 顺序拼接文件字节的 SHA-256 为
+`c9c73e81cf7d884087bcc82f78a5b23c1950bf447d19fe2b6716b9da02ea1aa4`。
+完整 ELF 含符号，随构建目录可能变化，逐份记录在 `report.json`。
+本轮额外由 QEMU 交叉回放的完整 ELF SHA-256 为
+`c1b8776bf0f7ea82f9be8b594dc75bc5453994741eb1cfb3cdcaea1d774737d1`。
+后续须单独评审安全加载和恢复条件，实装容量、保护范围及 OTA 分区仍未确认。
+
 ## 迁移前的离线测量
 
 参考源码基于 `1fb3d1a2cc40c9e9e0b77cf986e0606eee05fa0a`，内核提交为
